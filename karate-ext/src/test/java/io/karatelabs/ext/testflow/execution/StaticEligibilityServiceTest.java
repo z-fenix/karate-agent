@@ -46,13 +46,14 @@ public class StaticEligibilityServiceTest {
 
    @Test
    public void eligibleMappingsRunDryAndDryEvidenceStaysSeparate() {
-      AutomationManifest green = RunFixtures.greenManifest();
+      AutomationManifest green = RunFixtures.restManifest();
       AutomationManifest red = webManifest();
-      install(green, RunFixtures.greenFor(green), RunFixtures.dryEvidence(green));
+      installRest(green, true);
+      RunFixtures.writeSource(workspace, red.scriptRef(), RunFixtures.webCheckSource());
       install(red, RunFixtures.productRedFor(red), RunFixtures.dryEvidence(red));
 
       StaticEligibility result = service().account(
-         List.of(RunFixtures.nonRestCase(), AutomationFixtures.webCase()),
+         List.of(RunFixtures.restCase(), AutomationFixtures.webCase()),
          List.of(green, red));
 
       assertEquals(2, gateway.requests().size());
@@ -78,18 +79,19 @@ public class StaticEligibilityServiceTest {
 
    @Test
    public void blockedAndUnimplementedCasesRemainInTheDenominator() {
-      AutomationManifest green = RunFixtures.greenManifest();
+      AutomationManifest green = RunFixtures.restManifest();
       AutomationManifest red = webManifest();
       AutomationManifest blocked = grpcManifest();
       AutomationManifest unimplemented = AutomationManifest.notImplemented(
          AutomationFixtures.nativeMobileCase(), "no native mobile channel");
-      install(green, RunFixtures.greenFor(green), RunFixtures.dryEvidence(green));
+      installRest(green, true);
+      RunFixtures.writeSource(workspace, red.scriptRef(), RunFixtures.webCheckSource());
       install(red, RunFixtures.productRedFor(red), RunFixtures.dryEvidence(red));
       install(blocked, RunFixtures.classifiedFor(blocked,
          AutomationManifest.AUTOMATION_DEFECT), RunFixtures.dryEvidence(blocked));
 
       StaticEligibility result = service().account(
-         List.of(RunFixtures.nonRestCase(), AutomationFixtures.webCase(),
+         List.of(RunFixtures.restCase(), AutomationFixtures.webCase(),
             AutomationFixtures.grpcCase(), AutomationFixtures.nativeMobileCase()),
          List.of(green, red, blocked, unimplemented));
 
@@ -99,8 +101,9 @@ public class StaticEligibilityServiceTest {
       assertEquals(1, result.blocked());
       assertEquals(1, result.unimplemented());
       assertEquals("blocked", result.caseResult("GRPC-001").eligibility());
-      assertEquals(AutomationManifest.AUTOMATION_DEFECT,
+      assertEquals(AutomationManifest.NOT_VALIDATED,
          result.caseResult("GRPC-001").units().get(0).technicalStatus());
+      assertTrue(issue(result, "GRPC-001", "channel.mismatch"));
       assertEquals("unimplemented", result.caseResult("MOB-001").eligibility());
       assertEquals(2, result.notRun().size());
       assertTrue(result.notRun().stream()
@@ -179,27 +182,28 @@ public class StaticEligibilityServiceTest {
 
    @Test
    public void oneUnimplementedUnitBlocksTheWholeCaseButKeepsItCounted() {
-      AutomationManifest green = RunFixtures.greenManifest();
+      AutomationManifest green = webManifest();
       AutomationManifest unimplementedUnit = AutomationManifest.notImplemented(
-         RunFixtures.nonRestCase(), "second unit was never authored");
+         AutomationFixtures.webCase(), "second unit was never authored");
+      RunFixtures.writeSource(workspace, green.scriptRef(), RunFixtures.webCheckSource());
       install(green, RunFixtures.greenFor(green), RunFixtures.dryEvidence(green));
 
       StaticEligibility result = service().account(
-         List.of(RunFixtures.nonRestCase()), List.of(green, unimplementedUnit));
+         List.of(AutomationFixtures.webCase()), List.of(green, unimplementedUnit));
 
       assertEquals(1, result.approvedCases());
       assertEquals(0, result.formalEligibleGreen());
       assertEquals(1, result.blocked());
       assertEquals(0, result.unimplemented());
-      assertEquals("blocked", result.caseResult("USR-001").eligibility());
-      assertEquals(2, result.caseResult("USR-001").units().size());
+      assertEquals("blocked", result.caseResult("WEB-001").eligibility());
+      assertEquals(2, result.caseResult("WEB-001").units().size());
       assertEquals(1, gateway.requests().size());
    }
 
    @Test
    public void approvedCaseWithoutManifestStaysUnimplementedInTheDenominator() {
       StaticEligibility result = service().account(
-         List.of(RunFixtures.nonRestCase()), List.of());
+         List.of(RunFixtures.restCase()), List.of());
 
       assertEquals(1, result.approvedCases());
       assertEquals(0, result.formalEligibleGreen());
@@ -212,13 +216,14 @@ public class StaticEligibilityServiceTest {
 
    @Test
    public void completeChecklistAndValidationArtifactsAreWritten() throws Exception {
-      AutomationManifest green = RunFixtures.greenManifest();
+      AutomationManifest green = RunFixtures.restManifest();
       AutomationManifest red = webManifest();
-      install(green, RunFixtures.greenFor(green), RunFixtures.dryEvidence(green));
+      installRest(green, true);
+      RunFixtures.writeSource(workspace, red.scriptRef(), RunFixtures.webCheckSource());
       install(red, RunFixtures.productRedFor(red), RunFixtures.dryEvidence(red));
 
       StaticEligibility result = service().account(
-         List.of(RunFixtures.nonRestCase(), AutomationFixtures.webCase()),
+         List.of(RunFixtures.restCase(), AutomationFixtures.webCase()),
          List.of(green, red));
 
       Path checklist = workspace.resolve("automation/validation/static-checklist.json");
@@ -335,28 +340,29 @@ public class StaticEligibilityServiceTest {
 
    @Test
    public void manifestApprovedCaseDigestMustMatchTheCurrentCase() {
-      AutomationManifest manifest = RunFixtures.greenManifest()
+      AutomationManifest manifest = RunFixtures.webJsManifest()
          .withApprovedCaseDigest("a".repeat(64));
+      RunFixtures.installWebCheck(workspace, manifest);
       RunFixtures.writeEvidence(workspace, manifest.evidenceRef(),
          RunFixtures.greenFor(manifest));
       gateway.dryRun(manifest.scriptRef(), RunFixtures.dryEvidence(manifest));
 
       StaticEligibility result = service().account(
-         List.of(RunFixtures.nonRestCase()), List.of(manifest));
+         List.of(AutomationFixtures.webCase()), List.of(manifest));
 
       assertEquals(1, result.blocked());
-      assertTrue(issue(result, "USR-001", "approvedCase.digest"));
+      assertTrue(issue(result, "WEB-001", "approvedCase.digest"));
    }
 
    @Test
    public void exactSourceScenarioAssertionAndCriterionMappingIsRequired() {
-      CanonicalCase testCase = AutomationFixtures.grpcCase();
-      String source = RunFixtures.taggedFeature("GRPC-001-other",
-         List.of("GRPC-001-A9"), List.of("REQ-001/criterion-1"));
+      CanonicalCase testCase = RunFixtures.restCase();
+      String source = RunFixtures.taggedFeature("USR-001-other",
+         List.of("USR-001-A9"), List.of("REQ-001/criterion-1"));
       AutomationManifest manifest = RunFixtures.manifestForSource(testCase,
-         "automation/features/GRPC-001.feature", source, List.of("GRPC-001-main"),
-         List.of("REQ-001/criterion-1"), List.of("GRPC-001-A1"),
-         "automation/evidence/GRPC-001-authoring-evidence.json");
+         "automation/features/USR-001-mismatch.feature", source, List.of("USR-001-main"),
+         List.of("REQ-001/criterion-1"), List.of("USR-001-A1"),
+         RunFixtures.REST_EVIDENCE);
       RunFixtures.writeSource(workspace, manifest.scriptRef(), source);
       RunFixtures.writeEvidence(workspace, manifest.evidenceRef(),
          RunFixtures.greenFor(manifest));
@@ -365,46 +371,39 @@ public class StaticEligibilityServiceTest {
       StaticEligibility result = service().account(List.of(testCase), List.of(manifest));
 
       assertEquals(1, result.blocked());
-      assertTrue(issue(result, "GRPC-001", "mapping"));
+      assertTrue(issue(result, "USR-001", "mapping"));
    }
 
    @Test
    public void ambiguousUnequalCriterionToAssertionMappingFailsClosed() {
-      CanonicalCase testCase = AutomationFixtures.grpcCase();
-      String source = RunFixtures.taggedFeature("GRPC-001-main",
-         List.of("GRPC-001-A1", "GRPC-001-A2", "GRPC-001-A3"),
+      CanonicalCase testCase = RunFixtures.restCase();
+      String source = RunFixtures.taggedFeature("USR-001-main",
+         List.of("USR-001-A1", "USR-001-A2", "USR-001-A3"),
          List.of("REQ-001/criterion-1", "REQ-001/criterion-2"));
       AutomationManifest manifest = RunFixtures.manifestForSource(testCase,
-         "automation/features/GRPC-001.feature", source, List.of("GRPC-001-main"),
+         "automation/features/USR-001-ambiguous.feature", source, List.of("USR-001-main"),
          List.of("REQ-001/criterion-1", "REQ-001/criterion-2"),
-         List.of("GRPC-001-A1", "GRPC-001-A2", "GRPC-001-A3"),
-         "automation/evidence/GRPC-001-authoring-evidence.json");
+         List.of("USR-001-A1", "USR-001-A2", "USR-001-A3"), RunFixtures.REST_EVIDENCE);
       RunFixtures.writeSource(workspace, manifest.scriptRef(), source);
       gateway.dryRun(manifest.scriptRef(), RunFixtures.dryEvidence(manifest));
 
       StaticEligibility result = service().account(List.of(testCase), List.of(manifest));
 
       assertEquals(1, result.blocked());
-      assertTrue(issue(result, "GRPC-001", "notCovered"));
+      assertTrue(issue(result, "USR-001", "notCovered"));
    }
 
    @Test
    public void oneCriterionMayExplicitlyCoverManyAssertions() {
-      CanonicalCase testCase = AutomationFixtures.grpcCase();
-      String source = RunFixtures.taggedFeature("GRPC-001-main",
-         List.of("GRPC-001-A1", "GRPC-001-A2"), List.of("REQ-001/criterion-1"));
-      AutomationManifest manifest = RunFixtures.manifestForSource(testCase,
-         "automation/features/GRPC-001.feature", source, List.of("GRPC-001-main"),
-         List.of("REQ-001/criterion-1"), List.of("GRPC-001-A1", "GRPC-001-A2"),
-         "automation/evidence/GRPC-001-authoring-evidence.json");
-      RunFixtures.writeSource(workspace, manifest.scriptRef(), source);
-      RunFixtures.writeEvidence(workspace, manifest.evidenceRef(),
-         RunFixtures.greenFor(manifest));
-      gateway.dryRun(manifest.scriptRef(), RunFixtures.dryEvidence(manifest));
+      AutomationManifest manifest = RunFixtures.restManifest();
+      installRest(manifest, true);
 
-      StaticEligibility result = service().account(List.of(testCase), List.of(manifest));
+      StaticEligibility result = service().account(
+         List.of(RunFixtures.restCase()), List.of(manifest));
 
-      assertEquals("formal-eligible-green", result.caseResult("GRPC-001").eligibility());
+      assertEquals("formal-eligible-green", result.caseResult("USR-001").eligibility());
+      assertEquals(1, manifest.requirementCriteria().size());
+      assertEquals(4, manifest.assertionIds().size());
    }
 
    @Test
@@ -433,6 +432,89 @@ public class StaticEligibilityServiceTest {
          .findFirst().orElseThrow();
       assertTrue(selected.assertionIds()
          .containsAll(List.of(WebFixtures.ASSERTION_1, WebFixtures.ASSERTION_2)));
+   }
+
+   @Test
+   public void blankAndDuplicateSourceScenarioIdsBlock() {
+      String blank = """
+         Feature: fixture
+
+           @assertion=USR-001-A1
+           @req=REQ-001/criterion-1
+           Scenario: untagged
+             * match 1 == 1
+         """;
+      AutomationManifest blankManifest = RunFixtures.manifestForSource(
+         RunFixtures.restCase(), "automation/features/blank-scenario.feature", blank,
+         List.of("USR-001-main"), List.of("REQ-001/criterion-1"),
+         List.of("USR-001-A1"), RunFixtures.REST_EVIDENCE);
+      assertSourceBlocked(blankManifest, blank, "scenario.blank");
+
+      String duplicate = """
+         Feature: fixture
+
+           @scenario=USR-001-main @assertion=USR-001-A1 @req=REQ-001/criterion-1
+           Scenario: first
+             * match 1 == 1
+
+           @scenario=USR-001-main @assertion=USR-001-A1 @req=REQ-001/criterion-1
+           Scenario: second
+             * match 1 == 1
+         """;
+      AutomationManifest duplicateManifest = RunFixtures.manifestForSource(
+         RunFixtures.restCase(), "automation/features/duplicate-scenario.feature", duplicate,
+         List.of("USR-001-main"), List.of("REQ-001/criterion-1"),
+         List.of("USR-001-A1"), RunFixtures.REST_EVIDENCE);
+      assertSourceBlocked(duplicateManifest, duplicate, "scenario.duplicate");
+   }
+
+   @Test
+   public void nonSupportedFeatureChannelIsBlocked() {
+      CanonicalCase testCase = AutomationFixtures.grpcCase();
+      String source = RunFixtures.taggedFeature("GRPC-001-main",
+         List.of("GRPC-001-A1"), List.of("REQ-001/criterion-1"));
+      AutomationManifest manifest = RunFixtures.manifestForSource(testCase,
+         "automation/features/GRPC-001.feature", source, List.of("GRPC-001-main"),
+         List.of("REQ-001/criterion-1"), List.of("GRPC-001-A1"),
+         "automation/evidence/GRPC-001-authoring-evidence.json");
+      RunFixtures.writeSource(workspace, manifest.scriptRef(), source);
+      RunFixtures.writeEvidence(workspace, manifest.evidenceRef(),
+         RunFixtures.greenFor(manifest));
+      gateway.dryRun(manifest.scriptRef(), RunFixtures.dryEvidence(manifest));
+
+      StaticEligibility result = service().account(List.of(testCase), List.of(manifest));
+
+      assertEquals(1, result.blocked());
+      assertTrue(issue(result, "GRPC-001", "channel.mismatch"));
+   }
+
+   @Test
+   public void workspaceFreeAccountingNeverMakesAnImplementedUnitEligible() {
+      AutomationManifest manifest = webManifest();
+      gateway.dryRun(manifest.scriptRef(), RunFixtures.dryEvidence(manifest));
+
+      StaticEligibility result = new StaticEligibilityService(gateway).account(
+         List.of(AutomationFixtures.webCase()), List.of(manifest));
+
+      assertEquals(1, result.approvedCases());
+      assertEquals(1, result.blocked());
+      assertEquals("blocked", result.caseResult("WEB-001").eligibility());
+      assertTrue(issue(result, "WEB-001", "context.required"));
+      assertTrue(gateway.requests().isEmpty());
+   }
+
+   private void assertSourceBlocked(AutomationManifest manifest, String source,
+                                    String reasonFragment) {
+      RunFixtures.writeSource(workspace, manifest.scriptRef(), source);
+      RunFixtures.writeEvidence(workspace, manifest.evidenceRef(),
+         RunFixtures.greenFor(manifest));
+      gateway.dryRun(manifest.scriptRef(), RunFixtures.dryEvidence(manifest));
+
+      StaticEligibility result = service().account(
+         List.of(RunFixtures.restCase()), List.of(manifest));
+
+      assertEquals(1, result.blocked());
+      assertTrue(issue(result, RunFixtures.REST_CASE_ID, reasonFragment));
    }
 
    private void installRest(AutomationManifest manifest, boolean review) {
@@ -468,7 +550,7 @@ public class StaticEligibilityServiceTest {
       gateway.dryRun(manifest.scriptRef(), dryRun);
 
       StaticEligibility result = service().account(
-         List.of(RunFixtures.nonRestCase()), List.of(manifest));
+         List.of(RunFixtures.restCase()), List.of(manifest));
 
       assertEquals(1, result.approvedCases());
       assertEquals(1, result.blocked());
@@ -503,7 +585,7 @@ public class StaticEligibilityServiceTest {
                                             List<String> assertionIds) {
       String source = RunFixtures.taggedFeature(scenarioIds, assertionIds, criteria);
       return new AutomationManifest(RunFixtures.CASE_ID,
-         RunFixtures.greenManifest().approvedCaseDigest(), scriptRef, scenarioIds, criteria,
+         AutomationManifest.caseDigest(RunFixtures.restCase()), scriptRef, scenarioIds, criteria,
          assertionIds, Sha256.a(source.getBytes(StandardCharsets.UTF_8)),
          AutomationManifest.IMPLEMENTED, AutomationManifest.NOT_VALIDATED,
          "runs/authoring/" + RunFixtures.CASE_ID + ".json", List.of("run-authoring-1"),
@@ -515,10 +597,9 @@ public class StaticEligibilityServiceTest {
       List<String> assertions = List.of("WEB-001-A1");
       List<String> criteria = AutomationFixtures.webCase()
          .metadataStrings("requirementCriteria");
-      String source = RunFixtures.taggedFeature(scenarios, assertions, criteria);
       return RunFixtures.manifestForSource(AutomationFixtures.webCase(),
-         "automation/features/WEB-001.feature", source, scenarios, criteria, assertions,
-         "runs/authoring/WEB-001.json");
+         "automation/checks/WEB-001.js", RunFixtures.webCheckSource(), scenarios, criteria,
+         assertions, "runs/authoring/WEB-001.json");
    }
 
    private AutomationManifest grpcManifest() {

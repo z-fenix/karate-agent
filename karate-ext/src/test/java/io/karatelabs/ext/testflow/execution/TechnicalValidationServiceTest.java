@@ -4,6 +4,8 @@ import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.automation.AutomationFixtures;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
+import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,7 +37,7 @@ public class TechnicalValidationServiceTest {
 
    @Test
    public void greenWithoutExecutedAssertionIsNotVerified() {
-      TechnicalValidation result = validator.validate(AutomationFixtures.valid(),
+      TechnicalValidation result = validator.classify(AutomationFixtures.valid(),
          RunFixtures.greenWithNoAssertions());
 
       assertEquals("inconclusive", result.status());
@@ -45,7 +47,7 @@ public class TechnicalValidationServiceTest {
 
    @Test
    public void reliableApprovedAssertionRedIsEligibleButNotVerifiedOrBusinessFailure() {
-      TechnicalValidation result = validator.validate(AutomationFixtures.valid(),
+      TechnicalValidation result = validator.classify(AutomationFixtures.valid(),
          RunFixtures.productRedWithExpectedActual());
 
       assertEquals("validated-product-red", result.status());
@@ -56,7 +58,7 @@ public class TechnicalValidationServiceTest {
 
    @Test
    public void verifiedGreenRequiresRealSettledExactSourceRun() {
-      TechnicalValidation green = validator.validate(AutomationFixtures.valid(),
+      TechnicalValidation green = validator.classify(AutomationFixtures.valid(),
          RunFixtures.green());
       assertEquals("verified-green", green.status());
       assertEquals("verified", green.automationStatus());
@@ -64,23 +66,23 @@ public class TechnicalValidationServiceTest {
       assertTrue(green.targetReached());
       assertTrue(green.missingAssertionIds().isEmpty());
 
-      assertNotValidated(validator.validate(AutomationFixtures.valid(),
+      assertNotValidated(validator.classify(AutomationFixtures.valid(),
          RunFixtures.sourceChanged()), "source");
-      assertNotValidated(validator.validate(AutomationFixtures.valid(),
+      assertNotValidated(validator.classify(AutomationFixtures.valid(),
          RunFixtures.approvedCaseChanged()), "case");
-      assertNotValidated(validator.validate(AutomationFixtures.valid(),
+      assertNotValidated(validator.classify(AutomationFixtures.valid(),
          RunFixtures.unsettled()), "settled");
-      assertNotValidated(validator.validate(AutomationFixtures.valid(),
+      assertNotValidated(validator.classify(AutomationFixtures.valid(),
          RunFixtures.uncleanReset()), "reset");
-      assertNotValidated(validator.validate(AutomationFixtures.valid(),
+      assertNotValidated(validator.classify(AutomationFixtures.valid(),
          RunFixtures.dryRun()), "dry");
-      assertNotValidated(validator.validate(AutomationFixtures.valid(),
+      assertNotValidated(validator.classify(AutomationFixtures.valid(),
          RunFixtures.simulated()), "simulated");
-      assertNotValidated(validator.validate(AutomationFixtures.valid(),
+      assertNotValidated(validator.classify(AutomationFixtures.valid(),
          RunFixtures.modelInvoked()), "model");
-      assertNotValidated(validator.validate(AutomationFixtures.valid(),
+      assertNotValidated(validator.classify(AutomationFixtures.valid(),
          RunFixtures.mockOnlyGreen()), "mock");
-      assertNotValidated(validator.validate(AutomationFixtures.valid(),
+      assertNotValidated(validator.classify(AutomationFixtures.valid(),
          RunEvidence.empty()), "empty");
    }
 
@@ -103,14 +105,14 @@ public class TechnicalValidationServiceTest {
 
    @Test
    public void navigationAndEnvironmentProblemsNeverBecomeProductRed() {
-      TechnicalValidation navigation = validator.validate(AutomationFixtures.valid(),
+      TechnicalValidation navigation = validator.classify(AutomationFixtures.valid(),
          RunFixtures.navigationMiss());
       assertEquals("automation-defect", navigation.status());
       assertEquals("implemented", navigation.automationStatus());
       assertFalse(navigation.formalEligible());
       assertNull(navigation.businessExecutionResult());
 
-      TechnicalValidation environment = validator.validate(AutomationFixtures.valid(),
+      TechnicalValidation environment = validator.classify(AutomationFixtures.valid(),
          RunFixtures.environmentUnavailable());
       assertEquals("environment-blocker", environment.status());
       assertFalse(environment.formalEligible());
@@ -128,7 +130,7 @@ public class TechnicalValidationServiceTest {
    public void zeroAssertionManifestCannotBecomeVerified() {
       AutomationManifest noAssertions = AutomationFixtures.valid()
          .withAssertionIds(List.of());
-      TechnicalValidation result = validator.validate(noAssertions, RunFixtures.green());
+      TechnicalValidation result = validator.classify(noAssertions, RunFixtures.green());
 
       assertEquals("inconclusive", result.status());
       assertEquals("implemented", result.automationStatus());
@@ -241,12 +243,12 @@ public class TechnicalValidationServiceTest {
 
    @Test
    public void productRedExceptionAllowsOnlyAbortedLaterAssertionsInTheSameScenario() {
-      TechnicalValidation aborted = validator.validate(RunFixtures.abortedScenarioManifest(),
+      TechnicalValidation aborted = validator.classify(RunFixtures.abortedScenarioManifest(),
          RunFixtures.productRedAbortedWithinScenario());
       assertEquals("validated-product-red", aborted.status());
       assertTrue(aborted.formalEligible());
 
-      TechnicalValidation missingUnit = validator.validate(AutomationFixtures.valid(),
+      TechnicalValidation missingUnit = validator.classify(AutomationFixtures.valid(),
          RunFixtures.productRedMissingScenarioUnit());
       assertEquals("inconclusive", missingUnit.status());
       assertFalse(missingUnit.formalEligible());
@@ -275,7 +277,7 @@ public class TechnicalValidationServiceTest {
       assertEquals("unsupported", evidence.origin());
       assertTrue(evidence.approvedCaseDigest().isEmpty());
       assertFalse(evidence.cleanReset());
-      TechnicalValidation validation = validator.validate(manifest, evidence);
+      TechnicalValidation validation = validator.classify(manifest, evidence);
       assertEquals("not-validated", validation.status());
       assertFalse(validation.formalEligible());
    }
@@ -301,7 +303,85 @@ public class TechnicalValidationServiceTest {
       assertEquals(manifest.approvedCaseDigest(), evidence.approvedCaseDigest());
       assertEquals("observed://check", evidence.target().url());
       assertTrue(evidence.cleanReset());
-      assertEquals("verified-green", validator.validate(manifest, evidence).status());
+      assertEquals("verified-green", validator.classify(manifest, evidence).status());
+   }
+
+   @Test
+   public void contextFreeValidateCannotAuthorizeAnyProtocol() {
+      TechnicalValidation rest = validator.validate(AutomationFixtures.valid(),
+         RunFixtures.green());
+      assertEquals("not-validated", rest.status());
+      assertFalse(rest.formalEligible());
+      assertTrue(rest.issues().contains("context.required"));
+
+      assertNotValidated(validator.validate(AutomationFixtures.valid(),
+         RunFixtures.productRedWithExpectedActual()), "context");
+   }
+
+   @Test
+   public void boundRestValidationRequiresSavedReviewAndExactSource() throws Exception {
+      Path project = temporary.newFolder("bound-rest-project").toPath();
+      Workspace workspace = Workspace.create(project, "flow-1");
+      AutomationManifest manifest = RunFixtures.restManifest();
+      workspace.replaceAtomic(manifest.scriptRef(), RunFixtures.restFeature().bytes());
+      RunFixtures.installPassingRestReview(workspace);
+
+      TechnicalValidation green = validator.validateSaved(workspace, RunFixtures.restCase(),
+         manifest, RunFixtures.greenFor(manifest));
+      assertEquals("verified-green", green.status());
+      assertEquals("verified", green.automationStatus());
+      assertTrue(green.formalEligible());
+      assertNull(green.businessExecutionResult());
+
+      Files.delete(workspace.resolve("automation/reviews/USR-001-technical-review.json"));
+      TechnicalValidation withoutReview = validator.validateSaved(workspace,
+         RunFixtures.restCase(), manifest, RunFixtures.greenFor(manifest));
+      assertEquals("not-validated", withoutReview.status());
+      assertFalse(withoutReview.formalEligible());
+      assertTrue(withoutReview.issues().contains("review.required"));
+   }
+
+   @Test
+   public void boundValidationRejectsChannelMismatchAndUnknownSourceShape() throws Exception {
+      Path project = temporary.newFolder("shape-project").toPath();
+      Workspace workspace = Workspace.create(project, "flow-1");
+      CanonicalCase grpcCase = RunFixtures.nonRestCase();
+      String source = RunFixtures.taggedFeature("GRPC-001-main",
+         List.of("GRPC-001-A1"), List.of("REQ-001/criterion-1"));
+      AutomationManifest feature = RunFixtures.manifestForSource(grpcCase,
+         "automation/features/GRPC-001.feature", source, List.of("GRPC-001-main"),
+         List.of("REQ-001/criterion-1"), List.of("GRPC-001-A1"),
+         "automation/evidence/GRPC-001-authoring-evidence.json");
+      workspace.replaceAtomic(feature.scriptRef(), source.getBytes(StandardCharsets.UTF_8));
+
+      TechnicalValidation mismatch = validator.validateSaved(workspace, grpcCase, feature,
+         RunFixtures.greenFor(feature));
+      assertEquals("not-validated", mismatch.status());
+      assertFalse(mismatch.formalEligible());
+      assertTrue(mismatch.issues().contains("channel.mismatch"));
+
+      AutomationManifest unknown = RunFixtures.manifestForSource(grpcCase,
+         "automation/checks/unknown.txt", source, List.of("GRPC-001-main"),
+         List.of("REQ-001/criterion-1"), List.of("GRPC-001-A1"),
+         "automation/evidence/GRPC-001-authoring-evidence.json");
+      workspace.replaceAtomic(unknown.scriptRef(), source.getBytes(StandardCharsets.UTF_8));
+      TechnicalValidation shape = validator.validateSaved(workspace, grpcCase, unknown,
+         RunFixtures.greenFor(unknown));
+      assertEquals("not-validated", shape.status());
+      assertTrue(shape.issues().contains("source.shape"));
+   }
+
+   @Test
+   public void productRedAbortedTailOnlyCoversFailedScenarios() {
+      TechnicalValidation within = validator.classify(RunFixtures.abortedScenarioManifest(),
+         RunFixtures.productRedAbortedWithinScenario());
+      assertEquals("validated-product-red", within.status());
+      assertTrue(within.formalEligible());
+
+      TechnicalValidation different = validator.classify(AutomationFixtures.valid(),
+         RunFixtures.productRedAbortedDifferentScenario());
+      assertEquals("inconclusive", different.status());
+      assertFalse(different.formalEligible());
    }
 
    private void writeManifestFeature(Path project) throws Exception {
@@ -350,7 +430,7 @@ public class TechnicalValidationServiceTest {
    }
 
    private String status(RunEvidence evidence) {
-      TechnicalValidation result = validator.validate(AutomationFixtures.valid(), evidence);
+      TechnicalValidation result = validator.classify(AutomationFixtures.valid(), evidence);
       assertEquals("implemented", result.automationStatus());
       assertFalse(result.formalEligible());
       assertNull(result.businessExecutionResult());
@@ -366,7 +446,7 @@ public class TechnicalValidationServiceTest {
    }
 
    private void assertInconclusive(RunEvidence evidence) {
-      TechnicalValidation result = validator.validate(AutomationFixtures.valid(), evidence);
+      TechnicalValidation result = validator.classify(AutomationFixtures.valid(), evidence);
       assertEquals("inconclusive", result.status());
       assertEquals("implemented", result.automationStatus());
       assertFalse(result.formalEligible());

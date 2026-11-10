@@ -12,7 +12,7 @@ import java.util.Objects;
  * proof field blank/false so technical validation fails closed instead of manufacturing green
  * from caller-supplied request metadata.</p>
  */
-public record RunObservation(
+record RunObservation(
    boolean observed,
    String origin,
    String mode,
@@ -25,16 +25,16 @@ public record RunObservation(
    boolean cleanReset
 ) {
 
-   public static final String UNSUPPORTED_ORIGIN = "unsupported";
+   static final String UNSUPPORTED_ORIGIN = "unsupported";
 
    private static final String DIGEST = "[0-9a-f]{64}";
 
    /** Typed channel boundary that observes the real target/provider/navigation/reset facts. */
-   public interface Adapter {
+   interface Adapter {
       RunObservation observe(SuiteRequest request, String runId, String sourceDigest);
    }
 
-   public RunObservation {
+   RunObservation {
       if (observed) {
          origin = required("origin", origin);
          approvedCaseDigest = digest("approvedCaseDigest", approvedCaseDigest);
@@ -56,12 +56,12 @@ public record RunObservation(
       mode = text(mode);
    }
 
-   public static RunObservation unsupported() {
+   static RunObservation unsupported() {
       return new RunObservation(false, UNSUPPORTED_ORIGIN, "", "", "", "", "", false, "",
          false);
    }
 
-   public static RunObservation observed(String origin, String mode, String approvedCaseDigest,
+   static RunObservation observed(String origin, String mode, String approvedCaseDigest,
                                          String target, String provider, String environment,
                                          boolean navigationReached, String reachedUrl,
                                          boolean cleanReset) {
@@ -69,7 +69,7 @@ public record RunObservation(
          environment, navigationReached, reachedUrl, cleanReset);
    }
 
-   public static RunObservation from(Adapter adapter, SuiteRequest request, String runId,
+   static RunObservation from(Adapter adapter, SuiteRequest request, String runId,
                                      String sourceDigest) {
       Objects.requireNonNull(adapter, "adapter");
       RunObservation observation = adapter.observe(request, runId, sourceDigest);

@@ -100,6 +100,13 @@ public final class RunFixtures {
          AutomationManifest.RunProjection.empty());
    }
 
+   public static String webCheckSource() {
+      return "// @scenario: WEB-001-main\n"
+         + "// @assertion: WEB-001-A1\n"
+         + "// @req: REQ-001/criterion-1\n"
+         + "var value = 1;\n";
+   }
+
    public static AutomationManifest webJsManifest() {
       CanonicalCase testCase = WebFixtures.approvedCase();
       String source = WebFixtures.directCheckSource();
@@ -202,6 +209,24 @@ public final class RunFixtures {
          targetEvidence(true),
          List.of(unit(SCENARIO_MAIN, true, true, List.of(ASSERTION_1), "failed")),
          List.of(unit(SCENARIO_MAIN, true, true, List.of(ASSERTION_1), "failed")),
+         List.of(outcome(ASSERTION_1, SCENARIO_MAIN, RunEvidence.STATUS_FAILED,
+            "0", "500", "match response.code == 0")),
+         List.of(), Map.of("channel", "fixture"));
+   }
+
+   /**
+    * A failed run where one scenario failed and a different executed scenario silently omitted an
+    * approved assertion. The aborted-tail exception does not cover this coverage gap.
+    */
+   public static RunEvidence productRedAbortedDifferentScenario() {
+      return new RunEvidence(RunEvidence.SCHEMA, "authoring-red-other-scenario",
+         RunEvidence.ORIGIN_AUTHORING, "authoring", RunEvidence.STATUS_FAILED, true, false,
+         false, true, false, manifest().sourceDigest(), manifest().approvedCaseDigest(),
+         targetEvidence(true),
+         List.of(unit(SCENARIO_MAIN, true, true, List.of(ASSERTION_1), "failed"),
+            unit(SCENARIO_VALIDATION, true, true, List.of(ASSERTION_2), "passed")),
+         List.of(unit(SCENARIO_MAIN, true, true, List.of(ASSERTION_1), "failed"),
+            unit(SCENARIO_VALIDATION, true, true, List.of(ASSERTION_2), "passed")),
          List.of(outcome(ASSERTION_1, SCENARIO_MAIN, RunEvidence.STATUS_FAILED,
             "0", "500", "match response.code == 0")),
          List.of(), Map.of("channel", "fixture"));

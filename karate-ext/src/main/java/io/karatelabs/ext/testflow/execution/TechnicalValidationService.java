@@ -28,11 +28,14 @@ import java.util.Set;
  * scenario unit must still be selected and executed, and the reliable failed approved assertion
  * with its failed-step evidence must be present. Missing scenario units never become product red.</p>
  *
- * <p>REST sources additionally require the actual saved passing
- * {@link io.karatelabs.ext.testflow.automation.api.TechnicalReviewResult} artifact through
- * {@link #validateSaved(Workspace, CanonicalCase, AutomationManifest, RunEvidence)}. The plain
- * two-argument {@link #validate(AutomationManifest, RunEvidence)} is the pure classification
- * primitive; it is not by itself the production REST authorization route.</p>
+ * <p>The context-free public {@link #validate(AutomationManifest, RunEvidence)} never authorizes
+ * eligibility; it returns {@code not-validated}. The authorized production route is
+ * {@link #validateSaved(Workspace, CanonicalCase, AutomationManifest, RunEvidence)}, which binds
+ * the current approved case, exact saved source bytes/digest and exact source mapping for every
+ * supported protocol. This phase supports only REST {@code .feature} and desktop Web {@code .js}
+ * sources. A REST {@code .feature} additionally requires the actual saved passing recomputed
+ * technical-review artifact; unknown/mismatched shapes fail closed. No business result is
+ * written.</p>
  */
 public final class TechnicalValidationService {
 
@@ -46,7 +49,27 @@ public final class TechnicalValidationService {
    private static final List<String> QUALIFIER_KEYS =
       List.of("mockOnly", "oracleOnly", "modelOnly");
 
+   /**
+    * Context-free classification entry point retained for the required public API. It never
+    * authorizes eligibility: without an exact Workspace + current approved case this returns
+    * {@code not-validated}. Production validation must use
+    * {@link #validateSaved(Workspace, CanonicalCase, AutomationManifest, RunEvidence)}.
+    */
    public TechnicalValidation validate(AutomationManifest manifest, RunEvidence evidence) {
+      Objects.requireNonNull(manifest, "manifest");
+      if (AutomationManifest.NOT_IMPLEMENTED.equals(manifest.automationStatus())) {
+         return result(manifest, AutomationManifest.NOT_VALIDATED, false, evidence,
+            List.of("manifest.notImplemented"));
+      }
+      return result(manifest, AutomationManifest.NOT_VALIDATED, false, evidence,
+         List.of("context.required"));
+   }
+
+   /**
+    * Pure evidence classification, package-private and used only after exact source/case
+    * binding. It is not a public authorization path.
+    */
+   TechnicalValidation classify(AutomationManifest manifest, RunEvidence evidence) {
       Objects.requireNonNull(manifest, "manifest");
       if (AutomationManifest.NOT_IMPLEMENTED.equals(manifest.automationStatus())) {
          return result(manifest, AutomationManifest.NOT_VALIDATED, false, evidence,
@@ -224,6 +247,17 @@ public final class TechnicalValidationService {
          return result(manifest, AutomationManifest.INCONCLUSIVE, false, evidence,
             List.of("failure.unattributed"));
       }
+      Set<String> failedScenarios = failedScenarios(approved, byId);
+      for (String assertionId : approved) {
+         if (byId.containsKey(assertionId)) {
+            continue;
+         }
+         List<String> declaring = declaringScenarios(evidence, assertionId);
+         if (declaring.isEmpty() || !failedScenarios.containsAll(declaring)) {
+            return result(manifest, AutomationManifest.INCONCLUSIVE, false, evidence,
+               List.of("assertion.missingInUnaffectedScenario:" + assertionId));
+         }
+      }
       return result(manifest, AutomationManifest.VALIDATED_PRODUCT_RED, true, evidence,
          List.of("approvedAssertion.red"));
    }
@@ -239,27 +273,23 @@ public final class TechnicalValidationService {
       Objects.requireNonNull(workspace, "workspace");
       Objects.requireNonNull(approvedCase, "approvedCase");
       Objects.requireNonNull(manifest, "manifest");
-      if (!restCase(approvedCase)) {
-         return validate(manifest, evidence);
-      }
-      try {
-         SavedTechnicalReview.load(workspace, approvedCase, manifest);
-      } catch (SavedTechnicalReview.ReviewUnavailableException e) {
+      SourceBinding.Binding binding = SourceBinding.check(workspace, approvedCase, manifest);
+      if (!binding.issues().isEmpty()) {
          return result(manifest, AutomationManifest.NOT_VALIDATED, false, evidence,
-            List.of(e.code()));
-      } catch (RuntimeException e) {
-         return result(manifest, AutomationManifest.NOT_VALIDATED, false, evidence,
-            List.of("review.error"));
+            binding.issues());
       }
-      return validate(manifest, evidence);
-   }
-
-   /** True when the approved case uses the REST/API channel that requires the built-in review. */
-   public static boolean restCase(CanonicalCase testCase) {
-      Objects.requireNonNull(testCase, "testCase");
-      String protocol = testCase.metadataText("protocol").toLowerCase(Locale.ROOT);
-      String surface = testCase.metadataText("surface").toLowerCase(Locale.ROOT);
-      return Set.of("rest", "http", "https").contains(protocol) && "api".equals(surface);
+      if (binding.shape() == SourceBinding.Shape.REST_FEATURE) {
+         try {
+            SavedTechnicalReview.load(workspace, approvedCase, manifest);
+         } catch (SavedTechnicalReview.ReviewUnavailableException e) {
+            return result(manifest, AutomationManifest.NOT_VALIDATED, false, evidence,
+               List.of(e.code()));
+         } catch (RuntimeException e) {
+            return result(manifest, AutomationManifest.NOT_VALIDATED, false, evidence,
+               List.of("review.error"));
+         }
+      }
+      return classify(manifest, evidence);
    }
 
    private static TechnicalValidation result(AutomationManifest manifest, String status,
@@ -304,6 +334,31 @@ public final class TechnicalValidationService {
          }
       }
       return missing;
+   }
+
+   private static Set<String> failedScenarios(Set<String> approved,
+                                              Map<String, List<RunEvidence.AssertionOutcome>> byId) {
+      Set<String> failed = new LinkedHashSet<>();
+      for (List<RunEvidence.AssertionOutcome> outcomes : byId.values()) {
+         for (RunEvidence.AssertionOutcome outcome : outcomes) {
+            if (approved.contains(outcome.assertionId())
+               && RunEvidence.STATUS_FAILED.equals(outcome.status())) {
+               failed.add(outcome.scenarioStableId());
+            }
+         }
+      }
+      return failed;
+   }
+
+   private static List<String> declaringScenarios(RunEvidence evidence, String assertionId) {
+      List<String> scenarios = new ArrayList<>();
+      for (RunEvidence.Unit unit : evidence.selectedUnits()) {
+         if (unit.selected() && unit.assertionIds().contains(assertionId)
+            && !scenarios.contains(unit.scenarioStableId())) {
+            scenarios.add(unit.scenarioStableId());
+         }
+      }
+      return scenarios;
    }
 
    private static boolean absent(RunEvidence evidence) {

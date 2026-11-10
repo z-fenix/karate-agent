@@ -37,8 +37,6 @@ public final class KarateRunGateway implements RunGateway {
    private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
    private static final Pattern STATUS_STEP = Pattern.compile(
       "(?i)^(?:match\\s+)?status\\s*(?:==|:|=)?\\s*([1-5]\\d{2})\\s*$");
-   private static final Pattern HEADER_ANNOTATION = Pattern.compile(
-      "^//\\s*@(\\w+):\\s*(.+)$");
    private static final String EVIDENCE_FILE = "testflow-run-evidence.json";
    private static final String META_FILE = "meta.json";
    private static final String EVENTS_FILE = "karate-json/karate-events.jsonl";
@@ -55,7 +53,7 @@ public final class KarateRunGateway implements RunGateway {
       this(projectRoot, (request, runId, sourceDigest) -> RunObservation.unsupported());
    }
 
-   public KarateRunGateway(Path projectRoot, RunObservation.Adapter observationAdapter) {
+   KarateRunGateway(Path projectRoot, RunObservation.Adapter observationAdapter) {
       if (projectRoot == null) {
          throw new IllegalArgumentException("projectRoot is required");
       }
@@ -250,7 +248,7 @@ public final class KarateRunGateway implements RunGateway {
          || !source.path().getFileName().toString().endsWith(".js")) {
          return events;
       }
-      JsHeader header = jsHeader(read(source.path()));
+      SourceBinding.JsHeader header = SourceBinding.jsHeader(read(source.path()));
       if (header.scenarioId().isBlank() || header.assertionIds().isEmpty()) {
          return events;
       }
@@ -279,45 +277,6 @@ public final class KarateRunGateway implements RunGateway {
             header.assertionIds(), RunEvidence.STATUS_STOPPED));
       }
       return new Events(selected, events.executed(), events.assertions());
-   }
-
-   private static JsHeader jsHeader(byte[] source) {
-      String scenario = "";
-      List<String> assertions = new ArrayList<>();
-      for (String raw : new String(source, StandardCharsets.UTF_8).split("\\R")) {
-         String line = raw.trim();
-         if (!line.startsWith("//")) {
-            if (line.isEmpty()) {
-               continue;
-            }
-            break;
-         }
-         Matcher annotation = HEADER_ANNOTATION.matcher(line);
-         if (!annotation.matches()) {
-            continue;
-         }
-         String key = annotation.group(1).toLowerCase(Locale.ROOT);
-         String value = annotation.group(2).trim();
-         switch (key) {
-            case "scenario" -> {
-               if (!scenario.isEmpty() && !scenario.equals(value)) {
-                  return new JsHeader("", List.of());
-               }
-               scenario = value;
-            }
-            case "assertion" -> {
-               for (String item : value.split(",")) {
-                  String id = item.trim();
-                  if (!id.isEmpty() && !assertions.contains(id)) {
-                     assertions.add(id);
-                  }
-               }
-            }
-            default -> {
-            }
-         }
-      }
-      return new JsHeader(scenario, List.copyOf(assertions));
    }
 
    private RunEvidence evidenceFromArtifacts(String runId) {
@@ -696,9 +655,6 @@ public final class KarateRunGateway implements RunGateway {
    }
 
    private record SourceFile(Path path, String digest) {
-   }
-
-   private record JsHeader(String scenarioId, List<String> assertionIds) {
    }
 
    private record StepFact(String text, String status, String error, String expected,

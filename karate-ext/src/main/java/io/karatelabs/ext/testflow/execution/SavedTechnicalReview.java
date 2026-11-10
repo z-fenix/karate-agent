@@ -23,12 +23,12 @@ import java.util.Objects;
  * result. This binds the review to the approved case, source digest and approved
  * assertion/criterion mapping; a stale, tampered or caller-invented review fails closed.</p>
  */
-public final class SavedTechnicalReview {
+final class SavedTechnicalReview {
 
    private SavedTechnicalReview() {
    }
 
-   public static TechnicalReviewResult load(Workspace workspace, CanonicalCase approvedCase,
+   static TechnicalReviewResult load(Workspace workspace, CanonicalCase approvedCase,
                                             AutomationManifest manifest) {
       Objects.requireNonNull(workspace, "workspace");
       Objects.requireNonNull(approvedCase, "approvedCase");
@@ -113,16 +113,16 @@ public final class SavedTechnicalReview {
    }
 
    /** A fail-closed review-loading result with a stable reason code. */
-   public static final class ReviewUnavailableException extends IllegalStateException {
+   static final class ReviewUnavailableException extends IllegalStateException {
 
       private final String code;
 
-      public ReviewUnavailableException(String code, String message) {
+      ReviewUnavailableException(String code, String message) {
          super(message);
          this.code = code;
       }
 
-      public String code() {
+      String code() {
          return code;
       }
    }
