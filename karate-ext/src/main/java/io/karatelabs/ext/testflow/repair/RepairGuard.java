@@ -35,7 +35,7 @@ import java.util.regex.Pattern;
  * label)} assertions. Code strings are the stable repair findings; a caller that sees any issue
  * must stop and return to R/T rather than guessing semantics.</p>
  */
-public final class RepairGuard {
+public class RepairGuard {
 
    private static final Pattern METHOD = Pattern.compile("(?i)^method\\s+(\\S+)\\s*$");
    private static final Pattern PATH = Pattern.compile("(?i)^(?:url|path)\\s+(.+)$");

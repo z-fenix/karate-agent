@@ -37,11 +37,23 @@ final class RunnerFormalObservationAdapter implements RunObservation.Adapter {
    private final List<String> allowedHosts;
    private final List<String> allowedProtocols;
    private final String expectedUrl;
+   private final String origin;
+   private final String mode;
 
    RunnerFormalObservationAdapter(Path projectRoot, String expectedSourceDigest,
                                   String approvedCaseDigest, String environment,
                                   String provider, List<String> allowedHosts,
                                   List<String> allowedProtocols, String expectedUrl) {
+      this(projectRoot, expectedSourceDigest, approvedCaseDigest, environment, provider,
+         allowedHosts, allowedProtocols, expectedUrl, RunEvidence.ORIGIN_FORMAL,
+         SuiteRequest.MODE_FORMAL);
+   }
+
+   RunnerFormalObservationAdapter(Path projectRoot, String expectedSourceDigest,
+                                  String approvedCaseDigest, String environment,
+                                  String provider, List<String> allowedHosts,
+                                  List<String> allowedProtocols, String expectedUrl,
+                                  String origin, String mode) {
       this.projectRoot = Objects.requireNonNull(projectRoot, "projectRoot");
       this.expectedSourceDigest = expectedSourceDigest == null ? "" : expectedSourceDigest;
       this.approvedCaseDigest = approvedCaseDigest == null ? "" : approvedCaseDigest;
@@ -51,6 +63,8 @@ final class RunnerFormalObservationAdapter implements RunObservation.Adapter {
       this.allowedProtocols =
          List.copyOf(Objects.requireNonNull(allowedProtocols, "allowedProtocols"));
       this.expectedUrl = expectedUrl == null ? "" : expectedUrl;
+      this.origin = origin == null ? "" : origin;
+      this.mode = mode == null ? "" : mode;
    }
 
    @Override
@@ -78,8 +92,8 @@ final class RunnerFormalObservationAdapter implements RunObservation.Adapter {
       if (!allowed(exchange.url())) {
          return RunObservation.unsupported();
       }
-      return RunObservation.observed(RunEvidence.ORIGIN_FORMAL, SuiteRequest.MODE_FORMAL,
-         approvedCaseDigest, exchange.url(), provider, environment, true, exchange.url(), true);
+      return RunObservation.observed(origin, mode, approvedCaseDigest, exchange.url(),
+         provider, environment, true, exchange.url(), true);
    }
 
    private boolean allowed(String url) {

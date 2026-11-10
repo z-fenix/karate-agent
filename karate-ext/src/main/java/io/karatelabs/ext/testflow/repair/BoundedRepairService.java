@@ -2,13 +2,21 @@ package io.karatelabs.ext.testflow.repair;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.max.apitest.FeatureSource;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
+import io.karatelabs.ext.testflow.automation.api.ApiTechnicalReviewGate;
+import io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider;
+import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.ValidationIssue;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.diagnosis.FailureClassification;
 import io.karatelabs.ext.testflow.execution.FormalRunBatch;
+import io.karatelabs.ext.testflow.execution.KarateRunGateway;
+import io.karatelabs.ext.testflow.execution.RepairExecutionBridge;
 import io.karatelabs.ext.testflow.execution.RunEvidence;
-import io.karatelabs.ext.testflow.execution.TechnicalValidation;
+import io.karatelabs.ext.testflow.execution.StaticEligibility;
+import io.karatelabs.ext.testflow.execution.StaticEligibilityService;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +31,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.stream.Stream;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -53,18 +62,44 @@ public final class BoundedRepairService {
 
    private final Workspace workspace;
    private final RepairGuard guard;
+   private final WebDriverSessionProvider webProvider;
 
    public BoundedRepairService(Workspace workspace) {
-      this(workspace, new RepairGuard());
+      this(workspace, new RepairGuard(), WebDriverSessionProvider.robot());
+   }
+
+   /** Controlled-driver seam for production-wiring tests; production uses the robot provider. */
+   public BoundedRepairService(Workspace workspace, WebDriverSessionProvider webProvider) {
+      this(workspace, new RepairGuard(), webProvider);
    }
 
    BoundedRepairService(Workspace workspace, RepairGuard guard) {
+      this(workspace, guard, WebDriverSessionProvider.robot());
+   }
+
+   BoundedRepairService(Workspace workspace, RepairGuard guard,
+                        WebDriverSessionProvider webProvider) {
       this.workspace = Objects.requireNonNull(workspace, "workspace");
       this.guard = Objects.requireNonNull(guard, "guard");
+      this.webProvider = Objects.requireNonNull(webProvider, "webProvider");
+   }
+
+   /** Durable consumed-attempt count for observability and deterministic contention tests. */
+   int usedRepairs(RepairContext context) {
+      return usedAttempts(context);
    }
 
    public RepairResult repair(RepairRequest request) {
       Objects.requireNonNull(request, "request");
+      return locked(() -> repairLocked(request));
+   }
+
+   /**
+    * Attempt-id admission, durable budget scan, reservation and persistence are one atomic
+    * critical section under the existing {@link FlowStore} in-process + workspace file lock. The
+    * lock is released before any real authoring/formal execution in {@link #complete}.
+    */
+   private RepairResult repairLocked(RepairRequest request) {
       RepairContext context = request.context();
       String attemptRef = attemptRef(context, request.attemptId());
       if (Files.exists(workspace.resolve(attemptRef))) {
@@ -109,131 +144,367 @@ public final class BoundedRepairService {
          accepted, false, issues, newUsed, limit, remaining, List.of(),
          accepted ? RepairResult.ACCEPTED_FOLLOW_UPS : List.of(), "", "");
       persistAttempt(request, attemptRef, result, true);
+      if (accepted) {
+         // Persist the exact accepted repaired bytes with the durable reservation so completion
+         // never has to trust a caller-supplied source copy.
+         workspace.replaceAtomic(attemptRef + ".source", request.after());
+      }
       return result;
    }
 
+   private <T> T locked(Callable<T> action) {
+      try {
+         return new FlowStore(workspace).withLock(action);
+      } catch (RuntimeException e) {
+         throw e;
+      } catch (Exception e) {
+         throw new IllegalStateException("could not acquire the test-flow workspace lock", e);
+      }
+   }
+
    /**
-    * Verifies the post-repair evidence chain: exact saved repaired-source Task 4 validation, new
-    * Task 5 formal evidence for the same repaired digest and approved case, and a complete
-    * formal-eligible regression batch with any incomplete/flaky outcome disclosed.
+    * Trusted production completion of one accepted repair.
+    *
+    * <p>The service itself saves the exact repaired bytes, obtains a real new authoring validation
+    * run, recomputes Task 4 saved-source validation including a real dry run, and invokes the
+    * existing Task 5 {@link io.karatelabs.ext.testflow.execution.FormalExecutionService} for new
+    * formal evidence and the complete eligible-suite regression. Caller-created validation or
+    * evidence records are never accepted.</p>
     */
    public RepairResult complete(RepairContext context, String attemptId,
-                                TechnicalValidation validation, RunEvidence formalEvidence,
-                                FormalRunBatch regression, List<String> disclosures) {
+                                CanonicalCase approvedCase,
+                                List<AutomationManifest> manifests, String configVersion,
+                                Map<String, String> props) {
       Objects.requireNonNull(context, "context");
+      List<AutomationManifest> manifestCopy = List.copyOf(
+         Objects.requireNonNull(manifests, "manifests"));
+      CompletionPlan plan = locked(() -> prepareCompletion(context, attemptId, approvedCase,
+         manifestCopy));
+      if (plan.result() != null) {
+         return plan.result();
+      }
+
+      List<ValidationIssue> issues = new ArrayList<>();
+      RunEvidence authoringEvidence = null;
+      String validationStatus = "";
+      try {
+         authoringEvidence = RepairExecutionBridge.authoringValidation(workspace, approvedCase,
+            plan.manifest(), context.executionPolicy(), configVersion, props, webProvider);
+         RunEvidence evidence = authoringEvidence;
+         locked(() -> {
+            workspace.replaceAtomic(plan.manifest().evidenceRef(),
+               MAPPER.writeValueAsBytes(evidence));
+            return null;
+         });
+         StaticEligibility eligibility = new StaticEligibilityService(
+            new KarateRunGateway(workspace.projectRoot()), workspace)
+            .account(List.of(approvedCase), List.of(plan.manifest()));
+         StaticEligibility.CaseEligibility caseEligibility =
+            eligibility.caseResult(context.caseId());
+         StaticEligibility.UnitEligibility unit = unit(caseEligibility, context.scriptRef());
+         if (unit == null) {
+            addIfAbsent(issues, "validation.unit.missing",
+               "Task 4 accounting has no unit for the repaired script");
+         } else {
+            validationStatus = unit.technicalStatus();
+            if (!unit.formalEligible()) {
+               addIfAbsent(issues, "validation.not-eligible",
+                  "Task 4 validation did not make the repaired source formal-eligible");
+               for (String issue : unit.issues()) {
+                  addIfAbsent(issues, "validation." + issue, issue);
+               }
+            }
+         }
+      } catch (RuntimeException e) {
+         addIfAbsent(issues, "authoring-validation.failed",
+            "the repaired source could not be validated: " + message(e));
+      }
+
+      if (!issues.isEmpty()) {
+         RepairResult failed = completionResult(context, attemptId, plan.attempt(),
+            RepairResult.DECISION_COMPLETION_REJECTED, false, issues, validationStatus, "",
+            "", null, false, List.of());
+         return locked(() -> {
+            persistCompletion(context, attemptId, failed);
+            return failed;
+         });
+      }
+
+      AutomationManifest formalManifest = plan.manifest()
+         .withTechnicalValidation(validationStatus)
+         .withAutomationStatus(AutomationManifest.VERIFIED_GREEN.equals(validationStatus)
+            ? AutomationManifest.VERIFIED : AutomationManifest.IMPLEMENTED)
+         .withAuthoringRunIds(List.of(authoringEvidence.runId()));
+      List<AutomationManifest> formalManifests =
+         replaceManifest(plan.manifests(), formalManifest);
+      FormalRunBatch batch;
+      try {
+         batch = RepairExecutionBridge.formalSuite(workspace, formalManifests, configVersion,
+            props, webProvider);
+      } catch (RuntimeException e) {
+         addIfAbsent(issues, "formal-execution.failed",
+            "Task 5 formal execution failed: " + message(e));
+         RepairResult failed = completionResult(context, attemptId, plan.attempt(),
+            RepairResult.DECISION_COMPLETION_REJECTED, false, issues, validationStatus, "",
+            "", null, false, List.of());
+         return locked(() -> {
+            persistCompletion(context, attemptId, failed);
+            return failed;
+         });
+      }
+
+      String formalRunId = "";
+      String formalTerminal = "";
+      FormalRunBatch.FormalRun repaired = null;
+      for (FormalRunBatch.FormalRun run : batch.runs()) {
+         if (run.caseId().equals(context.caseId())
+            && !plan.attempt().afterSourceDigest().isBlank()
+            && plan.attempt().afterSourceDigest().equals(run.evidence().sourceDigest())) {
+            repaired = run;
+            break;
+         }
+      }
+      if (batch.approvedCases() <= 0) {
+         addIfAbsent(issues, "regression.denominator",
+            "the final regression kept no approved-case denominator");
+      }
+      int accounted = batch.executed() + batch.blocked() + batch.unimplemented();
+      if (accounted != batch.approvedCases()) {
+         addIfAbsent(issues, "regression.denominator.mismatch",
+            "executed + blocked + unimplemented must equal the approved cases");
+      }
+      if (repaired == null) {
+         addIfAbsent(issues, "formal-evidence.missing",
+            "no formal run was linked for the repaired source digest");
+      } else {
+         formalRunId = repaired.runId();
+         formalTerminal = repaired.terminalStatus();
+         if (!RunEvidence.ORIGIN_FORMAL.equals(repaired.evidence().origin())) {
+            addIfAbsent(issues, "formal-evidence.origin",
+               "formal evidence must be a formal-origin run");
+         }
+         if (!plan.attempt().afterSourceDigest()
+            .equals(repaired.evidence().sourceDigest())) {
+            addIfAbsent(issues, "formal-evidence.source-digest",
+               "formal evidence is not for the repaired source digest");
+         }
+         if (!context.approvedCaseDigest()
+            .equals(repaired.evidence().approvedCaseDigest())) {
+            addIfAbsent(issues, "formal-evidence.approved-case",
+               "formal evidence is not for the current approved case");
+         }
+         if (!repaired.evidence().realRun()) {
+            addIfAbsent(issues, "formal-evidence.not-real",
+               "formal evidence must be settled, clean-reset, non-dry and non-simulated");
+         }
+         if (repaired.evidence().modelInvoked()) {
+            addIfAbsent(issues, "formal-evidence.model",
+               "model-invoked evidence cannot be formal SUT evidence");
+         }
+      }
+
+      boolean regressionIncomplete = batch.blocked() > 0 || batch.unimplemented() > 0
+         || batch.issues().stream().anyMatch(BoundedRepairService::flaky);
+      List<String> disclosures = new ArrayList<>();
+      if (batch.blocked() > 0) {
+         disclosures.add("INCOMPLETE: " + batch.blocked()
+            + " approved case(s) blocked in the eligible-suite regression");
+      }
+      if (batch.unimplemented() > 0) {
+         disclosures.add("INCOMPLETE: " + batch.unimplemented()
+            + " approved case(s) unimplemented in the eligible-suite regression");
+      }
+      for (String issue : batch.issues()) {
+         if (flaky(issue)) {
+            String value = "flaky/incomplete: " + issue;
+            if (!disclosures.contains(value)) {
+               disclosures.add(value);
+            }
+         }
+      }
+
+      boolean complete = issues.isEmpty();
+      RepairResult result = completionResult(context, attemptId, plan.attempt(),
+         complete ? RepairResult.DECISION_COMPLETED
+            : RepairResult.DECISION_COMPLETION_REJECTED,
+         complete, issues, validationStatus, formalRunId, formalTerminal, batch,
+         regressionIncomplete, List.copyOf(disclosures));
+      return locked(() -> {
+         persistCompletion(context, attemptId, result);
+         return result;
+      });
+   }
+
+   private CompletionPlan prepareCompletion(RepairContext context, String attemptId,
+                                            CanonicalCase approvedCase,
+                                            List<AutomationManifest> manifests) {
       Attempt attempt = loadAttempt(context, attemptId);
       if (!attempt.accepted()) {
          throw new IllegalStateException(
             "repair attempt " + attemptId + " was not accepted and cannot be completed");
       }
+      RepairResult existing = persistedCompletion(context, attemptId, attempt);
+      if (existing != null && existing.complete()) {
+         return new CompletionPlan(attempt, null, List.of(), existing);
+      }
       List<ValidationIssue> issues = new ArrayList<>();
-
-      if (validation == null) {
-         addIfAbsent(issues, "validation.required",
-            "the repaired source needs exact saved-source Task 4 validation");
-      } else {
-         boolean eligibleStatus = AutomationManifest.VERIFIED_GREEN.equals(validation.status())
-            || AutomationManifest.VALIDATED_PRODUCT_RED.equals(validation.status());
-         if (!eligibleStatus) {
-            addIfAbsent(issues, "validation.status",
-               "Task 4 validation must be verified-green or validated-product-red");
-         }
-         if (!validation.formalEligible()) {
-            addIfAbsent(issues, "validation.not-eligible",
-               "Task 4 validation is not formal-eligible");
-         }
-         if (!attempt.afterSourceDigest().equals(validation.sourceDigest())) {
-            addIfAbsent(issues, "validation.source-digest",
-               "Task 4 validation is not bound to the repaired source digest");
-         }
-         if (validation.runId().isBlank()) {
-            addIfAbsent(issues, "validation.run-id",
-               "Task 4 validation has no exact saved-source run id");
+      if (approvedCase == null) {
+         addIfAbsent(issues, "approved-case.required",
+            "the current approved case is required for trusted completion");
+      } else if (!AutomationManifest.caseDigest(approvedCase)
+         .equals(context.approvedCaseDigest())) {
+         addIfAbsent(issues, "approved-case.mismatch",
+            "the current approved case is not the repair context's approved case");
+      }
+      AutomationManifest manifest = findManifest(manifests, context.caseId(),
+         context.scriptRef());
+      if (manifest == null) {
+         addIfAbsent(issues, "manifest.required",
+            "no current manifest matches the repaired case and script");
+      } else if (!context.approvedCaseDigest().equals(manifest.approvedCaseDigest())) {
+         addIfAbsent(issues, "manifest.approved-case",
+            "the manifest is not bound to the current approved case digest");
+      }
+      byte[] afterBytes = acceptedSource(context, attemptId);
+      if (afterBytes == null) {
+         addIfAbsent(issues, "source.required",
+            "the accepted repaired source bytes were not persisted");
+      } else if (!attempt.afterSourceDigest().equals(Sha256.a(afterBytes))) {
+         addIfAbsent(issues, "source.digest.mismatch",
+            "the persisted repaired source does not match the accepted digest");
+      }
+      if (issues.isEmpty()) {
+         try {
+            workspace.replaceAtomic(manifest.scriptRef(), afterBytes);
+            if (manifest.scriptRef().endsWith(".feature")) {
+               new ApiTechnicalReviewGate().review(approvedCase, FeatureSource.of(afterBytes))
+                  .persist(workspace);
+            }
+         } catch (RuntimeException e) {
+            addIfAbsent(issues, "source.save.failed",
+               "the repaired source/review could not be saved: " + message(e));
          }
       }
-
-      if (formalEvidence == null) {
-         addIfAbsent(issues, "formal-evidence.required",
-            "the repaired source needs new Task 5 formal evidence");
-      } else {
-         if (!RunEvidence.ORIGIN_FORMAL.equals(formalEvidence.origin())) {
-            addIfAbsent(issues, "formal-evidence.origin",
-               "authoring/recording evidence cannot stand in for a formal run");
-         }
-         if (!formalEvidence.realRun()) {
-            addIfAbsent(issues, "formal-evidence.not-real",
-               "formal evidence must be settled, clean-reset, non-dry and non-simulated");
-         }
-         if (formalEvidence.modelInvoked()) {
-            addIfAbsent(issues, "formal-evidence.model",
-               "model-invoked evidence cannot be formal SUT evidence");
-         }
-         if (!RunEvidence.STATUS_PASSED.equals(formalEvidence.terminalStatus())
-            && !RunEvidence.STATUS_FAILED.equals(formalEvidence.terminalStatus())) {
-            addIfAbsent(issues, "formal-evidence.nonterminal",
-               "formal evidence must be a terminal passed/failed run");
-         }
-         if (!attempt.afterSourceDigest().equals(formalEvidence.sourceDigest())) {
-            addIfAbsent(issues, "formal-evidence.source-digest",
-               "formal evidence is not for the repaired source digest");
-         }
-         if (!context.approvedCaseDigest().equals(formalEvidence.approvedCaseDigest())) {
-            addIfAbsent(issues, "formal-evidence.approved-case",
-               "formal evidence is not for the current approved case digest");
-         }
-         if (formalEvidence.runId().isBlank()) {
-            addIfAbsent(issues, "formal-evidence.run-id",
-               "formal evidence must carry its exact run id");
-         }
-         if (formalEvidence.target().provider().isBlank()) {
-            addIfAbsent(issues, "formal-evidence.provider",
-               "formal evidence needs explicit target/provider provenance");
-         }
-         String qualifier = qualifier(formalEvidence.attributes());
-         if (qualifier != null) {
-            addIfAbsent(issues, "formal-evidence.qualifier." + qualifier,
-               "mock/model/oracle-only evidence cannot complete a repair");
-         }
+      if (!issues.isEmpty()) {
+         RepairResult failed = completionResult(context, attemptId, attempt,
+            RepairResult.DECISION_COMPLETION_REJECTED, false, issues, "", "", "", null,
+            false, List.of());
+         persistCompletion(context, attemptId, failed);
+         return new CompletionPlan(attempt, null, List.of(), failed);
       }
 
-      if (regression == null) {
-         addIfAbsent(issues, "regression.required",
-            "the repaired flow needs the complete formal-eligible suite regression");
-      } else {
-         if (!FormalRunBatch.RUN_TYPE.equals(regression.runType())) {
-            addIfAbsent(issues, "regression.type",
-               "the final regression must be a formal batch");
-         }
-         if (regression.approvedCases() <= 0) {
-            addIfAbsent(issues, "regression.denominator",
-               "the final regression must keep a nonempty approved-case denominator");
-         }
-         int accounted = regression.executed() + regression.blocked()
-            + regression.unimplemented();
-         if (accounted != regression.approvedCases()) {
-            addIfAbsent(issues, "regression.denominator.mismatch",
-               "executed + blocked + unimplemented must equal the approved cases");
-         }
-         boolean incomplete = regression.blocked() > 0 || regression.unimplemented() > 0
-            || regression.issues().stream().anyMatch(BoundedRepairService::flaky);
-         if (incomplete && blank(disclosures)) {
-            addIfAbsent(issues, "flaky-incomplete.undisclosed",
-               "blocked, unimplemented or flaky outcomes must be disclosed");
-         }
-      }
+      String afterDigest = Sha256.a(afterBytes);
+      String evidenceRef = "automation/evidence/" + safe(context.caseId()) + "-repair-"
+         + afterDigest.substring(0, 12) + "-authoring-evidence.json";
+      AutomationManifest refreshed = manifest.withSourceDigest(afterDigest)
+         .withTechnicalValidation(AutomationManifest.NOT_VALIDATED)
+         .withAutomationStatus(AutomationManifest.IMPLEMENTED)
+         .withEvidenceRef(evidenceRef)
+         .withAuthoringRunIds(List.of());
+      return new CompletionPlan(attempt, refreshed, replaceManifest(manifests, refreshed),
+         null);
+   }
 
-      boolean complete = issues.isEmpty();
-      List<String> disclosureCopy = disclosures == null ? List.of() : List.copyOf(disclosures);
-      RepairResult result = new RepairResult(RepairResult.SCHEMA, attemptId, context.caseId(),
-         context.scriptRef(), context.phase(),
-         complete ? RepairResult.DECISION_COMPLETED : RepairResult.DECISION_COMPLETION_REJECTED,
-         true, complete, context.diagnosis(), issues, attempt.beforeSourceDigest(),
+   private byte[] acceptedSource(RepairContext context, String attemptId) {
+      Path path = workspace.resolve(attemptRef(context, attemptId) + ".source");
+      if (!Files.isRegularFile(path)) {
+         return null;
+      }
+      try {
+         return Files.readAllBytes(path);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read the accepted repaired source", e);
+      }
+   }
+
+   private RepairResult persistedCompletion(RepairContext context, String attemptId,
+                                            Attempt attempt) {
+      Path path = workspace.resolve(attemptRef(context, attemptId) + ".completion.json");
+      if (!Files.isRegularFile(path)) {
+         return null;
+      }
+      Object parsed;
+      try {
+         parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read repair completion: " + attemptId, e);
+      }
+      if (!(parsed instanceof Map<?, ?> map) || !Boolean.TRUE.equals(map.get("complete"))) {
+         return null;
+      }
+      return new RepairResult(RepairResult.SCHEMA, attemptId, context.caseId(),
+         context.scriptRef(), context.phase(), RepairResult.DECISION_COMPLETED, true, true,
+         context.diagnosis(), issuesFrom(map.get("issues")), attempt.beforeSourceDigest(),
          attempt.afterSourceDigest(), attempt.attemptRef(), attempt.repairsUsed(),
-         attempt.repairsLimit(), attempt.repairsRemaining(), List.of(), disclosureCopy,
-         validation == null ? "" : validation.status(),
-         formalEvidence == null ? "" : formalEvidence.runId());
-      persistCompletion(context, attemptId, result);
-      return result;
+         attempt.repairsLimit(), attempt.repairsRemaining(), List.of(),
+         strings(map.get("disclosures")), text(map.get("validationStatus")),
+         text(map.get("formalRunId")), text(map.get("formalTerminalStatus")),
+         text(map.get("regressionBatchId")), intValue(map.get("regressionApprovedCases")),
+         intValue(map.get("regressionExecuted")), intValue(map.get("regressionBlocked")),
+         intValue(map.get("regressionUnimplemented")),
+         Boolean.TRUE.equals(map.get("regressionIncomplete")));
+   }
+
+   private static RepairResult completionResult(RepairContext context, String attemptId,
+                                                Attempt attempt, String decision,
+                                                boolean complete,
+                                                List<ValidationIssue> issues,
+                                                String validationStatus, String formalRunId,
+                                                String formalTerminal, FormalRunBatch batch,
+                                                boolean regressionIncomplete,
+                                                List<String> disclosures) {
+      return new RepairResult(RepairResult.SCHEMA, attemptId, context.caseId(),
+         context.scriptRef(), context.phase(), decision, true, complete, context.diagnosis(),
+         issues, attempt.beforeSourceDigest(), attempt.afterSourceDigest(), attempt.attemptRef(),
+         attempt.repairsUsed(), attempt.repairsLimit(), attempt.repairsRemaining(), List.of(),
+         disclosures, validationStatus, formalRunId, formalTerminal,
+         batch == null ? "" : batch.batchId(),
+         batch == null ? 0 : batch.approvedCases(),
+         batch == null ? 0 : batch.executed(),
+         batch == null ? 0 : batch.blocked(),
+         batch == null ? 0 : batch.unimplemented(), regressionIncomplete);
+   }
+
+   private static AutomationManifest findManifest(List<AutomationManifest> manifests,
+                                                  String caseId, String scriptRef) {
+      for (AutomationManifest manifest : manifests) {
+         if (manifest.caseId().equals(caseId) && manifest.scriptRef().equals(scriptRef)) {
+            return manifest;
+         }
+      }
+      return null;
+   }
+
+   private static List<AutomationManifest> replaceManifest(List<AutomationManifest> manifests,
+                                                           AutomationManifest replacement) {
+      List<AutomationManifest> copy = new ArrayList<>();
+      boolean replaced = false;
+      for (AutomationManifest manifest : manifests) {
+         if (!replaced && manifest.caseId().equals(replacement.caseId())
+            && manifest.scriptRef().equals(replacement.scriptRef())) {
+            copy.add(replacement);
+            replaced = true;
+         } else {
+            copy.add(manifest);
+         }
+      }
+      if (!replaced) {
+         copy.add(replacement);
+      }
+      return List.copyOf(copy);
+   }
+
+   private static StaticEligibility.UnitEligibility unit(
+      StaticEligibility.CaseEligibility caseEligibility, String scriptRef) {
+      if (caseEligibility == null) {
+         return null;
+      }
+      for (StaticEligibility.UnitEligibility unit : caseEligibility.units()) {
+         if (unit.scriptRef().equals(scriptRef)) {
+            return unit;
+         }
+      }
+      return null;
    }
 
    // ---- durable attempt storage ----
@@ -274,6 +545,13 @@ public final class BoundedRepairService {
       document.put("complete", result.complete());
       document.put("validationStatus", result.validationStatus());
       document.put("formalRunId", result.formalRunId());
+      document.put("formalTerminalStatus", result.formalTerminalStatus());
+      document.put("regressionBatchId", result.regressionBatchId());
+      document.put("regressionApprovedCases", result.regressionApprovedCases());
+      document.put("regressionExecuted", result.regressionExecuted());
+      document.put("regressionBlocked", result.regressionBlocked());
+      document.put("regressionUnimplemented", result.regressionUnimplemented());
+      document.put("regressionIncomplete", result.regressionIncomplete());
       document.put("afterSourceDigest", result.afterSourceDigest());
       document.put("issues", issues(result.issues()));
       document.put("disclosures", result.disclosures());
@@ -372,7 +650,7 @@ public final class BoundedRepairService {
          request.context().phase(), decision, accepted, complete,
          request.context().diagnosis(), issues, digest(request.before()),
          digest(request.after()), attemptRefForResult(request), used, limit, remaining,
-         followUps, disclosures, validationStatus, formalRunId);
+         followUps, disclosures, validationStatus, formalRunId, "", "", 0, 0, 0, 0, false);
    }
 
    private static String attemptRefForResult(RepairRequest request) {
@@ -409,6 +687,42 @@ public final class BoundedRepairService {
          values.add(value);
       }
       return values;
+   }
+
+   private static List<ValidationIssue> issuesFrom(Object value) {
+      List<ValidationIssue> values = new ArrayList<>();
+      if (value instanceof List<?> list) {
+         for (Object element : list) {
+            if (element instanceof Map<?, ?> map) {
+               String code = text(map.get("code"));
+               String message = text(map.get("message"));
+               String path = text(map.get("path"));
+               if (!code.isBlank() && !message.isBlank()) {
+                  values.add(path.isBlank() ? ValidationIssue.of(code, message)
+                     : ValidationIssue.at(code, path, message));
+               }
+            }
+         }
+      }
+      return List.copyOf(values);
+   }
+
+   private static List<String> strings(Object value) {
+      List<String> values = new ArrayList<>();
+      if (value instanceof List<?> list) {
+         for (Object element : list) {
+            if (element instanceof String text && !text.isBlank()) {
+               values.add(text);
+            }
+         }
+      }
+      return List.copyOf(values);
+   }
+
+   private static String message(Throwable throwable) {
+      String message = throwable == null ? null : throwable.getMessage();
+      return message == null || message.isBlank()
+         ? (throwable == null ? "unknown" : throwable.getClass().getSimpleName()) : message;
    }
 
    private static String qualifier(Map<String, Object> attributes) {
@@ -448,5 +762,9 @@ public final class BoundedRepairService {
    private record Attempt(boolean accepted, String beforeSourceDigest,
                           String afterSourceDigest, String attemptRef, int repairsUsed,
                           int repairsLimit, int repairsRemaining) {
+   }
+
+   private record CompletionPlan(Attempt attempt, AutomationManifest manifest,
+                                 List<AutomationManifest> manifests, RepairResult result) {
    }
 }

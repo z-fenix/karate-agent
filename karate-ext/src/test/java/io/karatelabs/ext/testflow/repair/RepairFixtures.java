@@ -135,6 +135,14 @@ public final class RepairFixtures {
          Sha256.a(before()), ApiFixtures.defaultPolicy());
    }
 
+   public static RepairContext contextWithPolicy(int maxRepairs) {
+      return new RepairContext(REST_CASE_ID, REST_SCRIPT_REF, RepairContext.REST_API,
+         "authoring", FailureClassification.AUTOMATION_DEFECT, List.of(REST_SCENARIO),
+         REST_ASSERTIONS, REST_CRITERIA,
+         AutomationManifest.caseDigest(ApiFixtures.approvedCase()),
+         Sha256.a(before()), ApiFixtures.defaultPolicy().withMaxRepairs(maxRepairs));
+   }
+
    public static RepairContext webContext() {
       return new RepairContext(WEB_CASE_ID, WEB_SCRIPT_REF, RepairContext.WEB_BROWSER,
          "authoring", FailureClassification.AUTOMATION_DEFECT, List.of(WEB_SCENARIO),

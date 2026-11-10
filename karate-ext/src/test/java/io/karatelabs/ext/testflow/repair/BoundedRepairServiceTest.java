@@ -5,20 +5,24 @@ import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.automation.api.ApiFixtures;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.diagnosis.FailureClassification;
-import io.karatelabs.ext.testflow.execution.FormalRunBatch;
-import io.karatelabs.ext.testflow.execution.RunEvidence;
-import io.karatelabs.ext.testflow.execution.TechnicalValidation;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -168,84 +172,212 @@ public class BoundedRepairServiceTest {
    }
 
    @Test
-   public void completeRequiresExactSavedSourceValidationNewFormalEvidenceAndFullRegression() {
+   public void concurrentRepairsUnderLimitOneConsumeExactlyOnce() throws Exception {
       install();
-      RepairResult accepted = repairs.repair(request("attempt-1", RepairFixtures.context(),
-         RepairFixtures.afterSetupOnlyChange()));
-      String afterDigest = accepted.afterSourceDigest();
+      RepairContext context = RepairFixtures.contextWithPolicy(1);
+      CountDownLatch ready = new CountDownLatch(2);
+      CountDownLatch start = new CountDownLatch(1);
+      CyclicBarrier overlap = new CyclicBarrier(2);
+      RepairGuard blocking = new RepairGuard() {
+         @Override
+         public List<io.karatelabs.ext.testflow.core.ValidationIssue> validate(
+            RepairContext value, byte[] before, byte[] after) {
+            try {
+               // The barrier forces both pre-fix callers past the budget scan; the flow lock
+               // added by the fix serializes them so only one reaches this method.
+               overlap.await(500, TimeUnit.MILLISECONDS);
+            } catch (Exception ignored) {
+               Thread.currentThread().interrupt();
+            }
+            return super.validate(value, before, after);
+         }
+      };
+      BoundedRepairService first = new BoundedRepairService(workspace, blocking);
+      BoundedRepairService second = new BoundedRepairService(workspace, blocking);
+      ExecutorService pool = Executors.newFixedThreadPool(2);
+      try {
+         Callable<Object> one = () -> {
+            ready.countDown();
+            start.await(5, TimeUnit.SECONDS);
+            try {
+               return first.repair(request("race-1", context,
+                  RepairFixtures.afterSetupOnlyChange()));
+            } catch (RepairBudgetExceededException e) {
+               return e;
+            }
+         };
+         Callable<Object> two = () -> {
+            ready.countDown();
+            start.await(5, TimeUnit.SECONDS);
+            try {
+               return second.repair(request("race-2", context,
+                  RepairFixtures.afterSetupOnlyChange()));
+            } catch (RepairBudgetExceededException e) {
+               return e;
+            }
+         };
+         Future<Object> firstFuture = pool.submit(one);
+         Future<Object> secondFuture = pool.submit(two);
+         assertTrue(ready.await(5, TimeUnit.SECONDS));
+         start.countDown();
+         Object firstResult = firstFuture.get(10, TimeUnit.SECONDS);
+         Object secondResult = secondFuture.get(10, TimeUnit.SECONDS);
 
-      RepairResult missing = repairs.complete(RepairFixtures.context(), "attempt-1", null,
-         null, null, List.of());
-      assertFalse(missing.complete());
-      assertTrue(codes(missing).contains("validation.required"));
-      assertTrue(codes(missing).contains("formal-evidence.required"));
-      assertTrue(codes(missing).contains("regression.required"));
-
-      TechnicalValidation validation = validation(afterDigest,
-         AutomationManifest.VERIFIED_GREEN);
-      RunEvidence formal = formalEvidence(RunEvidence.STATUS_PASSED, afterDigest,
-         RunEvidence.ORIGIN_FORMAL);
-      FormalRunBatch regression = regression(0, 0, List.of());
-
-      RepairResult completed = repairs.complete(RepairFixtures.context(), "attempt-1",
-         validation, formal, regression, List.of());
-      assertTrue(completed.complete());
-      assertEquals("completed", completed.decision());
-      assertEquals(formal.runId(), completed.formalRunId());
-      assertEquals(AutomationManifest.VERIFIED_GREEN, completed.validationStatus());
-      assertTrue(completed.followUps().isEmpty());
+         int accepted = 0;
+         int exceeded = 0;
+         for (Object value : List.of(firstResult, secondResult)) {
+            if (value instanceof RepairResult repairResult && repairResult.accepted()) {
+               accepted++;
+            } else if (value instanceof RepairBudgetExceededException) {
+               exceeded++;
+            }
+         }
+         assertEquals(1, accepted);
+         assertEquals(1, exceeded);
+         assertEquals(1, first.usedRepairs(context));
+         assertEquals(1, budgetConsumedAttempts(workspace));
+         assertEquals(2, attemptFiles(workspace));
+      } finally {
+         pool.shutdownNow();
+      }
    }
 
    @Test
-   public void authoringGreenOrWrongSourceCannotStandInForFreshFormalEvidence() {
-      install();
-      repairs.repair(request("attempt-1", RepairFixtures.context(),
-         RepairFixtures.afterSetupOnlyChange()));
-      String afterDigest = Sha256.a(RepairFixtures.afterSetupOnlyChange());
+   public void trustedCompletionSavesSourceRevalidatesAndRunsFormal() throws Exception {
+      java.util.concurrent.atomic.AtomicInteger requests =
+         new java.util.concurrent.atomic.AtomicInteger();
+      com.sun.net.httpserver.HttpServer server = RepairProductionFixtures.server(requests,
+         RepairProductionFixtures.greenBody());
+      server.start();
+      try {
+         Path project = folder.newFolder("trusted-completion").toPath();
+         RepairProductionFixtures.RestSetup setup = RepairProductionFixtures.installRest(project,
+            RepairProductionFixtures.target(server));
+         BoundedRepairService service = new BoundedRepairService(setup.workspace());
+         RepairContext context = RepairProductionFixtures.context(setup);
+         byte[] after = RepairFixtures.text(
+            RepairProductionFixtures.afterEnvironmentReference(setup.source()));
 
-      RepairResult authoring = repairs.complete(RepairFixtures.context(), "attempt-1",
-         validation(afterDigest, AutomationManifest.VERIFIED_GREEN),
-         formalEvidence(RunEvidence.STATUS_PASSED, afterDigest, RunEvidence.ORIGIN_AUTHORING),
-         regression(0, 0, List.of()), List.of());
-      assertFalse(authoring.complete());
-      assertTrue(codes(authoring).contains("formal-evidence.origin"));
+         RepairResult accepted = service.repair(request("trusted-1", context,
+            RepairFixtures.text(setup.source()), after));
+         assertTrue(codes(accepted).toString(), accepted.accepted());
+         RepairResult result = service.complete(context, "trusted-1", setup.testCase(),
+            List.of(setup.manifest()), "cfg-1", Map.of());
 
-      RepairResult stale = repairs.complete(RepairFixtures.context(), "attempt-1",
-         validation("f".repeat(64), AutomationManifest.VERIFIED_GREEN),
-         formalEvidence(RunEvidence.STATUS_PASSED, afterDigest, RunEvidence.ORIGIN_FORMAL),
-         regression(0, 0, List.of()), List.of());
-      assertFalse(stale.complete());
-      assertTrue(codes(stale).contains("validation.source-digest"));
+         assertTrue(codes(result).toString(), result.complete());
+         assertEquals("verified-green", result.validationStatus());
+         assertEquals("passed", result.formalTerminalStatus());
+         assertFalse(result.formalRunId().isBlank());
+         assertEquals(result.regressionApprovedCases(),
+            result.regressionExecuted() + result.regressionBlocked()
+               + result.regressionUnimplemented());
+         if (result.regressionIncomplete()) {
+            assertFalse(result.disclosures().isEmpty());
+         }
+         assertArrayEquals(after,
+            Files.readAllBytes(setup.workspace().resolve(RepairProductionFixtures.SCRIPT_REF)));
+         assertTrue("authoring validation and formal run must reach the loopback SUT",
+            requests.get() >= 2);
+         assertTrue(Files.isRegularFile(setup.workspace()
+            .resolve("execution/formal/" + result.formalRunId() + ".json")));
+      } finally {
+         server.stop(0);
+      }
    }
 
    @Test
-   public void blockedOrFlakyRegressionMustBeDisclosedAndStillCountsAsIncomplete() {
-      install();
-      repairs.repair(request("attempt-1", RepairFixtures.context(),
-         RepairFixtures.afterSetupOnlyChange()));
-      String afterDigest = Sha256.a(RepairFixtures.afterSetupOnlyChange());
+   public void staleApprovedCaseCannotCompleteOrDriveFormal() throws Exception {
+      java.util.concurrent.atomic.AtomicInteger requests =
+         new java.util.concurrent.atomic.AtomicInteger();
+      com.sun.net.httpserver.HttpServer server = RepairProductionFixtures.server(requests,
+         RepairProductionFixtures.greenBody());
+      server.start();
+      try {
+         Path project = folder.newFolder("stale-completion").toPath();
+         RepairProductionFixtures.RestSetup setup = RepairProductionFixtures.installRest(project,
+            RepairProductionFixtures.target(server));
+         BoundedRepairService service = new BoundedRepairService(setup.workspace());
+         RepairContext context = RepairProductionFixtures.context(setup);
+         byte[] after = RepairFixtures.text(
+            RepairProductionFixtures.afterEnvironmentReference(setup.source()));
+         service.repair(request("stale-1", context,
+            RepairFixtures.text(setup.source()), after));
 
-      RepairResult undisclosed = repairs.complete(RepairFixtures.context(), "attempt-1",
-         validation(afterDigest, AutomationManifest.VALIDATED_PRODUCT_RED),
-         formalEvidence(RunEvidence.STATUS_FAILED, afterDigest, RunEvidence.ORIGIN_FORMAL),
-         regression(1, 0, List.of("blocked: USR-002")), List.of());
-      assertFalse(undisclosed.complete());
-      assertTrue(codes(undisclosed).contains("flaky-incomplete.undisclosed"));
+         RepairContext stale = new RepairContext(context.caseId(), context.scriptRef(),
+            context.channelId(), context.phase(), context.diagnosis(),
+            context.approvedScenarioIds(), context.approvedAssertionIds(),
+            context.approvedRequirementCriteria(), "f".repeat(64), context.sourceDigest(),
+            context.executionPolicy());
+         RepairResult result = service.complete(stale, "stale-1", setup.testCase(),
+            List.of(setup.manifest()), "cfg-1", Map.of());
 
-      RepairResult disclosed = repairs.complete(RepairFixtures.context(), "attempt-1",
-         validation(afterDigest, AutomationManifest.VALIDATED_PRODUCT_RED),
-         formalEvidence(RunEvidence.STATUS_FAILED, afterDigest, RunEvidence.ORIGIN_FORMAL),
-         regression(1, 0, List.of("blocked: USR-002")),
-         List.of("INCOMPLETE: USR-002 blocked by dependency"));
-      assertTrue(disclosed.complete());
-      assertTrue(disclosed.disclosures().stream().anyMatch(v -> v.contains("INCOMPLETE")));
+         assertFalse(result.complete());
+         assertTrue(codes(result).contains("approved-case.mismatch"));
+         assertEquals(0, requests.get());
+      } finally {
+         server.stop(0);
+      }
+   }
+
+   @Test
+   public void fabricatedVerifiedClaimIsIgnoredAndCannotDriveFormalExecution()
+      throws Exception {
+      java.util.concurrent.atomic.AtomicInteger requests =
+         new java.util.concurrent.atomic.AtomicInteger();
+      com.sun.net.httpserver.HttpServer server = RepairProductionFixtures.server(requests,
+         RepairProductionFixtures.redBody());
+      server.start();
+      try {
+         Path project = folder.newFolder("forged-completion").toPath();
+         RepairProductionFixtures.RestSetup setup = RepairProductionFixtures.installRest(project,
+            RepairProductionFixtures.target(server));
+         BoundedRepairService service = new BoundedRepairService(setup.workspace());
+         RepairContext context = RepairProductionFixtures.context(setup);
+         byte[] after = RepairFixtures.text(
+            RepairProductionFixtures.afterEnvironmentReference(setup.source()));
+         service.repair(request("forged-1", context,
+            RepairFixtures.text(setup.source()), after));
+
+         AutomationManifest forged = setup.manifest()
+            .withTechnicalValidation(AutomationManifest.VERIFIED_GREEN)
+            .withEvidenceRef("automation/evidence/fake-verified.json");
+         setup.workspace().replaceAtomic(forged.evidenceRef(),
+            io.karatelabs.ext.testflow.execution.RunFixtures.evidenceBytes(
+               io.karatelabs.ext.testflow.execution.RunFixtures.greenFor(setup.manifest())));
+
+         RepairResult result = service.complete(context, "forged-1", setup.testCase(),
+            List.of(forged), "cfg-1", Map.of());
+
+         assertFalse("a forged verified-green claim must not become Task 4 green",
+            AutomationManifest.VERIFIED_GREEN.equals(result.validationStatus()));
+         assertEquals(AutomationManifest.INCONCLUSIVE, result.validationStatus());
+         assertTrue(codes(result).contains("validation.not-eligible"));
+         assertFalse(result.complete());
+         assertTrue("fabricated records must not drive formal execution",
+            result.formalRunId().isBlank());
+         assertEquals("", result.formalTerminalStatus());
+         assertEquals("only the real authoring validation may call the SUT", 1, requests.get());
+         String afterDigest = Sha256.a(after);
+         Path evidence = setup.workspace().resolve("automation/evidence/USR-001-repair-"
+            + afterDigest.substring(0, 12) + "-authoring-evidence.json");
+         assertTrue("the service re-ran validation into a fresh evidence file",
+            Files.isRegularFile(evidence));
+         assertFalse(evidence.equals(setup.workspace().resolve(forged.evidenceRef())));
+      } finally {
+         server.stop(0);
+      }
    }
 
    // ---- helpers ----
 
    private RepairRequest request(String attemptId, RepairContext context, byte[] after) {
-      return new RepairRequest(attemptId, context, "repair-run-1", RepairFixtures.before(),
-         after, List.of("repair-run-1"));
+      return request(attemptId, context, RepairFixtures.before(), after);
+   }
+
+   private RepairRequest request(String attemptId, RepairContext context, byte[] before,
+                                 byte[] after) {
+      return new RepairRequest(attemptId, context, "repair-run-1", before, after,
+         List.of("repair-run-1"));
    }
 
    private byte[] repairSetup(String variable) {
@@ -254,55 +386,37 @@ public class BoundedRepairServiceTest {
          "    * method get\n", "    * def " + name + " = 'ready'\n    * method get\n"));
    }
 
-   private TechnicalValidation validation(String sourceDigest, String status) {
-      return new TechnicalValidation(status, AutomationManifest.IMPLEMENTED,
-         AutomationManifest.VERIFIED_GREEN.equals(status)
-            || AutomationManifest.VALIDATED_PRODUCT_RED.equals(status),
-         null, "validation-run-1",
-         RunEvidence.ORIGIN_AUTHORING, sourceDigest,
-         RepairFixtures.context().approvedCaseDigest(), true,
-         RepairFixtures.REST_ASSERTIONS, List.of(), List.of());
+   private static int budgetConsumedAttempts(Workspace workspace) {
+      return attemptDocuments(workspace).stream()
+         .filter(map -> Boolean.TRUE.equals(map.get("budgetConsumed"))).toList().size();
    }
 
-   private RunEvidence formalEvidence(String terminalStatus, String sourceDigest, String origin) {
-      RunEvidence base = formalEvidenceInternal(terminalStatus, sourceDigest);
-      if (RunEvidence.ORIGIN_FORMAL.equals(origin)) {
-         return base;
+   private static int attemptFiles(Workspace workspace) {
+      return attemptDocuments(workspace).size();
+   }
+
+   private static List<Map<?, ?>> attemptDocuments(Workspace workspace) {
+      Path root = workspace.resolve("analyses/repairs");
+      if (!Files.isDirectory(root)) {
+         return List.of();
       }
-      return new RunEvidence(base.schema(), base.runId(), origin, base.mode(),
-         base.terminalStatus(), base.settled(), base.dryRun(), base.modelInvoked(),
-         base.cleanReset(), base.simulated(), base.sourceDigest(), base.approvedCaseDigest(),
-         base.target(), base.selectedUnits(), base.executedUnits(), base.assertions(),
-         base.artifacts(), base.attributes());
+      try (java.util.stream.Stream<Path> walk = Files.walk(root)) {
+         return walk.filter(Files::isRegularFile)
+            .filter(path -> path.getFileName().toString().endsWith(".json"))
+            .filter(path -> !path.getFileName().toString().endsWith(".completion.json"))
+            .map(BoundedRepairServiceTest::attemptDocument)
+            .toList();
+      } catch (java.io.IOException e) {
+         throw new java.io.UncheckedIOException(e);
+      }
    }
 
-   private RunEvidence formalEvidence(String terminalStatus, String sourceDigest) {
-      return formalEvidence(terminalStatus, sourceDigest, RunEvidence.ORIGIN_FORMAL);
-   }
-
-   private RunEvidence formalEvidenceInternal(String terminalStatus, String sourceDigest) {
-      RunEvidence.Unit unit = new RunEvidence.Unit(RepairFixtures.REST_CASE_ID,
-         RepairFixtures.REST_SCENARIO, true, true, RepairFixtures.REST_ASSERTIONS,
-         terminalStatus);
-      List<RunEvidence.AssertionOutcome> outcomes = RepairFixtures.REST_ASSERTIONS.stream()
-         .map(id -> new RunEvidence.AssertionOutcome(id, RepairFixtures.REST_CASE_ID,
-            RepairFixtures.REST_SCENARIO, RunEvidence.KIND_ASSERTION, terminalStatus, true,
-            "expected", RunEvidence.STATUS_PASSED.equals(terminalStatus) ? "expected" : "actual",
-            "", ""))
-         .toList();
-      return new RunEvidence(RunEvidence.SCHEMA, "formal-run-1", RunEvidence.ORIGIN_FORMAL,
-         "formal", terminalStatus, true, false, false, true, false, sourceDigest,
-         RepairFixtures.context().approvedCaseDigest(),
-         new RunEvidence.TargetEvidence("staging", "https://api.example.test/users/USR-001",
-            "rest", true, "https://api.example.test/users/USR-001", "User USR-001"),
-         List.of(unit), List.of(unit),
-         outcomes, List.of(), Map.of("channel", "fixture"));
-   }
-
-   private FormalRunBatch regression(int blocked, int unimplemented, List<String> issues) {
-      int executed = 2 - blocked - unimplemented;
-      return new FormalRunBatch(FormalRunBatch.SCHEMA, "batch-1", FormalRunBatch.RUN_TYPE,
-         List.of(), 2, executed, blocked, unimplemented, 2, 4, 2, issues);
+   private static Map<?, ?> attemptDocument(Path path) {
+      try {
+         return (Map<?, ?>) io.karatelabs.common.Json.parseStrict(Files.readString(path));
+      } catch (java.io.IOException e) {
+         throw new java.io.UncheckedIOException(e);
+      }
    }
 
    private static byte[] read(Path path) {

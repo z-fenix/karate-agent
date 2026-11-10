@@ -37,7 +37,14 @@ public record RepairResult(
    List<String> followUps,
    List<String> disclosures,
    String validationStatus,
-   String formalRunId
+   String formalRunId,
+   String formalTerminalStatus,
+   String regressionBatchId,
+   int regressionApprovedCases,
+   int regressionExecuted,
+   int regressionBlocked,
+   int regressionUnimplemented,
+   boolean regressionIncomplete
 ) {
 
    public static final String SCHEMA = "karate-test-flow-repair-result/v1";
@@ -82,6 +89,12 @@ public record RepairResult(
       disclosures = copyStrings("disclosures", disclosures);
       validationStatus = text(validationStatus);
       formalRunId = text(formalRunId);
+      formalTerminalStatus = text(formalTerminalStatus);
+      regressionBatchId = text(regressionBatchId);
+      if (regressionApprovedCases < 0 || regressionExecuted < 0 || regressionBlocked < 0
+         || regressionUnimplemented < 0) {
+         throw new IllegalArgumentException("regression counts must not be negative");
+      }
    }
 
    public List<String> codes() {
