@@ -1,6 +1,8 @@
 package io.karatelabs.ext.testflow.execution;
 
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
+import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -20,6 +22,17 @@ import java.util.Set;
  * passed expected/actual evidence. A product red is eligible for one formal confirmation only when
  * the failure lands on an approved assertion with expected/actual/failed-step evidence and no
  * script/environment classification. Neither result writes a business execution result.</p>
+ *
+ * <p><b>Product-red exception:</b> a failed step can abort later assertions in the same scenario.
+ * A terminal failed run may therefore omit later approved assertion outcomes, but every declared
+ * scenario unit must still be selected and executed, and the reliable failed approved assertion
+ * with its failed-step evidence must be present. Missing scenario units never become product red.</p>
+ *
+ * <p>REST sources additionally require the actual saved passing
+ * {@link io.karatelabs.ext.testflow.automation.api.TechnicalReviewResult} artifact through
+ * {@link #validateSaved(Workspace, CanonicalCase, AutomationManifest, RunEvidence)}. The plain
+ * two-argument {@link #validate(AutomationManifest, RunEvidence)} is the pure classification
+ * primitive; it is not by itself the production REST authorization route.</p>
  */
 public final class TechnicalValidationService {
 
@@ -213,6 +226,40 @@ public final class TechnicalValidationService {
       }
       return result(manifest, AutomationManifest.VALIDATED_PRODUCT_RED, true, evidence,
          List.of("approvedAssertion.red"));
+   }
+
+   /**
+    * Production REST validation route: the exact saved passing technical-review artifact must
+    * exist and be byte-identical to a recomputation over the approved case and exact saved source
+    * before the pure evidence classification can run. Absent, stale or tampered review artifacts
+    * are blocked; no caller-provided review claim is accepted.
+    */
+   public TechnicalValidation validateSaved(Workspace workspace, CanonicalCase approvedCase,
+                                            AutomationManifest manifest, RunEvidence evidence) {
+      Objects.requireNonNull(workspace, "workspace");
+      Objects.requireNonNull(approvedCase, "approvedCase");
+      Objects.requireNonNull(manifest, "manifest");
+      if (!restCase(approvedCase)) {
+         return validate(manifest, evidence);
+      }
+      try {
+         SavedTechnicalReview.load(workspace, approvedCase, manifest);
+      } catch (SavedTechnicalReview.ReviewUnavailableException e) {
+         return result(manifest, AutomationManifest.NOT_VALIDATED, false, evidence,
+            List.of(e.code()));
+      } catch (RuntimeException e) {
+         return result(manifest, AutomationManifest.NOT_VALIDATED, false, evidence,
+            List.of("review.error"));
+      }
+      return validate(manifest, evidence);
+   }
+
+   /** True when the approved case uses the REST/API channel that requires the built-in review. */
+   public static boolean restCase(CanonicalCase testCase) {
+      Objects.requireNonNull(testCase, "testCase");
+      String protocol = testCase.metadataText("protocol").toLowerCase(Locale.ROOT);
+      String surface = testCase.metadataText("surface").toLowerCase(Locale.ROOT);
+      return Set.of("rest", "http", "https").contains(protocol) && "api".equals(surface);
    }
 
    private static TechnicalValidation result(AutomationManifest manifest, String status,

@@ -8,11 +8,13 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -35,6 +37,8 @@ public final class KarateRunGateway implements RunGateway {
    private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
    private static final Pattern STATUS_STEP = Pattern.compile(
       "(?i)^(?:match\\s+)?status\\s*(?:==|:|=)?\\s*([1-5]\\d{2})\\s*$");
+   private static final Pattern HEADER_ANNOTATION = Pattern.compile(
+      "^//\\s*@(\\w+):\\s*(.+)$");
    private static final String EVIDENCE_FILE = "testflow-run-evidence.json";
    private static final String META_FILE = "meta.json";
    private static final String EVENTS_FILE = "karate-json/karate-events.jsonl";
@@ -42,10 +46,16 @@ public final class KarateRunGateway implements RunGateway {
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
    private final Path projectRoot;
+   private final Path projectRootReal;
    private final Path runsRoot;
    private final io.karatelabs.ext.max.jsapi.Runner runner;
+   private final RunObservation.Adapter observationAdapter;
 
    public KarateRunGateway(Path projectRoot) {
+      this(projectRoot, (request, runId, sourceDigest) -> RunObservation.unsupported());
+   }
+
+   public KarateRunGateway(Path projectRoot, RunObservation.Adapter observationAdapter) {
       if (projectRoot == null) {
          throw new IllegalArgumentException("projectRoot is required");
       }
@@ -53,8 +63,15 @@ public final class KarateRunGateway implements RunGateway {
       if (!Files.isDirectory(this.projectRoot)) {
          throw new IllegalStateException("project root is not a directory: " + this.projectRoot);
       }
+      try {
+         this.projectRootReal = this.projectRoot.toRealPath();
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot resolve project root: " + this.projectRoot, e);
+      }
       this.runsRoot = this.projectRoot.resolve("runs");
       this.runner = new io.karatelabs.ext.max.jsapi.Runner(this.projectRoot);
+      this.observationAdapter = java.util.Objects.requireNonNull(observationAdapter,
+         "observationAdapter");
    }
 
    @Override
@@ -62,7 +79,7 @@ public final class KarateRunGateway implements RunGateway {
       if (request == null) {
          throw new IllegalArgumentException("request is required");
       }
-      String sourceDigest = sourceDigest(request);
+      SourceFile source = verifySource(request);
       Object function = runner.jsGet("suite");
       if (!(function instanceof JavaInvokable suite)) {
          throw new IllegalStateException("the existing Runner has no suite dispatch function");
@@ -106,18 +123,21 @@ public final class KarateRunGateway implements RunGateway {
       String terminalStatus = total == 0 ? RunEvidence.STATUS_EMPTY
          : (failed > 0 ? RunEvidence.STATUS_FAILED : RunEvidence.STATUS_PASSED);
 
-      RunEvidence evidence = buildEvidence(request, runId, terminalStatus, sourceDigest);
+      RunObservation observation = RunObservation.from(observationAdapter, request, runId,
+         source.digest());
+      RunEvidence evidence = buildEvidence(request, runId, terminalStatus, source, observation);
       writeAtomic(runsRoot.resolve(runId).resolve(EVIDENCE_FILE), evidenceBytes(evidence));
-      mergeMeta(request, runId, evidence);
+      mergeMeta(request, runId, source, observation);
       List<ArtifactRef> artifacts = artifacts(runId);
       Map<String, Object> attributes = new LinkedHashMap<>();
       attributes.put("dryRun", request.dryRun());
       attributes.put("formal", request.formal());
-      attributes.put("cleanReset", request.cleanReset());
+      attributes.put("observation", observation.observed() ? "observed" : "unsupported");
+      attributes.put("cleanReset", observation.observed() && observation.cleanReset());
       attributes.put("channel", "runner");
       return new RunRecord(runId, RunRecord.TYPE_SUITE, request.origin(), request.mode(),
          request.target(), request.provider(), request.environment(), request.configVersion(),
-         request.mockPolicy(), request.browser(), request.protocol(), sourceDigest, true,
+         request.mockPolicy(), request.browser(), request.protocol(), source.digest(), true,
          terminalStatus, request.dryRun(), passed, failed, total, artifacts, attributes);
    }
 
@@ -141,54 +161,168 @@ public final class KarateRunGateway implements RunGateway {
       return evidenceFromArtifacts(runId);
    }
 
-   private String sourceDigest(SuiteRequest request) {
-      Path script = resolveScript(request.paths().get(0));
-      String computed = script != null && Files.isRegularFile(script)
-         ? Sha256.a(read(script)) : "";
-      if (!request.sourceDigest().isBlank()) {
-         if (!computed.isEmpty() && !computed.equals(request.sourceDigest())) {
-            throw new IllegalStateException(
-               "the exact final source bytes changed before execution: " + script);
+   /**
+    * A declared source digest can only bind exactly one confined regular source file. Missing,
+    * directory, classpath and multi-path requests cannot inherit the claimed digest.
+    */
+   private SourceFile verifySource(SuiteRequest request) {
+      boolean declared = !request.sourceDigest().isBlank();
+      if (declared) {
+         if (request.paths().size() != 1) {
+            throw new IllegalArgumentException(
+               "a declared source digest requires exactly one source path");
          }
-         return request.sourceDigest();
+         String path = request.paths().get(0);
+         if (path.startsWith("classpath:")) {
+            throw new IllegalArgumentException(
+               "a declared source digest cannot bind a classpath source");
+         }
+         Path source = confinedRegularFile(path);
+         String actual = Sha256.a(read(source));
+         if (!actual.equals(request.sourceDigest())) {
+            throw new IllegalStateException(
+               "the exact final source bytes changed before execution: " + source);
+         }
+         return new SourceFile(source, actual);
       }
-      return computed;
+      if (request.paths().size() == 1 && !request.paths().get(0).startsWith("classpath:")) {
+         try {
+            Path source = confinedRegularFile(request.paths().get(0));
+            return new SourceFile(source, Sha256.a(read(source)));
+         } catch (RuntimeException ignored) {
+            // No declared digest and no single confined regular file: no source binding.
+         }
+      }
+      return new SourceFile(null, "");
    }
 
-   private Path resolveScript(String path) {
-      if (path.startsWith("classpath:")) {
-         return null;
-      }
+   private Path confinedRegularFile(String path) {
       Path candidate = Path.of(path);
       Path resolved = candidate.isAbsolute()
          ? candidate.normalize() : projectRoot.resolve(path).normalize();
-      if (!resolved.startsWith(projectRoot)) {
-         throw new SecurityException("suite path escapes the project root: " + path);
+      Path real;
+      try {
+         real = resolved.toRealPath();
+      } catch (IOException e) {
+         throw new IllegalArgumentException("source file is missing: " + path, e);
       }
-      return resolved;
+      if (!real.startsWith(projectRootReal)) {
+         throw new SecurityException("source file escapes the project root: " + path);
+      }
+      if (!Files.isRegularFile(real, LinkOption.NOFOLLOW_LINKS)) {
+         throw new IllegalArgumentException("source path is not a regular file: " + path);
+      }
+      return real;
    }
 
    private RunEvidence buildEvidence(SuiteRequest request, String runId, String terminalStatus,
-                                     String sourceDigest) {
+                                     SourceFile source, RunObservation observation) {
       Events events = parseEvents(runId, request.caseId(), request.dryRun());
+      if (request.dryRun()) {
+         events = withJsHeaderSelection(events, source, request.caseId());
+      }
       Map<String, Object> attributes = new LinkedHashMap<>();
       attributes.put("dryRun", request.dryRun());
       attributes.put("formal", request.formal());
       attributes.put("channel", "runner");
       attributes.put("caseId", request.caseId());
-      attributes.put("cleanReset", request.cleanReset());
-      return new RunEvidence(RunEvidence.SCHEMA, runId, request.origin(), request.mode(),
-         terminalStatus, true, request.dryRun(), false, request.cleanReset(), false,
-         sourceDigest, request.approvedCaseDigest(),
-         new RunEvidence.TargetEvidence(request.environment(), request.target(),
-            request.provider(), request.navigationReached(), request.reachedUrl(), ""),
-         events.selected(), events.executed(), events.assertions(), artifacts(runId),
-         attributes);
+      attributes.put("observation", observation.observed() ? "observed" : "unsupported");
+      attributes.put("cleanReset", observation.observed() && observation.cleanReset());
+      RunEvidence.TargetEvidence target = observation.observed()
+         ? new RunEvidence.TargetEvidence(observation.environment(), observation.target(),
+            observation.provider(), observation.navigationReached(), observation.reachedUrl(), "")
+         : RunEvidence.TargetEvidence.none();
+      return new RunEvidence(RunEvidence.SCHEMA, runId, observation.origin(), observation.mode(),
+         terminalStatus, true, request.dryRun(), false,
+         observation.observed() && observation.cleanReset(), false, source.digest(),
+         observation.approvedCaseDigest(), target, events.selected(), events.executed(),
+         events.assertions(), artifacts(runId), attributes);
+   }
+
+   /**
+    * Canonical Web {@code .js} checks are wrapped as a synthetic feature whose runner tags do not
+    * carry the check header's scenario/assertion ids. For a dry run only, the header identities
+    * supply selection for static accounting; they never create executed or passed assertion
+    * evidence.
+    */
+   private Events withJsHeaderSelection(Events events, SourceFile source, String caseId) {
+      if (source.path() == null
+         || !source.path().getFileName().toString().endsWith(".js")) {
+         return events;
+      }
+      JsHeader header = jsHeader(read(source.path()));
+      if (header.scenarioId().isBlank() || header.assertionIds().isEmpty()) {
+         return events;
+      }
+      List<RunEvidence.Unit> selected = new ArrayList<>(events.selected());
+      boolean merged = false;
+      for (int index = 0; index < selected.size(); index++) {
+         RunEvidence.Unit unit = selected.get(index);
+         if (!unit.scenarioStableId().equals(header.scenarioId())) {
+            continue;
+         }
+         List<String> assertionIds = new ArrayList<>(unit.assertionIds());
+         for (String assertionId : header.assertionIds()) {
+            if (!assertionIds.contains(assertionId)) {
+               assertionIds.add(assertionId);
+            }
+         }
+         if (!assertionIds.equals(unit.assertionIds())) {
+            selected.set(index, new RunEvidence.Unit(unit.caseId(), unit.scenarioStableId(),
+               unit.selected(), unit.executed(), assertionIds, unit.status()));
+         }
+         merged = true;
+         break;
+      }
+      if (!merged) {
+         selected.add(new RunEvidence.Unit(caseId, header.scenarioId(), true, false,
+            header.assertionIds(), RunEvidence.STATUS_STOPPED));
+      }
+      return new Events(selected, events.executed(), events.assertions());
+   }
+
+   private static JsHeader jsHeader(byte[] source) {
+      String scenario = "";
+      List<String> assertions = new ArrayList<>();
+      for (String raw : new String(source, StandardCharsets.UTF_8).split("\\R")) {
+         String line = raw.trim();
+         if (!line.startsWith("//")) {
+            if (line.isEmpty()) {
+               continue;
+            }
+            break;
+         }
+         Matcher annotation = HEADER_ANNOTATION.matcher(line);
+         if (!annotation.matches()) {
+            continue;
+         }
+         String key = annotation.group(1).toLowerCase(Locale.ROOT);
+         String value = annotation.group(2).trim();
+         switch (key) {
+            case "scenario" -> {
+               if (!scenario.isEmpty() && !scenario.equals(value)) {
+                  return new JsHeader("", List.of());
+               }
+               scenario = value;
+            }
+            case "assertion" -> {
+               for (String item : value.split(",")) {
+                  String id = item.trim();
+                  if (!id.isEmpty() && !assertions.contains(id)) {
+                     assertions.add(id);
+                  }
+               }
+            }
+            default -> {
+            }
+         }
+      }
+      return new JsHeader(scenario, List.copyOf(assertions));
    }
 
    private RunEvidence evidenceFromArtifacts(String runId) {
       Map<String, Object> meta = object(runsRoot.resolve(runId).resolve(META_FILE));
-      String rawStatus = text(meta.get("status")).toLowerCase(java.util.Locale.ROOT);
+      String rawStatus = text(meta.get("status")).toLowerCase(Locale.ROOT);
       String terminalStatus = switch (rawStatus) {
          case "completed", "passed" -> RunEvidence.STATUS_PASSED;
          case "failed" -> RunEvidence.STATUS_FAILED;
@@ -202,25 +336,38 @@ public final class KarateRunGateway implements RunGateway {
       boolean dryRun = bool(meta.get("dryRun"));
       String caseId = text(meta.get("caseId"));
       Events events = parseEvents(runId, caseId, dryRun);
+      RunObservation observation = observationFromMeta(meta);
       Map<String, Object> attributes = new LinkedHashMap<>();
       attributes.put("dryRun", dryRun);
-      attributes.put("cleanReset", bool(meta.get("cleanReset")));
+      attributes.put("formal", bool(meta.get("formal")));
+      attributes.put("observation", observation.observed() ? "observed" : "unsupported");
+      attributes.put("cleanReset", observation.observed() && observation.cleanReset());
       attributes.put("channel", "runner");
-      String sourceDigest = digestOrBlank(meta.get("sourceDigest"));
-      String approvedDigest = digestOrBlank(meta.get("approvedCaseDigest"));
-      String origin = text(meta.get("origin"));
-      if (origin.isBlank()) {
-         origin = "unknown";
-      }
-      return new RunEvidence(RunEvidence.SCHEMA, runId, origin, text(meta.get("mode")),
-         terminalStatus, settled, dryRun, bool(meta.get("modelInvoked")),
-         bool(meta.get("cleanReset")), bool(meta.get("simulated")), sourceDigest,
-         approvedDigest,
-         new RunEvidence.TargetEvidence(text(meta.get("environment")),
-            text(meta.get("target")), text(meta.get("provider")),
-            bool(meta.get("navigationReached")), text(meta.get("reachedUrl")), ""),
+      RunEvidence.TargetEvidence target = observation.observed()
+         ? new RunEvidence.TargetEvidence(observation.environment(), observation.target(),
+            observation.provider(), observation.navigationReached(), observation.reachedUrl(), "")
+         : RunEvidence.TargetEvidence.none();
+      return new RunEvidence(RunEvidence.SCHEMA, runId, observation.origin(),
+         observation.mode(), terminalStatus, settled, dryRun, bool(meta.get("modelInvoked")),
+         observation.observed() && observation.cleanReset(), bool(meta.get("simulated")),
+         digestOrBlank(meta.get("sourceDigest")), observation.approvedCaseDigest(), target,
          events.selected(), events.executed(), events.assertions(), artifacts(runId),
          attributes);
+   }
+
+   private static RunObservation observationFromMeta(Map<String, Object> meta) {
+      if (!"observed".equals(text(meta.get("observation")))) {
+         return RunObservation.unsupported();
+      }
+      try {
+         return RunObservation.observed(text(meta.get("origin")), text(meta.get("mode")),
+            digestOrBlank(meta.get("approvedCaseDigest")), text(meta.get("target")),
+            text(meta.get("provider")), text(meta.get("environment")),
+            bool(meta.get("navigationReached")), text(meta.get("reachedUrl")),
+            bool(meta.get("cleanReset")));
+      } catch (RuntimeException e) {
+         return RunObservation.unsupported();
+      }
    }
 
    private Events parseEvents(String runId, String caseId, boolean dryRun) {
@@ -401,7 +548,8 @@ public final class KarateRunGateway implements RunGateway {
       return values;
    }
 
-   private void mergeMeta(SuiteRequest request, String runId, RunEvidence evidence) {
+   private void mergeMeta(SuiteRequest request, String runId, SourceFile source,
+                          RunObservation observation) {
       Path metaPath = runsRoot.resolve(runId).resolve(META_FILE);
       Map<String, Object> meta;
       if (Files.isRegularFile(metaPath)) {
@@ -409,27 +557,44 @@ public final class KarateRunGateway implements RunGateway {
       } else {
          meta = new LinkedHashMap<>();
       }
-      meta.put("origin", request.origin());
-      meta.put("mode", request.mode());
       if (!request.caseId().isBlank()) {
          meta.put("caseId", request.caseId());
       }
-      if (!evidence.approvedCaseDigest().isBlank()) {
-         meta.put("approvedCaseDigest", evidence.approvedCaseDigest());
+      if (!source.digest().isBlank()) {
+         meta.put("sourceDigest", source.digest());
       }
-      if (!evidence.sourceDigest().isBlank()) {
-         meta.put("sourceDigest", evidence.sourceDigest());
+      meta.put("observation", observation.observed() ? "observed" : "unsupported");
+      meta.put("origin", observation.origin());
+      meta.put("mode", observation.mode());
+      if (!observation.approvedCaseDigest().isBlank()) {
+         meta.put("approvedCaseDigest", observation.approvedCaseDigest());
+      } else {
+         meta.remove("approvedCaseDigest");
       }
-      meta.put("target", request.target());
-      meta.put("provider", request.provider());
-      meta.put("environment", request.environment());
-      meta.put("configVersion", request.configVersion());
-      meta.put("mockPolicy", request.mockPolicy());
-      meta.put("browser", request.browser());
-      meta.put("protocol", request.protocol());
-      meta.put("navigationReached", request.navigationReached());
-      meta.put("reachedUrl", request.reachedUrl());
-      meta.put("cleanReset", request.cleanReset());
+      if (observation.observed()) {
+         meta.put("target", observation.target());
+         meta.put("provider", observation.provider());
+         meta.put("environment", observation.environment());
+         meta.put("navigationReached", observation.navigationReached());
+         meta.put("reachedUrl", observation.reachedUrl());
+         meta.put("cleanReset", observation.cleanReset());
+      } else {
+         meta.put("target", "");
+         meta.put("provider", "");
+         meta.put("environment", "");
+         meta.put("navigationReached", false);
+         meta.put("reachedUrl", "");
+         meta.put("cleanReset", false);
+      }
+      Map<String, Object> configuration = new LinkedHashMap<>();
+      configuration.put("target", request.target());
+      configuration.put("provider", request.provider());
+      configuration.put("environment", request.environment());
+      configuration.put("configVersion", request.configVersion());
+      configuration.put("mockPolicy", request.mockPolicy());
+      configuration.put("browser", request.browser());
+      configuration.put("protocol", request.protocol());
+      meta.put("configuration", configuration);
       meta.put("simulated", false);
       meta.put("modelInvoked", false);
       meta.put("testflowEvidence", EVIDENCE_FILE);
@@ -528,6 +693,12 @@ public final class KarateRunGateway implements RunGateway {
 
    private record Events(List<RunEvidence.Unit> selected, List<RunEvidence.Unit> executed,
                           List<RunEvidence.AssertionOutcome> assertions) {
+   }
+
+   private record SourceFile(Path path, String digest) {
+   }
+
+   private record JsHeader(String scenarioId, List<String> assertionIds) {
    }
 
    private record StepFact(String text, String status, String error, String expected,

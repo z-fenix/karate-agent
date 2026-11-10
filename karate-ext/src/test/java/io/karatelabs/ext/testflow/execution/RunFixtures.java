@@ -1,10 +1,16 @@
 package io.karatelabs.ext.testflow.execution;
 
+import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.max.apitest.FeatureSource;
 import io.karatelabs.ext.testflow.automation.AutomationFixtures;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
+import io.karatelabs.ext.testflow.automation.api.ApiFixtures;
+import io.karatelabs.ext.testflow.automation.api.ApiTechnicalReviewGate;
+import io.karatelabs.ext.testflow.automation.web.WebFixtures;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,6 +36,14 @@ public final class RunFixtures {
    public static final String PROVIDER = "rest";
    public static final String ENVIRONMENT = "staging";
    public static final String FAILURE_CLASS = "failureClass";
+   public static final String REST_CASE_ID = "USR-001";
+   public static final String REST_SCENARIO = "USR-001-main";
+   public static final List<String> REST_ASSERTIONS =
+      List.of("USR-001-A1", "USR-001-A2", "USR-001-A3", "USR-001-A4");
+   public static final String REST_SOURCE = "automation/features/USR-001.feature";
+   public static final String REST_EVIDENCE =
+      "automation/evidence/USR-001-authoring-evidence.json";
+   public static final String WEB_JS_SOURCE = "automation/checks/WEB-001.js";
 
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
@@ -40,26 +54,99 @@ public final class RunFixtures {
       return AutomationFixtures.valid();
    }
 
+   public static CanonicalCase nonRestCase() {
+      return AutomationFixtures.formalCase(REST_CASE_ID, "用户", "api", "grpc", "grpc",
+         "user-service", "TP-API-001");
+   }
+
    public static AutomationManifest greenManifest() {
-      return new AutomationManifest(CASE_ID, manifest().approvedCaseDigest(),
+      return new AutomationManifest(CASE_ID, AutomationManifest.caseDigest(nonRestCase()),
          "automation/features/USR-001.feature",
          List.of(SCENARIO_MAIN, SCENARIO_VALIDATION),
          List.of("REQ-001/criterion-1"), List.of(ASSERTION_1, ASSERTION_2),
-         manifest().sourceDigest(), AutomationManifest.IMPLEMENTED,
+         Sha256.a(greenFeatureSource().getBytes(StandardCharsets.UTF_8)),
+         AutomationManifest.IMPLEMENTED,
          AutomationManifest.NOT_VALIDATED, "runs/authoring/USR-001.json",
          List.of("run-authoring-1"), List.of(), AutomationManifest.RunProjection.empty());
    }
 
-   public static AutomationManifest implementedManifest(CanonicalCase testCase, String scriptRef,
-                                                        String sourceDigest, String evidenceRef,
-                                                        List<String> scenarioIds,
-                                                        List<String> assertionIds) {
+   public static String greenFeatureSource() {
+      return taggedFeature(List.of(SCENARIO_MAIN, SCENARIO_VALIDATION),
+         List.of(ASSERTION_1, ASSERTION_2), List.of("REQ-001/criterion-1"));
+   }
+
+   public static AutomationManifest restManifest() {
+      return restManifest(REST_EVIDENCE);
+   }
+
+   public static CanonicalCase restCase() {
+      return ApiFixtures.withMetadata(ApiFixtures.approvedCase(),
+         Map.of("requirementCriteria", List.of(ApiFixtures.CRITERION_1)));
+   }
+
+   public static FeatureSource restFeature() {
+      return FeatureSource.of(ApiFixtures.approvedFeature().text().replace(
+         "    @req=REQ-001/criterion-1 @req=REQ-001/criterion-2\n",
+         "    @req=REQ-001/criterion-1\n"));
+   }
+
+   public static AutomationManifest restManifest(String evidenceRef) {
+      CanonicalCase testCase = restCase();
       return new AutomationManifest(testCase.caseId(),
-         AutomationManifest.caseDigest(testCase), scriptRef, scenarioIds,
-         testCase.metadataStrings("requirementCriteria"), assertionIds, sourceDigest,
-         AutomationManifest.IMPLEMENTED, AutomationManifest.NOT_VALIDATED, evidenceRef,
-         List.of("authoring-run-" + testCase.caseId()), List.of("fixture evidence"),
+         AutomationManifest.caseDigest(testCase), REST_SOURCE, List.of(REST_SCENARIO),
+         testCase.metadataStrings("requirementCriteria"), REST_ASSERTIONS,
+         Sha256.a(restFeature().bytes()), AutomationManifest.IMPLEMENTED,
+         AutomationManifest.NOT_VALIDATED, evidenceRef, List.of(), List.of(),
          AutomationManifest.RunProjection.empty());
+   }
+
+   public static AutomationManifest webJsManifest() {
+      CanonicalCase testCase = WebFixtures.approvedCase();
+      String source = WebFixtures.directCheckSource();
+      return new AutomationManifest(testCase.caseId(),
+         AutomationManifest.caseDigest(testCase), WEB_JS_SOURCE,
+         List.of(WebFixtures.SCENARIO_ID), testCase.metadataStrings("requirementCriteria"),
+         List.of(WebFixtures.ASSERTION_1, WebFixtures.ASSERTION_2),
+         Sha256.a(source.getBytes(StandardCharsets.UTF_8)), AutomationManifest.IMPLEMENTED,
+         AutomationManifest.NOT_VALIDATED, WebFixtures.EVIDENCE_REF, List.of(), List.of(),
+         AutomationManifest.RunProjection.empty());
+   }
+
+   public static AutomationManifest abortedScenarioManifest() {
+      return AutomationFixtures.valid().withScenarioStableIds(List.of(SCENARIO_MAIN));
+   }
+
+   public static String taggedFeature(String scenario, List<String> assertions,
+                                      List<String> criteria) {
+      return taggedFeature(List.of(scenario), assertions, criteria);
+   }
+
+   public static String taggedFeature(List<String> scenarios, List<String> assertions,
+                                      List<String> criteria) {
+      StringBuilder text = new StringBuilder("Feature: fixture\n\n");
+      for (String scenario : scenarios) {
+         text.append("  @scenario=").append(scenario).append('\n');
+         for (String assertion : assertions) {
+            text.append("  @assertion=").append(assertion).append('\n');
+         }
+         for (String criterion : criteria) {
+            text.append("  @req=").append(criterion).append('\n');
+         }
+         text.append("  Scenario: fixture scenario\n    * match 1 == 1\n\n");
+      }
+      return text.toString();
+   }
+
+   public static AutomationManifest manifestForSource(CanonicalCase testCase, String scriptRef,
+                                                      String source, List<String> scenarioIds,
+                                                      List<String> criteria,
+                                                      List<String> assertionIds,
+                                                      String evidenceRef) {
+      return new AutomationManifest(testCase.caseId(),
+         AutomationManifest.caseDigest(testCase), scriptRef, scenarioIds, criteria,
+         assertionIds, Sha256.a(source.getBytes(StandardCharsets.UTF_8)),
+         AutomationManifest.IMPLEMENTED, AutomationManifest.NOT_VALIDATED, evidenceRef,
+         List.of(), List.of(), AutomationManifest.RunProjection.empty());
    }
 
    // ---- technical evidence ----
@@ -87,6 +174,37 @@ public final class RunFixtures {
    public static RunEvidence sourceChanged() {
       return evidence(RunEvidence.STATUS_PASSED, false, true, true, false, false,
          "f".repeat(64), List.of(), passedOutcomes());
+   }
+
+   /**
+    * A legitimate product red where the failed step aborted later assertions in the same
+    * scenario. All selected scenario units are present; only the executed failed assertion has
+    * evidence. This is the deliberate product-red exception.
+    */
+   public static RunEvidence productRedAbortedWithinScenario() {
+      AutomationManifest manifest = abortedScenarioManifest();
+      return new RunEvidence(RunEvidence.SCHEMA, "authoring-red-aborted",
+         RunEvidence.ORIGIN_AUTHORING, "authoring", RunEvidence.STATUS_FAILED, true, false,
+         false, true, false, manifest.sourceDigest(), manifest.approvedCaseDigest(),
+         targetEvidence(true),
+         List.of(unit(SCENARIO_MAIN, true, true, List.of(ASSERTION_1, ASSERTION_2), "failed")),
+         List.of(unit(SCENARIO_MAIN, true, true, List.of(ASSERTION_1), "failed")),
+         List.of(outcome(ASSERTION_1, SCENARIO_MAIN, RunEvidence.STATUS_FAILED,
+            "0", "500", "match response.code == 0")),
+         List.of(), Map.of("channel", "fixture"));
+   }
+
+   /** A failed run that skipped a declared scenario unit must never become product red. */
+   public static RunEvidence productRedMissingScenarioUnit() {
+      return new RunEvidence(RunEvidence.SCHEMA, "authoring-red-missing-unit",
+         RunEvidence.ORIGIN_AUTHORING, "authoring", RunEvidence.STATUS_FAILED, true, false,
+         false, true, false, manifest().sourceDigest(), manifest().approvedCaseDigest(),
+         targetEvidence(true),
+         List.of(unit(SCENARIO_MAIN, true, true, List.of(ASSERTION_1), "failed")),
+         List.of(unit(SCENARIO_MAIN, true, true, List.of(ASSERTION_1), "failed")),
+         List.of(outcome(ASSERTION_1, SCENARIO_MAIN, RunEvidence.STATUS_FAILED,
+            "0", "500", "match response.code == 0")),
+         List.of(), Map.of("channel", "fixture"));
    }
 
    public static RunEvidence approvedCaseChanged() {
@@ -334,6 +452,11 @@ public final class RunFixtures {
          units, units, outcomes, List.of(), merged);
    }
 
+   private static RunEvidence.TargetEvidence targetEvidence(boolean navigationReached) {
+      return new RunEvidence.TargetEvidence(ENVIRONMENT, TARGET_URL, PROVIDER,
+         navigationReached, navigationReached ? TARGET_URL : "", "User USR-001");
+   }
+
    private static RunEvidence evidence(String terminalStatus, boolean dryRun, boolean settled,
                                        boolean cleanReset, boolean simulated,
                                        boolean modelInvoked, String sourceDigest,
@@ -382,6 +505,33 @@ public final class RunFixtures {
    }
 
    // ---- persistence helpers ----
+
+   public static void installRestSource(Workspace workspace, AutomationManifest manifest) {
+      workspace.replaceAtomic(manifest.scriptRef(), restFeature().bytes());
+   }
+
+   public static void installPassingRestReview(Workspace workspace) {
+      new ApiTechnicalReviewGate().review(restCase(), restFeature()).persist(workspace);
+   }
+
+   public static void installWebCheck(Workspace workspace, AutomationManifest manifest) {
+      workspace.replaceAtomic(manifest.scriptRef(),
+         WebFixtures.directCheckSource().getBytes(StandardCharsets.UTF_8));
+   }
+
+   public static void writeSource(Workspace workspace, String relative, String source) {
+      workspace.replaceAtomic(relative, source.getBytes(StandardCharsets.UTF_8));
+   }
+
+   public static RunObservation.Adapter observation(AutomationManifest manifest, String origin,
+                                                    String target, String provider,
+                                                    String environment,
+                                                    boolean navigationReached,
+                                                    String reachedUrl, boolean cleanReset) {
+      return (request, runId, sourceDigest) -> RunObservation.observed(origin, request.mode(),
+         manifest.approvedCaseDigest(), target, provider, environment, navigationReached,
+         reachedUrl, cleanReset);
+   }
 
    public static void writeEvidence(Workspace workspace, String relative, RunEvidence evidence) {
       workspace.replaceAtomic(relative, evidenceBytes(evidence));

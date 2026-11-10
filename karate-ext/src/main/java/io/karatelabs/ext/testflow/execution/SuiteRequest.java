@@ -9,10 +9,12 @@ import java.util.Objects;
 /**
  * One explicit request to execute a suite through {@link RunGateway}.
  *
- * <p>The request is not an authorization: it carries the exact current final source digest,
- * approved-case digest, origin/mode and target/provider/environment evidence so the gateway and
- * later consumers can bind what actually ran. A caller may leave optional metadata blank for a
- * parse-only dry run; a formal or validation request must supply the exact final source digest.</p>
+ * <p>This is execution configuration, never observed proof. {@code sourceDigest} is the expected
+ * exact final source bytes and is verified by the gateway against one confined regular file;
+ * {@code origin/mode/caseId/approvedCaseDigest/target/provider/environment} describe the requested
+ * run but are never copied into {@link RunEvidence} as proof. Only a channel-owned
+ * {@link RunObservation.Adapter} may supply observed origin/target/provider/navigation/reset
+ * facts. A caller may leave optional metadata blank for a parse-only dry run.</p>
  */
 public record SuiteRequest(
    String runId,
@@ -33,10 +35,7 @@ public record SuiteRequest(
    String configVersion,
    String mockPolicy,
    String browser,
-   String protocol,
-   boolean navigationReached,
-   String reachedUrl,
-   boolean cleanReset
+   String protocol
 ) {
 
    public static final String ORIGIN_DRY_RUN = "dry-run";
@@ -83,7 +82,6 @@ public record SuiteRequest(
       mockPolicy = text(mockPolicy);
       browser = text(browser);
       protocol = text(protocol);
-      reachedUrl = text(reachedUrl);
    }
 
    /** The single script path when this request selects exactly one unit. */
@@ -153,9 +151,6 @@ public record SuiteRequest(
       private String mockPolicy = "";
       private String browser = "";
       private String protocol = "";
-      private boolean navigationReached;
-      private String reachedUrl = "";
-      private boolean cleanReset;
 
       private Builder() {
       }
@@ -260,26 +255,10 @@ public record SuiteRequest(
          return this;
       }
 
-      public Builder navigationReached(boolean value) {
-         this.navigationReached = value;
-         return this;
-      }
-
-      public Builder reachedUrl(String value) {
-         this.reachedUrl = value;
-         return this;
-      }
-
-      public Builder cleanReset(boolean value) {
-         this.cleanReset = value;
-         return this;
-      }
-
       public SuiteRequest build() {
          return new SuiteRequest(runId, paths, tags, env, props, dryRun, formal, origin, mode,
             caseId, approvedCaseDigest, sourceDigest, target, provider, environment,
-            configVersion, mockPolicy, browser, protocol, navigationReached, reachedUrl,
-            cleanReset);
+            configVersion, mockPolicy, browser, protocol);
       }
    }
 }

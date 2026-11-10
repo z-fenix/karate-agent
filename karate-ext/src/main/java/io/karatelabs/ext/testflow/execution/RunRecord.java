@@ -11,10 +11,13 @@ import java.util.Set;
 /**
  * Raw record of one settled suite run.
  *
- * <p>It keeps the run id/type, origin/mode, target/provider/environment and configuration, mock
- * and browser/protocol qualifiers, exact source digest, settled terminal state and the raw
- * artifact references. It deliberately carries no business execution result: joining formal
- * evidence to a business result belongs to a later stage.</p>
+ * <p>It keeps the run id/type, requested configuration (origin/mode, target/provider/environment,
+ * configuration version, mock and browser/protocol qualifiers), exact verified source digest,
+ * settled terminal state and the raw artifact references. Target/provider/environment here are
+ * requested configuration, not observed proof; observed facts live in {@link RunEvidence} and may
+ * only be supplied by a channel-owned {@link RunObservation.Adapter}. The record deliberately
+ * carries no business execution result: joining formal evidence to a business result belongs to a
+ * later stage.</p>
  */
 public record RunRecord(
    String runId,

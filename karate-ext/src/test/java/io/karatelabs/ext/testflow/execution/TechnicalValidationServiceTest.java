@@ -1,5 +1,6 @@
 package io.karatelabs.ext.testflow.execution;
 
+import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.automation.AutomationFixtures;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
@@ -7,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -15,6 +17,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -189,7 +192,6 @@ public class TechnicalValidationServiceTest {
          .paths("check.feature").origin(SuiteRequest.ORIGIN_FORMAL)
          .mode(SuiteRequest.MODE_FORMAL).caseId("LOCAL-001").sourceDigest(digest)
          .environment("local").target("local://check").provider("local")
-         .navigationReached(true).reachedUrl("local://check").cleanReset(true)
          .build());
 
       assertEquals(RunEvidence.STATUS_PASSED, record.terminalStatus());
@@ -199,7 +201,8 @@ public class TechnicalValidationServiceTest {
       assertFalse(evidence.dryRun());
       assertTrue(evidence.settled());
       assertEquals(digest, evidence.sourceDigest());
-      assertEquals("local", evidence.target().provider());
+      assertEquals("unsupported", evidence.origin());
+      assertTrue(evidence.target().provider().isEmpty());
       assertTrue(evidence.executedAssertionIds().contains("LOCAL-001-A1"));
       assertEquals("1", evidence.assertions().get(0).expected());
       assertEquals("1", evidence.assertions().get(0).actual());
@@ -234,6 +237,116 @@ public class TechnicalValidationServiceTest {
       } catch (IllegalStateException expected) {
          assertTrue(expected.getMessage().contains("source bytes changed"));
       }
+   }
+
+   @Test
+   public void productRedExceptionAllowsOnlyAbortedLaterAssertionsInTheSameScenario() {
+      TechnicalValidation aborted = validator.validate(RunFixtures.abortedScenarioManifest(),
+         RunFixtures.productRedAbortedWithinScenario());
+      assertEquals("validated-product-red", aborted.status());
+      assertTrue(aborted.formalEligible());
+
+      TechnicalValidation missingUnit = validator.validate(AutomationFixtures.valid(),
+         RunFixtures.productRedMissingScenarioUnit());
+      assertEquals("inconclusive", missingUnit.status());
+      assertFalse(missingUnit.formalEligible());
+   }
+
+   @Test
+   public void formalMetadataAloneNeverManufacturesValidation() throws Exception {
+      Path project = temporary.newFolder("formal-metadata-project").toPath();
+      writeManifestFeature(project);
+      String digest = Sha256.a(Files.readAllBytes(project.resolve("check.feature")));
+      AutomationManifest manifest = RunFixtures.greenManifest().withSourceDigest(digest);
+      KarateRunGateway gateway = new KarateRunGateway(project);
+
+      RunRecord record = gateway.suite(SuiteRequest.builder()
+         .paths("check.feature").formal(true).origin(SuiteRequest.ORIGIN_FORMAL)
+         .mode(SuiteRequest.MODE_FORMAL).caseId(RunFixtures.CASE_ID)
+         .sourceDigest(digest).target("config://only").build());
+
+      assertTrue(Boolean.TRUE.equals(record.attributes().get("formal")));
+      assertEquals("config://only", record.target());
+      Map<String, Object> meta = object(project.resolve("runs").resolve(record.runId())
+         .resolve("meta.json"));
+      assertEquals(Boolean.TRUE, meta.get("formal"));
+
+      RunEvidence evidence = gateway.readEvidence(record.runId());
+      assertEquals("unsupported", evidence.origin());
+      assertTrue(evidence.approvedCaseDigest().isEmpty());
+      assertFalse(evidence.cleanReset());
+      TechnicalValidation validation = validator.validate(manifest, evidence);
+      assertEquals("not-validated", validation.status());
+      assertFalse(validation.formalEligible());
+   }
+
+   @Test
+   public void channelOwnedObservationSuppliesProofAndSeparatesConfiguration() throws Exception {
+      Path project = temporary.newFolder("observed-project").toPath();
+      writeManifestFeature(project);
+      String digest = Sha256.a(Files.readAllBytes(project.resolve("check.feature")));
+      AutomationManifest manifest = RunFixtures.greenManifest().withSourceDigest(digest);
+      KarateRunGateway gateway = new KarateRunGateway(project,
+         RunFixtures.observation(manifest, SuiteRequest.ORIGIN_FORMAL, "observed://check",
+            "local", "local", true, "observed://check", true));
+
+      RunRecord record = gateway.suite(SuiteRequest.builder()
+         .paths("check.feature").formal(true).origin(SuiteRequest.ORIGIN_FORMAL)
+         .mode(SuiteRequest.MODE_FORMAL).caseId(RunFixtures.CASE_ID)
+         .sourceDigest(digest).target("config://only").build());
+
+      assertEquals("config://only", record.target());
+      RunEvidence evidence = gateway.readEvidence(record.runId());
+      assertEquals(SuiteRequest.ORIGIN_FORMAL, evidence.origin());
+      assertEquals(manifest.approvedCaseDigest(), evidence.approvedCaseDigest());
+      assertEquals("observed://check", evidence.target().url());
+      assertTrue(evidence.cleanReset());
+      assertEquals("verified-green", validator.validate(manifest, evidence).status());
+   }
+
+   private void writeManifestFeature(Path project) throws Exception {
+      Files.writeString(project.resolve("check.feature"), """
+         Feature: local deterministic check
+
+           @scenario=USR-001-main @assertion=USR-001-A1
+           Scenario: main
+             * match 1 == 1
+
+           @scenario=USR-001-validation @assertion=USR-001-A2
+           Scenario: validation
+             * match 1 == 1
+         """, StandardCharsets.UTF_8);
+   }
+
+   private static Map<String, Object> object(Path file) throws Exception {
+      Object parsed = Json.of(Files.readString(file, StandardCharsets.UTF_8)).value();
+      assertTrue(parsed instanceof Map);
+      @SuppressWarnings("unchecked")
+      Map<String, Object> map = (Map<String, Object>) parsed;
+      return map;
+   }
+
+   @Test
+   public void declaredSourceDigestRequiresExactlyOneConfinedRegularFile() throws Exception {
+      Path project = temporary.newFolder("source-paths-project").toPath();
+      Files.createDirectories(project.resolve("sources"));
+      Files.writeString(project.resolve("one.feature"), "Feature: one\n");
+      Files.writeString(project.resolve("two.feature"), "Feature: two\n");
+      String digest = Sha256.a(Files.readAllBytes(project.resolve("one.feature")));
+      KarateRunGateway gateway = new KarateRunGateway(project);
+
+      assertRejected(gateway, digest, "sources");
+      assertRejected(gateway, digest, "one.feature", "two.feature");
+      assertRejected(gateway, digest, "classpath:one.feature");
+      assertRejected(gateway, digest, "missing.feature");
+      assertRejected(gateway, digest, "../outside.feature");
+   }
+
+   private static void assertRejected(RunGateway gateway, String digest, String... paths) {
+      SuiteRequest request = SuiteRequest.builder()
+         .paths(paths).origin(SuiteRequest.ORIGIN_FORMAL).mode(SuiteRequest.MODE_FORMAL)
+         .caseId("LOCAL-001").sourceDigest(digest).build();
+      assertThrows(IllegalArgumentException.class, () -> gateway.suite(request));
    }
 
    private String status(RunEvidence evidence) {
