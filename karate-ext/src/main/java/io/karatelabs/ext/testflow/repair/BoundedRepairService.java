@@ -61,6 +61,15 @@ public final class BoundedRepairService {
    private static final String BUDGET_DIRECTORY = "analyses/repair-budgets";
    private static final Set<String> DESKTOP_PROVIDERS =
       Set.of("cdp", "w3c", "chrome", "chromium", "desktop");
+   /**
+    * Issue codes whose detail is defined to be a run/case identity rather than message text.
+    * Details for every other code are dropped; a detail is retained only when it is also a known
+    * identity from the trusted batch context, so token-shaped exception text can never leak into a
+    * persisted disclosure.
+    */
+   private static final Set<String> IDENTITY_DETAIL_CODES =
+      Set.of("evidence.unreadable", "run.not-formal");
+   private static final String INCOMPLETE_RUN_CODE = "formal.run.incomplete";
 
    private final Workspace workspace;
    private final RepairGuard guard;
@@ -882,6 +891,7 @@ public final class BoundedRepairService {
     */
    static List<String> incompleteDisclosures(FormalRunBatch batch) {
       List<String> disclosures = new ArrayList<>();
+      Set<String> safeIdentities = safeRunIdentities(batch);
       if (batch.blocked() > 0) {
          disclosures.add("INCOMPLETE: " + batch.blocked()
             + " approved case(s) blocked in the eligible-suite regression");
@@ -891,18 +901,35 @@ public final class BoundedRepairService {
             + " approved case(s) unimplemented in the eligible-suite regression");
       }
       for (String issue : batch.issues()) {
-         addDisclosure(disclosures, "INCOMPLETE: " + safeIssueLabel(issue));
+         addDisclosure(disclosures, "INCOMPLETE: " + safeIssueLabel(issue, safeIdentities));
       }
       for (FormalRunBatch.FormalRun run : batch.runs()) {
          for (String issue : run.issues()) {
-            addDisclosure(disclosures, "INCOMPLETE: " + safeIssueLabel(issue));
+            addDisclosure(disclosures, "INCOMPLETE: " + safeIssueLabel(issue, safeIdentities));
          }
          if (run.incomplete() && run.issues().isEmpty()) {
-            addDisclosure(disclosures, "INCOMPLETE: formal run "
-               + safeRunId(run.runId()) + " evidence incomplete");
+            addDisclosure(disclosures,
+               "INCOMPLETE: " + INCOMPLETE_RUN_CODE + ":" + safeRunId(run.runId()));
          }
       }
       return List.copyOf(disclosures);
+   }
+
+   private static Set<String> safeRunIdentities(FormalRunBatch batch) {
+      Set<String> identities = new LinkedHashSet<>();
+      for (FormalRunBatch.FormalRun run : batch.runs()) {
+         addSafeIdentity(identities, run.runId());
+         addSafeIdentity(identities, run.caseId());
+         addSafeIdentity(identities, run.evidence().runId());
+      }
+      return identities;
+   }
+
+   private static void addSafeIdentity(Set<String> identities, String value) {
+      String safe = safeIdentifier(value);
+      if (!safe.isEmpty()) {
+         identities.add(safe);
+      }
    }
 
    private static void addDisclosure(List<String> disclosures, String value) {
@@ -911,7 +938,7 @@ public final class BoundedRepairService {
       }
    }
 
-   private static String safeIssueLabel(String issue) {
+   private static String safeIssueLabel(String issue, Set<String> safeIdentities) {
       if (issue == null || issue.isBlank()) {
          return "unrecognized-issue";
       }
@@ -924,7 +951,9 @@ public final class BoundedRepairService {
          return code;
       }
       String detail = issue.substring(colon + 1).trim();
-      if (detail.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
+      // Retain a detail only for identity-bearing codes and only when the value is a safe identity
+      // observed in the trusted batch/run/case context. Message-bearing details are always dropped.
+      if (IDENTITY_DETAIL_CODES.contains(code) && safeIdentities.contains(detail)) {
          return code + ":" + detail;
       }
       return code;
@@ -937,8 +966,8 @@ public final class BoundedRepairService {
             if (disclosure == null) {
                continue;
             }
-            if (disclosure.matches("INCOMPLETE: [A-Za-z0-9][A-Za-z0-9._-]{0,127}"
-               + "(?::[A-Za-z0-9][A-Za-z0-9._-]{0,127})?")
+            if (disclosure.matches("INCOMPLETE: [A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+               || safeIdentityDisclosure(disclosure)
                || disclosure.matches("INCOMPLETE: \\d+ approved case\\(s\\) "
                   + "(?:blocked|unimplemented) in the eligible-suite regression")) {
                safe.add(disclosure);
@@ -946,6 +975,22 @@ public final class BoundedRepairService {
          }
       }
       return List.copyOf(safe);
+   }
+
+   private static boolean safeIdentityDisclosure(String disclosure) {
+      String prefix = "INCOMPLETE: ";
+      if (disclosure == null || !disclosure.startsWith(prefix)) {
+         return false;
+      }
+      String body = disclosure.substring(prefix.length());
+      int colon = body.indexOf(':');
+      if (colon <= 0 || colon == body.length() - 1) {
+         return false;
+      }
+      String code = body.substring(0, colon);
+      String detail = body.substring(colon + 1);
+      return (IDENTITY_DETAIL_CODES.contains(code) || INCOMPLETE_RUN_CODE.equals(code))
+         && detail.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
    }
 
    private static List<String> safeRefs(List<String> refs) {
