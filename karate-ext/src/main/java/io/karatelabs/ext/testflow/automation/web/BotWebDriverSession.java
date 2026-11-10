@@ -122,6 +122,15 @@ public final class BotWebDriverSession implements WebDriverSession {
    }
 
    @Override
+   public void act(String locator, String action, String value) {
+      if (value == null || value.isEmpty()) {
+         invoke("act", locator, action);
+      } else {
+         invoke("act", locator, action, value);
+      }
+   }
+
+   @Override
    public ArtifactRef screenshot(Workspace workspace, String relative, String title) {
       Path target = workspace.resolve(relative);
       Path directory = target.getParent();

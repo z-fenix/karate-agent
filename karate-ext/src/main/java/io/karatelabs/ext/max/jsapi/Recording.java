@@ -2,6 +2,7 @@ package io.karatelabs.ext.max.jsapi;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.driver.cdp.CdpDriver;
+import io.karatelabs.ext.common.RecordingMetadata;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.common.jsapi.JsApi;
 import io.karatelabs.ext.common.jsapi.JsDispatch;
@@ -58,7 +59,8 @@ public final class Recording extends JsDispatch {
       this.onActivity = var4;
       var1.onRecordingEnd(this::endIfActive);
       this.fn("help", var0 -> JsApi.helpTopic(help(), var0));
-      this.fn("start", var1x -> this.start(recordName(var1x), wantsDelta(var1x)));
+      this.fn("start", var1x -> this.start(recordName(var1x), wantsDelta(var1x),
+         testFlowBinding(var1x)));
       this.fn("note", var1x -> this.note(JsApi.str(var1x, 0)));
       this.fn("stop", var1x -> this.stop());
       this.fn("status", var1x -> this.status());
@@ -111,7 +113,35 @@ public final class Recording extends JsDispatch {
       return false;
    }
 
+   /**
+    * Extracts an explicit TestFlow binding ({@code flowId}/{@code caseId}/
+    * {@code approvedCaseDigest}/{@code target}/{@code provider}) from the start options. The
+    * production Harness validates and writes it to the run metadata; partial bindings fail there.
+    */
+   @SuppressWarnings("unchecked")
+   private static Map<String, Object> testFlowBinding(Object[] var0) {
+      for (Object value : var0) {
+         if (value instanceof Map<?, ?> map) {
+            Map<String, Object> binding = new LinkedHashMap<>();
+            for (String key : List.of("flowId", "caseId", "approvedCaseDigest", "target",
+               "provider")) {
+               if (map.containsKey(key)) {
+                  binding.put(key, map.get(key));
+               }
+            }
+            if (!binding.isEmpty()) {
+               return binding;
+            }
+         }
+      }
+      return null;
+   }
+
    Map<String, Object> start(String var1, boolean var2) {
+      return start(var1, var2, null);
+   }
+
+   Map<String, Object> start(String var1, boolean var2, Map<String, Object> testFlowBinding) {
       if (this.noProject) {
          return JsApi.noProjectSelected("Recording.start");
       } else {
@@ -130,7 +160,7 @@ public final class Recording extends JsDispatch {
                var12.put("status", 409);
                return var12;
             } else {
-               var var5 = this.harness.startRecord(var1);
+               var var5 = this.harness.startRecord(var1, testFlowBinding);
                if (var5.containsKey("error")) {
                   return var5;
                } else {
@@ -339,7 +369,12 @@ public final class Recording extends JsDispatch {
          marker.put("recordingStatus", "stopped");
          marker.put("stoppedMs", System.currentTimeMillis());
          marker.put("transcript", Map.of("sha256", Sha256.a(bytes), "size", (long) bytes.length));
-         marker.put("meta", Map.of("sha256", Sha256.a(metaBytes), "size", (long) metaBytes.length));
+         LinkedHashMap<String, Object> metaInfo = new LinkedHashMap<>();
+         metaInfo.put("sha256", Sha256.a(metaBytes));
+         metaInfo.put("size", (long) metaBytes.length);
+         metaInfo.put(RecordingMetadata.BINDING_SHA256,
+            RecordingMetadata.bindingSha256(meta));
+         marker.put("meta", metaInfo);
          marker.put("replayableActions", digest.b().size());
          marker.put("capturedActions", digest.d());
          for (String key : List.of("flowId", "caseId", "approvedCaseDigest")) {

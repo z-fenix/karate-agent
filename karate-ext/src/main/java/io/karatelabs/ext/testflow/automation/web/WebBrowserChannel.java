@@ -221,7 +221,7 @@ public final class WebBrowserChannel implements AutomationChannel {
                return blocked(current, blocked.getMessage());
             }
             return publishCaptured(context, current, page, assertions,
-               candidateSource.getBytes(StandardCharsets.UTF_8), false, "", session);
+               candidateSource.getBytes(StandardCharsets.UTF_8), false, "", session, null);
          });
       } catch (RuntimeException e) {
          throw e;
@@ -275,7 +275,7 @@ public final class WebBrowserChannel implements AutomationChannel {
             }
             return publishCaptured(context, current, prepared.page(), prepared.assertions(),
                candidateSource.getBytes(StandardCharsets.UTF_8), usedRecording, authoringRunId,
-               prepared.session());
+               prepared.session(), null);
          });
       } catch (RuntimeException e) {
          throw e;
@@ -302,7 +302,7 @@ public final class WebBrowserChannel implements AutomationChannel {
          PageEvidence page = capturePage(session, context, current, assertions);
          String source = renderSource(current, page, assertions);
          return publishCaptured(context, current, page, assertions,
-            source.getBytes(StandardCharsets.UTF_8), false, "", session);
+            source.getBytes(StandardCharsets.UTF_8), false, "", session, null);
       } catch (WebBlocked blocked) {
          return blocked(current, blocked.getMessage());
       }
@@ -317,17 +317,28 @@ public final class WebBrowserChannel implements AutomationChannel {
       }
       RecordingAuthoringAdapter adapter = recordings != null ? recordings
          : RecordingAuthoringAdapter.of(context);
-      if (!adapter.canAuthor(recordingRunId)) {
+      RecordingPlan plan = adapter.plan(recordingRunId);
+      if (plan == null) {
          return blocked(current, "recording.notReplayable: recording '" + recordingRunId
             + "' is not a completed trusted recording bound to the approved flow/case/digest and "
-            + "policy");
+            + "policy with a validated stable action plan");
+      }
+      if (!plan.caseId().equals(current.caseId())
+         || !plan.approvedCaseDigest().equals(AutomationManifest.caseDigest(current))
+         || !plan.target().equals(current.metadataText("target").trim())) {
+         return blocked(current, "recording.notReplayable: the validated recording plan is not "
+            + "bound to the current approved case/target");
       }
       List<Assertion> assertions;
       PageEvidence page;
       String canonical;
       try {
          assertions = approvedAssertions(current);
+         // The recording is not an authorization gate: its validated actions drive the
+         // channel-owned driver before the approved page is captured for the canonical generator.
+         replayRecordedActions(session, plan);
          page = capturePage(session, context, current, assertions);
+         validateRecordedActions(plan, page);
          canonical = renderSource(current, page, assertions);
       } catch (WebBlocked blocked) {
          return blocked(current, blocked.getMessage());
@@ -377,7 +388,10 @@ public final class WebBrowserChannel implements AutomationChannel {
                   + "staged check");
             }
             candidateBytes = bytes;
-            if (!adapter.canAuthor(recordingRunId)) {
+            RecordingPlan currentPlan = adapter.plan(recordingRunId);
+            if (currentPlan == null
+               || !currentPlan.actions().equals(plan.actions())
+               || !currentPlan.catalogSha256().equals(plan.catalogSha256())) {
                return blocked(current, "recording.changed: the recording or its binding changed "
                   + "during authoring");
             }
@@ -396,7 +410,74 @@ public final class WebBrowserChannel implements AutomationChannel {
          }
       }
       return publishCaptured(context, current, page, assertions, candidateBytes, true,
-         recordingRunId, session);
+         recordingRunId, session, plan);
+   }
+
+   /**
+    * Replays the validated recording plan through the channel-owned driver. Navigation drives the
+    * approved target and each human action is executed with the driver's real {@code act} verb; a
+    * driver failure blocks instead of letting the recording become an inert authorization gate.
+    */
+   private static void replayRecordedActions(WebDriverSession session, RecordingPlan plan)
+      throws WebBlocked {
+      boolean navigated = false;
+      for (RecordingPlan.Action action : plan.actions()) {
+         try {
+            if (action.navigation()) {
+               session.go(action.url());
+               navigated = true;
+               continue;
+            }
+            if (!navigated) {
+               // A recording may start after the human already reached the page; the approved
+               // target still anchors the replay.
+               session.go(plan.target());
+               navigated = true;
+            }
+            session.waitFor(action.locator());
+            String driverAction = driverAction(action);
+            String value = action.value();
+            if ("key".equals(driverAction) && !action.key().isBlank()) {
+               value = action.key();
+            }
+            session.act(action.locator(), driverAction, value);
+         } catch (RuntimeException e) {
+            throw new WebBlocked("recording.action.failed: the recorded " + action.action()
+               + " action at '" + action.locator() + "' could not be executed ("
+               + message(e) + ")");
+         }
+      }
+   }
+
+   /**
+    * Every recorded action must be stable and attested by the page actually captured after replay.
+    * A stable-looking locator that is not on the approved page is a wrong action, not an oracle.
+    */
+   private static void validateRecordedActions(RecordingPlan plan, PageEvidence page)
+      throws WebBlocked {
+      if (plan.actions().isEmpty()) {
+         throw new WebBlocked("recording.action.required: the validated recording has no actions");
+      }
+      for (RecordingPlan.Action action : plan.actions()) {
+         if (action.navigation()) {
+            continue;
+         }
+         if (!stableLocator(action.locator())) {
+            throw new WebBlocked("recording.action.unstable: the recorded action targets a "
+               + "non-stable locator: " + action.locator());
+         }
+         if (!domAttests(page.dom(), action.locator())) {
+            throw new WebBlocked("recording.action.notInDom: the recorded action targets '"
+               + action.locator() + "' which is not in the captured approved page DOM");
+         }
+      }
+   }
+
+   private static String driverAction(RecordingPlan.Action action) {
+      return switch (action.action()) {
+         case "type" -> "input";
+         default -> action.action();
+      };
    }
 
    private static PageEvidence capturePage(WebDriverSession session, AuthoringContext context,
@@ -422,7 +503,8 @@ public final class WebBrowserChannel implements AutomationChannel {
    private AuthoringResult publishCaptured(AuthoringContext context, CanonicalCase current,
                                            PageEvidence page, List<Assertion> assertions,
                                            byte[] candidateBytes, boolean usedRecording,
-                                           String authoringRunId, WebDriverSession session) {
+                                           String authoringRunId, WebDriverSession session,
+                                           RecordingPlan recordingPlan) {
       String source = new String(candidateBytes, StandardCharsets.UTF_8);
       String canonical;
       try {
@@ -478,7 +560,7 @@ public final class WebBrowserChannel implements AutomationChannel {
       List<ArtifactRef> provenance = provenanceArtifacts(context.workspace(), page,
          usedRecording, authoringRunId);
       RunEvidence evidence = runEvidence(context, current, page, replay, checkRef,
-         usedRecording, authoringRunId, provenance);
+         usedRecording, authoringRunId, provenance, recordingPlan);
 
       AutomationManifest manifest = new AutomationManifest(current.caseId(),
          AutomationManifest.caseDigest(current), relative, List.of(facts.scenarioStableId()),
@@ -557,7 +639,7 @@ public final class WebBrowserChannel implements AutomationChannel {
    private RunEvidence runEvidence(AuthoringContext context, CanonicalCase current,
                                    PageEvidence page, Replay replay, ArtifactRef checkRef,
                                    boolean usedRecording, String recordingRunId,
-                                   List<ArtifactRef> provenance) {
+                                   List<ArtifactRef> provenance, RecordingPlan recordingPlan) {
       List<String> selectedAssertions = assertionIds(approvedAssertions(current));
       List<String> executedIds = new ArrayList<>();
       List<RunEvidence.AssertionOutcome> outcomes = new ArrayList<>();
@@ -585,6 +667,12 @@ public final class WebBrowserChannel implements AutomationChannel {
       attributes.put("channel", CHANNEL_ID);
       attributes.put("captureRunId", page.captureRunId());
       attributes.put("evidenceClass", "clean-reset-replay");
+      if (recordingPlan != null) {
+         attributes.put("recordingPlanRunId", recordingPlan.runId());
+         attributes.put("recordingCatalogSha256", recordingPlan.catalogSha256());
+         attributes.put("recordingMetaSha256", recordingPlan.metaSha256());
+         attributes.put("recordedActions", recordedActionRows(recordingPlan));
+      }
       String runId = usedRecording && !recordingRunId.isBlank()
          ? recordingRunId : "web-authoring-" + current.caseId();
       String reachedUrl = replay.reachedUrl().isBlank() ? page.url() : replay.reachedUrl();
@@ -596,6 +684,20 @@ public final class WebBrowserChannel implements AutomationChannel {
             page.provider(), replay.navigationReached(), reachedUrl, page.title()),
          List.of(selectedUnit), List.of(executedUnit), outcomes, List.copyOf(artifacts),
          attributes);
+   }
+
+   private static List<Map<String, Object>> recordedActionRows(RecordingPlan plan) {
+      List<Map<String, Object>> rows = new ArrayList<>();
+      for (RecordingPlan.Action action : plan.actions()) {
+         Map<String, Object> row = new LinkedHashMap<>();
+         row.put("action", action.action());
+         row.put("locator", action.locator());
+         row.put("value", action.value());
+         row.put("key", action.key());
+         row.put("url", action.url());
+         rows.add(row);
+      }
+      return List.copyOf(rows);
    }
 
    record Replay(boolean navigationReached, boolean cleanReset, boolean passed,

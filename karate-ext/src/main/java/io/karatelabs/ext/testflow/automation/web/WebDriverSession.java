@@ -34,6 +34,15 @@ public interface WebDriverSession extends SimpleObject {
 
    String text(String locator);
 
+   /**
+    * Executes a recorded human action through the real driver ({@code bot.act}). Recording-backed
+    * authoring replays the validated plan through this method; a driver that cannot act fails
+    * closed instead of letting the recording become an inert authorization gate.
+    */
+   default void act(String locator, String action, String value) {
+      throw new UnsupportedOperationException("the desktop driver has no act verb");
+   }
+
    ArtifactRef screenshot(Workspace workspace, String relative, String title);
 
    /** True only after the driver's reset returned successfully. */

@@ -743,6 +743,85 @@ public class WebBrowserChannelTest {
       assertEquals(Boolean.TRUE, evidence.get("cleanReset"));
    }
 
+   @Test
+   public void recordedActionsAreReplayedThroughTheChannelOwnedDriverAndRepresentedInEvidence()
+      throws Exception {
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("recording-actions").toPath());
+      String runId = WebFixtures.recordingWithDistinctActions(fixture.workspace());
+      FakeWebDriverSession session = FakeWebDriverSession.valid();
+      AuthoringContext context = WebFixtures.withDriverSession(
+         WebFixtures.withRecording(fixture.context(), runId), session);
+
+      AuthoringResult result = WebFixtures.channel(context).author(context);
+
+      assertTrue(result.usedRecording());
+      assertEquals(AutomationManifest.IMPLEMENTED, result.manifest().automationStatus());
+      assertTrue("the recorded click must drive the channel-owned driver",
+         session.actedActions().contains("click #order-status"));
+      assertTrue("both distinct recorded clicks must be honored",
+         session.actedActions().contains("click [data-testid=order-total]"));
+      Map<String, Object> evidence = evidenceMap(fixture, result.manifest().evidenceRef());
+      assertEquals(RunEvidence.ORIGIN_RECORDING, evidence.get("origin"));
+      List<?> recordedActions = (List<?>) ((Map<?, ?>) evidence.get("attributes"))
+         .get("recordedActions");
+      assertEquals(3, recordedActions.size());
+      assertTrue(recordedActions.stream()
+         .anyMatch(action -> "[data-testid=order-total]"
+            .equals(((Map<?, ?>) action).get("locator"))));
+   }
+
+   @Test
+   public void recordedActionOutsideTheCapturedDomBlocksInsteadOfInventingAnOracle()
+      throws Exception {
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("recording-bad-action").toPath());
+      String runId = WebFixtures.recordingWithActionOutsideDom(fixture.workspace());
+      AuthoringContext context = WebFixtures.withRecording(fixture.context(), runId);
+
+      AuthoringResult result = WebFixtures.channel(context).author(context);
+
+      assertEquals(AuthoringResult.CANDIDATE_BLOCKED, result.automationCandidate());
+      assertTrue(result.manifest().limitations().stream()
+         .anyMatch(value -> value.contains("recording.action")));
+      assertFalse(Files.exists(fixture.workspace().resolve(WebFixtures.CHECK_REF)));
+   }
+
+   @Test
+   public void unstableRecordedActionWithACompleteMarkerBlocks() throws Exception {
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("recording-unstable-complete").toPath());
+      String runId = WebFixtures.unstableLocatorRecording(fixture.workspace());
+      RecordingAuthoringAdapter adapter = WebFixtures.recordingAdapter(fixture.workspace(),
+         AutomationManifest.caseDigest(WebFixtures.approvedCase()));
+
+      assertFalse(adapter.canAuthor(runId));
+      org.junit.Assert.assertNull(adapter.plan(runId));
+
+      AuthoringContext context = WebFixtures.withRecording(fixture.context(), runId);
+      AuthoringResult result = WebFixtures.channel(context).author(context);
+
+      assertEquals(AuthoringResult.CANDIDATE_BLOCKED, result.automationCandidate());
+      assertFalse(Files.exists(fixture.workspace().resolve(WebFixtures.CHECK_REF)));
+   }
+
+   @Test
+   public void recordingAdapterExposesTheValidatedActionPlan() throws Exception {
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("recording-plan").toPath());
+      String runId = WebFixtures.validRecording(fixture.workspace());
+
+      RecordingPlan plan = WebFixtures.recordingAdapter(fixture.workspace(),
+         AutomationManifest.caseDigest(WebFixtures.approvedCase())).plan(runId);
+
+      org.junit.Assert.assertNotNull(plan);
+      assertEquals(runId, plan.runId());
+      assertEquals(WebFixtures.PAGE_URL, plan.target());
+      assertEquals(3, plan.actions().size());
+      assertEquals("nav", plan.actions().get(0).action());
+      assertEquals("#order-status", plan.actions().get(1).locator());
+   }
+
    // ---- helpers ----
    private static WebBrowserChannel trustedChannel(WebFixtures.Fixture fixture,
                                                    HarnessAuthorGateway gateway) {

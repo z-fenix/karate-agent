@@ -118,6 +118,22 @@ public final class WebAuthoringExtension implements AgentExtension {
       return channel.publish(context, capture, canonical, false, "");
    }
 
+   /**
+    * Recording-backed publication for the exact approved case. The validated recording plan is
+    * replayed through the channel-owned driver and must pass every canonical/driver control before
+    * the recording-origin evidence is published.
+    */
+   AuthoringResult authorRecording(String recordingRunId) {
+      Map<String, Object> assets = new LinkedHashMap<>(context.channelContext().protocolAssets());
+      assets.put(WebBrowserChannel.RECORDING_ASSET, recordingRunId);
+      AuthoringContext recording = new AuthoringContext(context.workspace(), context.approval(),
+         context.selectedCaseIds(), context.executionPolicy(), context.testCase(),
+         context.approvedCaseDigest(),
+         io.karatelabs.ext.testflow.automation.ChannelContext.of(assets, Map.of(), java.util.Set.of(),
+            List.of()));
+      return channel.author(recording);
+   }
+
    private Map<String, Object> pageEvidenceView() {
       WebBrowserChannel.Prepared capture;
       try {

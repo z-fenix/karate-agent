@@ -27,13 +27,20 @@ recording in the reserved product run store: the recording flow writes
 running), binding `flowId`, `caseId`, `approvedCaseDigest`, `target`, desktop `provider`, the exact
 transcript/meta SHA-256 and sizes, and the replayable-action count. The channel-owned
 `RunStoreRecordingCatalog` accepts only that stopped marker whose harness `meta.json` and transcript
-bytes agree and whose every URL stays inside the approved policy. There is no public self-binding
-seam; `RecordingAuthoringAdapter.canAuthor` requires the exact flow/case/digest binding.
+bytes agree and whose every URL stays inside the approved policy. The marker also binds a stable
+metadata projection (the non-binding run identity/capture fields), so a stale or tampered
+`meta.json` fails closed even when the flow/case/digest fields are unchanged. Production binds the
+run through `Harness.startRecord(name, binding)` / `Recording.start({flowId, caseId,
+approvedCaseDigest, target, provider})`; fixture-written metadata is never trust. There is no
+public self-binding seam; `RecordingAuthoringAdapter.canAuthor` requires the exact
+flow/case/digest binding and `plan(runId)` returns the validated replayable actions.
 **Never fabricate** a recording id, transcript or binding, never reuse a stale recording, and never
-substitute a static prototype or markup for a recording. Validated recording actions feed the same
-approved-case-driven canonical generator: `Harness.author` is optional and must never invent source
-or oracles. A pre-existing check is refused, and any explicitly staged harness output stays inside
-the flow workspace and is restored on failure.
+substitute a static prototype or markup for a recording. Validated recording actions are replayed
+through the channel-owned driver and feed the same approved-case-driven canonical generator:
+`Harness.author` is optional and must never invent source or oracles. A pre-existing check is
+refused, and any explicitly staged harness output stays inside the flow workspace and is restored on
+failure. Call the normal service as `TestFlowService.authorWeb(flowId, recordingRunId)`: a generic
+or unbound recording blocks the case instead of falling back to direct capture.
 
 ### 2. Direct approved-design authoring
 
@@ -48,7 +55,10 @@ prototype images and markup are **not proof** of a real page, its navigation or 
 are not executable evidence. Do not force a prototype into a fake recording, and do not use
 `markup` or `app-authoring` as a substitute for a real desktop Web test in `checks/`. A
 caller-authored DOM/text/provenance map or a `driverSession` in `ChannelContext` is never accepted;
-the channel-owned constructor session is authoritative.
+the channel-owned constructor session is authoritative. The service checks eligibility before
+opening a browser, reuses one owned browser across the selected batch, closes and removes its
+per-batch scratch directory in `finally`, and isolates a per-case failure as a blocked
+result/manifest instead of aborting the whole batch.
 
 The approved canonical case is the only source of business expectations (assertion ids and exact
 expected values). Pin each assertion's stable locator in the approved plan, for example

@@ -1,6 +1,7 @@
 package io.karatelabs.ext.testflow.automation.web;
 
 import io.karatelabs.common.Json;
+import io.karatelabs.ext.common.RecordingMetadata;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.core.Workspace;
@@ -87,7 +88,8 @@ public final class RunStoreRecordingCatalog implements RecordingCatalog {
             || !CATALOG_PRODUCER.equals(text(catalog.get("producer")))
             || !recordingKind(meta)
             || !stoppedRecording(catalog)
-            || !binding(catalog, meta)) {
+            || !binding(catalog, meta)
+            || !metaDigest(catalog, meta)) {
             return Optional.empty();
          }
          String provider = lower(text(catalog.get("provider")));
@@ -103,7 +105,8 @@ public final class RunStoreRecordingCatalog implements RecordingCatalog {
             return Optional.empty();
          }
          Actions actions = actions(transcriptBytes);
-         if (!(catalog.get("replayableActions") instanceof Number declared)
+         if (!actions.valid()
+            || !(catalog.get("replayableActions") instanceof Number declared)
             || declared.intValue() != actions.replayable()
             || actions.replayable() == 0
             || actions.stableLocators() == 0) {
@@ -131,7 +134,7 @@ public final class RunStoreRecordingCatalog implements RecordingCatalog {
             text(catalog.get("approvedCaseDigest")), provider, target, recordingStatus,
             transcriptBytes, metaBytes, catalogBytes, Sha256.a(catalogBytes),
             Sha256.a(metaBytes), actions.replayable(), actions.stableLocators(),
-            actions.urls()));
+            actions.urls(), actions.actions()));
       } catch (IOException | RuntimeException e) {
          return Optional.empty();
       }
@@ -146,10 +149,16 @@ public final class RunStoreRecordingCatalog implements RecordingCatalog {
             text(catalog.get("status"))));
    }
 
-   private boolean metaDigest(Map<String, Object> catalog, byte[] metaBytes) {
-      Map<String, Object> meta = map(catalog.get("meta"));
-      return Sha256.a(metaBytes).equals(text(meta.get("sha256")))
-         && meta.get("size") instanceof Number size && size.longValue() == metaBytes.length;
+   /**
+    * The recording-stop marker binds the run metadata projection, not only the flow/case/digest
+    * fields. A legitimately settled parent run may rewrite status/finishedMs after the stop, but
+    * any change to the recorded projection (including non-binding fields such as schema, mode,
+    * started time, name, target, provider or replayable-action count) invalidates the marker.
+    */
+   private boolean metaDigest(Map<String, Object> catalog, Map<String, Object> meta) {
+      Map<String, Object> declared = map(catalog.get("meta"));
+      String expected = text(declared.get(RecordingMetadata.BINDING_SHA256));
+      return !expected.isBlank() && expected.equals(RecordingMetadata.bindingSha256(meta));
    }
 
    /**
@@ -182,7 +191,9 @@ public final class RunStoreRecordingCatalog implements RecordingCatalog {
       int replayable = 0;
       int stable = 0;
       String navigation = "";
+      boolean valid = true;
       List<String> urls = new ArrayList<>();
+      List<RecordingPlan.Action> plan = new ArrayList<>();
       for (String line : new String(transcript, StandardCharsets.UTF_8).split("\\R")) {
          if (line.isBlank()) {
             continue;
@@ -202,25 +213,32 @@ public final class RunStoreRecordingCatalog implements RecordingCatalog {
             continue;
          }
          String locator = text(event.get("locator")).trim();
-         if (!"nav".equals(action) && locator.isEmpty()) {
-            continue;
-         }
-         if (!locator.isEmpty() && !stableLocator(locator)) {
-            continue;
-         }
          String url = text(event.get("url")).trim();
+         if ("nav".equals(action)) {
+            if (url.isEmpty()) {
+               valid = false;
+               continue;
+            }
+            urls.add(url);
+            navigation = url;
+            plan.add(new RecordingPlan.Action("nav", "", "", "", url));
+            replayable++;
+            continue;
+         }
+         if (locator.isEmpty() || !stableLocator(locator)) {
+            valid = false;
+            continue;
+         }
          if (!url.isEmpty()) {
             urls.add(url);
-            if ("nav".equals(action)) {
-               navigation = url;
-            }
          }
+         plan.add(new RecordingPlan.Action(action, locator,
+            text(event.get("value")), text(event.get("key")), url));
          replayable++;
-         if (!locator.isEmpty()) {
-            stable++;
-         }
+         stable++;
       }
-      return new Actions(replayable, stable, navigation, List.copyOf(urls));
+      return new Actions(replayable, stable, navigation, List.copyOf(urls), List.copyOf(plan),
+         valid);
    }
 
    private boolean urlAllowed(String url) {
@@ -293,6 +311,6 @@ public final class RunStoreRecordingCatalog implements RecordingCatalog {
    }
 
    private record Actions(int replayable, int stableLocators, String navigationTarget,
-                          List<String> urls) {
+                          List<String> urls, List<RecordingPlan.Action> actions, boolean valid) {
    }
 }

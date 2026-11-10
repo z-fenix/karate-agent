@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -46,17 +47,36 @@ public final class WebAuthoringService {
       this(projectRoot, WebDriverSessionProvider.robot());
    }
 
-   WebAuthoringService(Path projectRoot, WebDriverSessionProvider sessions) {
+   public WebAuthoringService(Path projectRoot, WebDriverSessionProvider sessions) {
       this.projectRoot = Objects.requireNonNull(projectRoot, "projectRoot")
          .toAbsolutePath().normalize();
       this.sessions = Objects.requireNonNull(sessions, "sessions");
    }
 
    public Summary author(String flowId) {
+      return authorInternal(flowId, "");
+   }
+
+   /**
+    * Normal post-T authoring entry, optionally backed by a trusted recording run id bound to the
+    * approved case. An unbound/generic recording fails closed per case; it never silently falls
+    * back to direct capture.
+    */
+   public Summary author(String flowId, String recordingRunId) {
+      Objects.requireNonNull(recordingRunId, "recordingRunId");
+      String recording = recordingRunId.trim();
+      if (recording.isEmpty()) {
+         throw new IllegalArgumentException(
+            "recordingRunId must not be blank; use author(flowId) for direct authoring");
+      }
+      return authorInternal(flowId, recording);
+   }
+
+   private Summary authorInternal(String flowId, String recordingRunId) {
       Workspace workspace = Workspace.open(projectRoot, flowId);
       FlowStore store = new FlowStore(workspace);
       try {
-         return store.withLock(() -> authorLocked(workspace, store, flowId));
+         return store.withLock(() -> authorLocked(workspace, store, flowId, recordingRunId));
       } catch (RuntimeException e) {
          throw e;
       } catch (Exception e) {
@@ -64,7 +84,8 @@ public final class WebAuthoringService {
       }
    }
 
-   private Summary authorLocked(Workspace workspace, FlowStore store, String flowId) {
+   private Summary authorLocked(Workspace workspace, FlowStore store, String flowId,
+                                String recordingRunId) {
       if (store.load().state() != TestFlowState.AUTHORING) {
          throw new SecurityException("Web authoring requires the persisted post-T AUTHORING state");
       }
@@ -77,7 +98,10 @@ public final class WebAuthoringService {
       List<String> selected = strings(record.get("selectedCaseIds"));
       CaseApprovalRequest.ExecutionPolicy policy = policy(asMap(record.get("executionPolicy")));
       List<CanonicalCase> cases = canonicalCases(workspace);
+
       List<AuthoringResult> results = new ArrayList<>();
+      List<CaseWork> work = new ArrayList<>();
+      WebBrowserChannel router = new WebBrowserChannel();
       for (String caseId : selected) {
          CanonicalCase testCase = null;
          for (CanonicalCase value : cases) {
@@ -90,37 +114,80 @@ public final class WebAuthoringService {
             throw new SecurityException(
                "the approved selection references a missing canonical case: " + caseId);
          }
-         WebBrowserChannel router = new WebBrowserChannel();
          if (!router.supports(testCase)
             || !"yes".equals(normalize(testCase.metadataMap("automation").get("candidate")))) {
             continue;
          }
-         AuthoringContext context = new AuthoringContext(workspace, approval, selected, policy,
-            testCase, AutomationManifest.caseDigest(testCase), ChannelContext.empty());
-         WebDriverSession session = null;
+         // Basic eligibility is checked before any browser is opened; a malformed approved
+         // assertion plan becomes a blocked result without wasting a driver startup.
          try {
-            session = sessions.open(projectRoot);
-            if (session == null) {
-               results.add(new WebBrowserChannel().author(context));
-               continue;
+            WebBrowserChannel.approvedAssertions(testCase);
+            WebBrowserChannel.approvedCriteria(testCase);
+         } catch (WebBrowserChannel.WebBlocked blocked) {
+            results.add(WebBrowserChannel.blocked(testCase, blocked.getMessage()));
+            continue;
+         }
+         ChannelContext channelContext = recordingRunId.isEmpty()
+            ? ChannelContext.empty()
+            : ChannelContext.of(
+               Map.of(WebBrowserChannel.RECORDING_ASSET, recordingRunId), Map.of(), Set.of(),
+               List.of());
+         AuthoringContext context = new AuthoringContext(workspace, approval, selected, policy,
+            testCase, AutomationManifest.caseDigest(testCase), channelContext);
+         work.add(new CaseWork(testCase, context));
+      }
+      if (work.isEmpty()) {
+         return new Summary(List.copyOf(results));
+      }
+
+      String batchId = "batch-" + flowId + "-" + java.util.UUID.randomUUID().toString()
+         .substring(0, 8);
+      WebDriverSession session = null;
+      int next = 0;
+      try {
+         session = sessions.open(projectRoot, batchId);
+         if (session == null) {
+            for (CaseWork item : work) {
+               results.add(WebBrowserChannel.blocked(item.testCase(),
+                  "web.driver.unavailable: no owned desktop driver session is available"));
             }
-            WebBrowserChannel channel = new WebBrowserChannel(session);
-            // Wire the restricted extension to the same channel-owned session/capture.
-            WebAuthoringExtension extension = new WebAuthoringExtension(context, channel);
-            try {
-               results.add(extension.authorCanonical());
-            } catch (WebBrowserChannel.WebBlocked blocked) {
-               results.add(WebBrowserChannel.blocked(testCase, blocked.getMessage()));
+            next = work.size();
+         } else {
+            for (; next < work.size(); next++) {
+               CaseWork item = work.get(next);
+               try {
+                  WebBrowserChannel channel = new WebBrowserChannel(session);
+                  WebAuthoringExtension extension = new WebAuthoringExtension(item.context(),
+                     channel);
+                  results.add(recordingRunId.isEmpty()
+                     ? extension.authorCanonical()
+                     : extension.authorRecording(recordingRunId));
+               } catch (WebBrowserChannel.WebBlocked blocked) {
+                  results.add(WebBrowserChannel.blocked(item.testCase(), blocked.getMessage()));
+               } catch (RuntimeException e) {
+                  // Isolate a per-case driver/authoring failure instead of aborting the batch.
+                  results.add(WebBrowserChannel.blocked(item.testCase(),
+                     "web.authoring.failed: " + message(e)));
+               }
             }
-         } catch (RuntimeException e) {
-            throw e;
-         } finally {
-            if (session != null) {
-               session.close();
-            }
+         }
+      } catch (RuntimeException e) {
+         for (int index = next; index < work.size(); index++) {
+            CaseWork item = work.get(index);
+            results.add(WebBrowserChannel.blocked(item.testCase(),
+               "web.driver.unavailable: " + message(e)));
+         }
+      } finally {
+         try {
+            sessions.close(projectRoot, batchId, session);
+         } catch (RuntimeException ignored) {
+            // Cleanup must not discard the per-case results; the provider logs its own failures.
          }
       }
       return new Summary(List.copyOf(results));
+   }
+
+   private record CaseWork(CanonicalCase testCase, AuthoringContext context) {
    }
 
    private Map<String, Object> readRecord(Workspace workspace, ApprovalRecord approval) {
@@ -196,6 +263,12 @@ public final class WebAuthoringService {
 
    private static int number(Object value) {
       return value instanceof Number number ? number.intValue() : 0;
+   }
+
+   private static String message(Throwable throwable) {
+      String value = throwable == null ? null : throwable.getMessage();
+      return value == null || value.isBlank()
+         ? throwable == null ? "unknown error" : throwable.getClass().getSimpleName() : value;
    }
 
    public record Summary(List<AuthoringResult> results) {

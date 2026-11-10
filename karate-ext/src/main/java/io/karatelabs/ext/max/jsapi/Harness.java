@@ -2924,9 +2924,25 @@ public class Harness extends JsDispatch {
    }
 
    public Map<String, Object> startRecord(String var1) {
+      return startRecord(var1, null);
+   }
+
+   /**
+    * Controlled TestFlow recording start. The supplied binding is written through this Harness's
+    * own run-metadata store (never fixture-written meta) so the recording-stop marker can bind the
+    * run to the already-approved flow/case/approved digest/target/provider. A partial or invalid
+    * binding fails closed; a generic recording simply omits the binding and is not authorizable.
+    */
+   public Map<String, Object> startRecord(String var1, Map<String, Object> testFlowBinding) {
       this.lock.lock();
 
       try {
+         Map<String, Object> binding;
+         try {
+            binding = normalizeRecordingBinding(testFlowBinding);
+         } catch (IllegalArgumentException e) {
+            return JsApi.missing(e.getMessage());
+         }
          String var2 = this.liveRunId;
          if (var2 == null) {
             return JsApi.missing("no live browser run to record — create one first (var bot = Robot.create())");
@@ -2941,10 +2957,22 @@ public class Harness extends JsDispatch {
 
                this.recording = true;
                if (var1 != null && !var1.isBlank()) {
-                  this.store.a(var2, var1x -> var1x.put("name", var1.strip()));
+                  this.store.a(var2, var1x -> {
+                     var1x.put("name", var1.strip());
+                     var1x.put("kind", "record");
+                  });
+               } else {
+                  this.store.a(var2, var1x -> var1x.put("kind", "record"));
                }
 
                logger.debug("record session claimed the slot on live run {}", var2);
+               if (binding != null) {
+                  Map<String, Object> bound = binding;
+                  this.store.a(var2, var1x -> var1x.putAll(bound));
+               } else {
+                  // Never inherit a stale TestFlow binding from an earlier recording on this run.
+                  this.store.a(var2, var1x -> RECORDING_BINDING_KEYS.forEach(var1x::remove));
+               }
             }
 
             LinkedHashMap var8 = new LinkedHashMap();
@@ -2959,6 +2987,51 @@ public class Harness extends JsDispatch {
       } finally {
          this.lock.unlock();
       }
+   }
+
+   private static final Set<String> RECORDING_BINDING_KEYS = Set.of(
+      "flowId", "caseId", "approvedCaseDigest", "target", "provider");
+   private static final Pattern RECORDING_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
+   private static final Pattern RECORDING_DIGEST = Pattern.compile("[0-9a-f]{64}");
+   private static final Pattern RECORDING_TARGET =
+      Pattern.compile("(?i)^(https?)://([^/\\s?#]+)");
+
+   private static Map<String, Object> normalizeRecordingBinding(Map<String, Object> raw) {
+      if (raw == null) {
+         return null;
+      }
+      LinkedHashMap<String, Object> binding = new LinkedHashMap<>();
+      for (String key : RECORDING_BINDING_KEYS) {
+         Object value = raw.get(key);
+         if (!(value instanceof String text) || text.isBlank()) {
+            throw new IllegalArgumentException(
+               "TestFlow recording binding requires a non-blank " + key);
+         }
+         binding.put(key, text.trim());
+      }
+      String flowId = String.valueOf(binding.get("flowId"));
+      String caseId = String.valueOf(binding.get("caseId"));
+      String digest = String.valueOf(binding.get("approvedCaseDigest"));
+      String target = String.valueOf(binding.get("target"));
+      String provider = String.valueOf(binding.get("provider")).toLowerCase(Locale.ROOT);
+      if (!RECORDING_ID.matcher(flowId).matches() || !RECORDING_ID.matcher(caseId).matches()) {
+         throw new IllegalArgumentException(
+            "TestFlow recording binding flow/case ids must be safe stable ids");
+      }
+      if (!RECORDING_DIGEST.matcher(digest).matches()) {
+         throw new IllegalArgumentException(
+            "TestFlow recording binding approvedCaseDigest must be 64 lowercase hex characters");
+      }
+      if (!RECORDING_TARGET.matcher(target).find()) {
+         throw new IllegalArgumentException(
+            "TestFlow recording binding target must be an absolute http(s) URL");
+      }
+      if (!Set.of("cdp", "w3c").contains(provider)) {
+         throw new IllegalArgumentException(
+            "TestFlow recording binding provider must be a desktop cdp/w3c provider");
+      }
+      binding.put("provider", provider);
+      return Map.copyOf(binding);
    }
 
    public Map<String, Object> stopRecord() {

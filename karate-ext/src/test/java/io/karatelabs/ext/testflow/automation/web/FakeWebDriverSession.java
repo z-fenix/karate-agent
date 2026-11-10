@@ -43,6 +43,7 @@ class FakeWebDriverSession implements WebDriverSession {
    private String resetFailure = "";
    int domReads;
    int detailVersion;
+   private final List<String> acted = new ArrayList<>();
 
    FakeWebDriverSession(String target, String dom, Map<String, String> locators,
                         Map<String, String> elementTexts, Map<String, String> actualTexts,
@@ -156,6 +157,25 @@ class FakeWebDriverSession implements WebDriverSession {
          false, "cdp");
    }
 
+   /** Fails like a crashed/blocked driver when the supplied target is reached. */
+   static FakeWebDriverSession failingTarget(String target) {
+      return new FakeWebDriverSession(WebFixtures.PAGE_URL, WebFixtures.defaultDom(),
+         WebFixtures.defaultLocators(), WebFixtures.defaultTexts(), WebFixtures.defaultTexts(),
+         true, "cdp") {
+         @Override
+         public void go(String url) {
+            if (target.equals(url)) {
+               throw new IllegalStateException("the driver failed to reach " + url);
+            }
+            super.go(url);
+         }
+      };
+   }
+
+   List<String> actedActions() {
+      return List.copyOf(acted);
+   }
+
    @Override
    public String provider() {
       return provider;
@@ -213,6 +233,14 @@ class FakeWebDriverSession implements WebDriverSession {
    }
 
    @Override
+   public void act(String locator, String action, String value) {
+      if (!locators.containsValue(locator)) {
+         throw new IllegalStateException("unknown locator: " + locator);
+      }
+      acted.add(action + " " + locator + (value == null || value.isEmpty() ? "" : " " + value));
+   }
+
+   @Override
    public ArtifactRef screenshot(Workspace workspace, String relative, String title) {
       String path = escapeScreenshot ? "../escape.png"
          : foreignScreenshot ? "runs/other-capture/screenshots/other.png" : relative;
@@ -262,7 +290,10 @@ class FakeWebDriverSession implements WebDriverSession {
             currentUrl = "about:blank";
             return Map.of("url", currentUrl);
          };
-         case "act" -> (JavaInvokable) args -> Map.of("ok", true);
+         case "act" -> (JavaInvokable) args -> {
+            act(string(args, 0), string(args, 1), string(args, 2));
+            return Map.of("ok", true);
+         };
          case "look" -> (JavaInvokable) args -> Map.of("url", currentUrl,
             "title", title(), "elements", elements());
          default -> Terms.UNDEFINED;

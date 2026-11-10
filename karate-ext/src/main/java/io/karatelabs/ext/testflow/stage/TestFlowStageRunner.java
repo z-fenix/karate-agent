@@ -18,6 +18,7 @@ import io.karatelabs.ext.agent.runtime.ToolExecutor;
 import io.karatelabs.ext.common.AtomicFileWriter;
 import io.karatelabs.ext.common.MaxPaths;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.automation.web.WebAuthoringExtension;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.intake.EvidenceManifest;
@@ -152,9 +153,19 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
       if (context.policy().imageToolkit() != null) {
          extensions.add(new ImageEvidenceExtension(context));
       }
-      extensions.add(new BindingGuardExtension());
+      extensions.add(new BindingGuardExtension(hasActualWebExtension(context)));
       extensions.addAll(context.policy().extensions());
       return extensions;
+   }
+
+   private static boolean hasActualWebExtension(StageContext context) {
+      for (AgentExtension extension : context.policy().extensions()) {
+         if (extension instanceof WebAuthoringExtension
+            && extension.bindings().containsKey("Web")) {
+            return true;
+         }
+      }
+      return false;
    }
 
    private Path transcriptPath(StageContext context) {
@@ -181,12 +192,20 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
                + "and control paths: " + outputDir);
       }
       if (policy.imageToolkit() != null) {
-         validateBindings(policy.imageToolkit().bindings());
+         validateBindings(policy.imageToolkit().bindings(), false);
       }
       for (AgentExtension extension : policy.extensions()) {
-         validateBindings(extension.bindings());
+         validateExtension(extension);
       }
-      validateBindings(new RestrictedStageExtension(context).bindings());
+      validateBindings(new RestrictedStageExtension(context).bindings(), false);
+   }
+
+   /**
+    * A trusted binding name is not sufficient: the exact {@link WebAuthoringExtension} contract must
+    * supply it. Any other extension naming a binding {@code Web} is rejected like a forbidden one.
+    */
+   private static void validateExtension(AgentExtension extension) {
+      validateBindings(extension.bindings(), extension instanceof WebAuthoringExtension);
    }
 
    private StageResult validateCompletion(StageContext context, HarnessResult harnessResult,
@@ -385,9 +404,13 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
       return executor.a();
    }
 
-   private static void validateBindings(Map<String, Object> bindings) {
+   private static void validateBindings(Map<String, Object> bindings, boolean actualWebExtension) {
       for (String name : bindings.keySet()) {
          if (TRUSTED_EXTENSION_BINDINGS.contains(name)) {
+            if (!actualWebExtension) {
+               throw new SecurityException("stage boundary refuses trusted binding '" + name
+                  + "' from an extension that does not implement WebAuthoringExtension");
+            }
             continue;
          }
          if (FORBIDDEN_BINDINGS.contains(name.toLowerCase(Locale.ROOT))) {
@@ -402,12 +425,20 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
    }
 
    private static final class BindingGuardExtension implements AgentExtension {
+      private final boolean actualWebExtension;
+
+      private BindingGuardExtension(boolean actualWebExtension) {
+         this.actualWebExtension = actualWebExtension;
+      }
+
       @Override
       public List<AgentHook> hooks() {
          return List.of(new AgentHook() {
             @Override
             public void a(AgentContext context) {
-               validateBindings(currentBindings(context.toolExecutor()));
+               // Trusted bindings were identity-checked against the actual extension contract in
+               // validateConfiguration; this guard only rejects forbidden names on the live map.
+               validateBindings(currentBindings(context.toolExecutor()), actualWebExtension);
             }
          });
       }

@@ -94,6 +94,16 @@ public final class TestFlowService {
    }
 
    public TestFlowService(Path projectRoot, TestFlowStageExecutor stageExecutor) {
+      this(projectRoot, stageExecutor, null);
+   }
+
+   /**
+    * Package-private provider seam for integration tests and approved embedders that already
+    * provision an owned desktop driver. The public constructors always use the production Robot
+    * provider.
+    */
+   TestFlowService(Path projectRoot, TestFlowStageExecutor stageExecutor,
+                   io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider sessions) {
       Objects.requireNonNull(projectRoot, "projectRoot");
       Path absolute = projectRoot.toAbsolutePath().normalize();
       if (!Files.isDirectory(absolute)) {
@@ -102,8 +112,9 @@ public final class TestFlowService {
       this.projectRoot = absolute;
       this.stageExecutor = Objects.requireNonNull(stageExecutor, "stageExecutor");
       this.approvals = new ApprovalService(projectRoot);
-      this.webAuthoring =
-         new io.karatelabs.ext.testflow.automation.web.WebAuthoringService(absolute);
+      this.webAuthoring = sessions == null
+         ? new io.karatelabs.ext.testflow.automation.web.WebAuthoringService(absolute)
+         : new io.karatelabs.ext.testflow.automation.web.WebAuthoringService(absolute, sessions);
    }
 
    public static TestFlowService at(Path projectRoot) {
@@ -129,6 +140,22 @@ public final class TestFlowService {
       String flowId) {
       validateFlowId(flowId);
       return webAuthoring.author(flowId);
+   }
+
+   /**
+    * Recording-backed post-T authoring entry: the recording run id must be a trusted stopped
+    * recording bound to the approved flow/case/digest/target/policy. The validated recording
+    * actions drive the channel-owned driver; a generic or unbound recording fails closed per case.
+    */
+   public io.karatelabs.ext.testflow.automation.web.WebAuthoringService.Summary authorWeb(
+      String flowId, String recordingRunId) {
+      validateFlowId(flowId);
+      Objects.requireNonNull(recordingRunId, "recordingRunId");
+      if (recordingRunId.isBlank()) {
+         throw new IllegalArgumentException(
+            "recordingRunId must not be blank; use authorWeb(flowId) for direct authoring");
+      }
+      return webAuthoring.author(flowId, recordingRunId);
    }
 
    /**

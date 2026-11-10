@@ -31,11 +31,13 @@ public interface RecordingCatalog {
       String metaSha256,
       int replayableActions,
       int stableLocators,
-      List<String> actionUrls
+      List<String> actionUrls,
+      List<RecordingPlan.Action> actions
    ) {
 
       public RecordingEvidence {
          actionUrls = List.copyOf(actionUrls);
+         actions = List.copyOf(actions == null ? List.of() : actions);
       }
    }
 }

@@ -9,6 +9,7 @@ import io.karatelabs.ext.agent.runtime.AgentExtension;
 import io.karatelabs.ext.agent.runtime.AgentHook;
 import io.karatelabs.ext.agent.runtime.JavaScriptExecutor;
 import io.karatelabs.ext.agent.runtime.ToolExecutor;
+import io.karatelabs.ext.testflow.automation.web.WebFixtures;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.TestFlowMode;
 import io.karatelabs.ext.testflow.core.TestFlowState;
@@ -427,26 +428,40 @@ public class TestFlowStageRunnerTest {
    }
 
    @Test
-   public void trustedWebExtensionIsAllowedWhileGenericWebBindingsRemainForbidden() {
+   public void trustedWebExtensionIsAllowedOnlyForTheActualWebAuthoringContract() throws Exception {
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("web-extension").toPath());
       RecordingLlmClient client = new RecordingLlmClient();
       client.enqueue("```js\nStage.writeOutput('out.json', '{}')\n```", 0);
       client.enqueue("```js\nStage.finish('done')\n```", 0);
       StageContext.Policy policy = basePolicy("web-authoring")
          .requiredOutputs(List.of("out.json"))
-         .addExtension(bindingExtension("Web"))
+         .addExtension(new io.karatelabs.ext.testflow.automation.web.WebAuthoringExtension(
+            fixture.context()))
          .build();
       StageResult result = new TestFlowStageRunner(client)
          .execute(context("stage-web-authoring", policy));
       assertTrue(result.error(), result.success());
 
+      // Any other extension that merely names its binding "Web" is not trusted.
+      StageContext.Policy impostor = basePolicy("web-authoring")
+         .requiredOutputs(List.of("out.json"))
+         .addExtension(bindingExtension("Web"))
+         .build();
+      StageResult forbidden = new TestFlowStageRunner(new RecordingLlmClient())
+         .execute(context("stage-web-forbidden", impostor));
+      assertFalse(forbidden.success());
+      assertTrue(forbidden.error(), forbidden.error().toLowerCase(Locale.ROOT)
+         .contains("webauthoringextension"));
+
       StageContext.Policy generic = basePolicy("web-authoring")
          .requiredOutputs(List.of("out.json"))
          .addExtension(bindingExtension("web"))
          .build();
-      StageResult forbidden = new TestFlowStageRunner(new RecordingLlmClient())
-         .execute(context("stage-web-forbidden", generic));
-      assertFalse(forbidden.success());
-      assertTrue(forbidden.error().toLowerCase(Locale.ROOT).contains("forbidden binding"));
+      StageResult genericResult = new TestFlowStageRunner(new RecordingLlmClient())
+         .execute(context("stage-web-generic", generic));
+      assertFalse(genericResult.success());
+      assertTrue(genericResult.error().toLowerCase(Locale.ROOT).contains("forbidden binding"));
    }
 
    private static AgentExtension bindingExtension(String name) {

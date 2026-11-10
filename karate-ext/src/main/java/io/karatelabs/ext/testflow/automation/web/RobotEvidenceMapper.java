@@ -54,6 +54,12 @@ public final class RobotEvidenceMapper {
          return assertionMappings.isEmpty() ? null : assertionMappings.get(0);
       }
 
+      /**
+       * Technical mapping coverage only: every approved assertion and criterion has an executed,
+       * source-bound outcome. It is not formal-run authorization; Task 4 must independently require
+       * {@code origin=formal}, settled terminal evidence and complete selected units, so authoring
+       * or recording evidence is never relabelled as formal.
+       */
       public boolean complete() {
          return sourceBound && !dryRun && missingAssertionIds.isEmpty()
             && missingCriteria.isEmpty() && !assertionMappings.isEmpty();

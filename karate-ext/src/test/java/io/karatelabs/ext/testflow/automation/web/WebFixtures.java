@@ -47,11 +47,13 @@ public final class WebFixtures {
 
    public static final String FLOW_ID = "flow-1";
    public static final String CASE_ID = "WEB-001";
+   public static final String CASE_ID_2 = "WEB-002";
    public static final String CRITERION_1 = "REQ-002/criterion-1";
    public static final String CRITERION_2 = "REQ-002/criterion-2";
    public static final String ASSERTION_1 = "ASSERT-001";
    public static final String ASSERTION_2 = "ASSERT-002";
    public static final String PAGE_URL = "https://app.example.test/orders/ORD-001";
+   public static final String PAGE_URL_2 = "https://app.example.test/orders/ORD-002";
    public static final String LOCATOR_1 = "#order-status";
    public static final String LOCATOR_2 = "[data-testid=order-total]";
    public static final String EXPECTED_1 = "Paid";
@@ -80,6 +82,21 @@ public final class WebFixtures {
       java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
 
    private WebFixtures() {
+   }
+
+   /** Controlled driver session for service-level tests outside this package. */
+   public static WebDriverSession validSession() {
+      return FakeWebDriverSession.valid();
+   }
+
+   /** A controlled driver that fails when asked to reach the supplied target. */
+   public static WebDriverSession failingAtTarget(String target) {
+      return FakeWebDriverSession.failingTarget(target);
+   }
+
+   /** A controlled driver that records every driver {@code act} invocation. */
+   public static WebDriverSession recordingActionsSession() {
+      return FakeWebDriverSession.valid();
    }
 
    /** A channel backed by the fixture's package-private test session (never ChannelContext). */
@@ -135,6 +152,17 @@ public final class WebFixtures {
          CanonicalCase.FORMAL, null, metadata);
    }
 
+   /** A second T-approved Web case with its own target and scenario. */
+   public static CanonicalCase secondApprovedCase() {
+      Map<String, Object> metadata = new LinkedHashMap<>(approvedCase().metadata());
+      metadata.put("target", PAGE_URL_2);
+      metadata.put("sourceCitations", List.of(citation()));
+      return new CanonicalCase(CASE_ID_2, "订单", "订单列表", "已登录用户",
+         "1. 打开订单详情页",
+         "1. 订单状态显示 Paid\n2. 订单总额显示 $124.00", "P1", "未执行",
+         CanonicalCase.FORMAL, null, metadata);
+   }
+
    private static Map<String, Object> citation() {
       Map<String, Object> citation = new LinkedHashMap<>();
       citation.put("sourceId", "docs/prd.md");
@@ -181,13 +209,31 @@ public final class WebFixtures {
    // ---- page evidence ----
 
    public static Fixture installAuthoringWorkspace(Path root) {
+      return installAuthoringWorkspace(root, List.of(approvedCase()));
+   }
+
+   /** Two independently T-approved desktop Web cases for multi-case batch/resource tests. */
+   public static Fixture installTwoCaseAuthoringWorkspace(Path root) {
+      return installAuthoringWorkspace(root, List.of(approvedCase(), secondApprovedCase()));
+   }
+
+   /** A T-approved flow with no desktop Web candidate: no browser may be opened. */
+   public static Fixture installAuthoringWorkspaceWithoutEligibleWebCase(Path root) {
+      return installAuthoringWorkspace(root, List.of());
+   }
+
+   /**
+    * Installs the full post-T AUTHORING fixture for the supplied desktop Web cases (the general
+    * API cases are approved too but are not Web-eligible).
+    */
+   public static Fixture installAuthoringWorkspace(Path root, List<CanonicalCase> webCases) {
       Path projectRoot = root.toAbsolutePath().normalize();
       DesignFixtures.installCaseReview(projectRoot);
       Workspace workspace = DesignFixtures.workspace();
       ApprovalService approvals = new ApprovalService(projectRoot);
 
       List<CanonicalCase> cases = new ArrayList<>(DesignFixtures.generalCases());
-      cases.add(approvedCase());
+      cases.addAll(webCases);
       DesignFixtures.writeCanonicalDocument(cases, "L2", List.of());
       DesignBinding binding = refreshDesignBinding(workspace, approvals);
       CaseAudit audit = new CaseAuditService().audit(AuditRequest.of(workspace, true));
@@ -219,8 +265,17 @@ public final class WebFixtures {
       }
 
       installDefaultCapture(workspace);
+      CanonicalCase contextCase = approvedCase();
+      if (webCases.isEmpty()) {
+         for (CanonicalCase value : cases) {
+            if (selected.contains(value.caseId())) {
+               contextCase = value;
+               break;
+            }
+         }
+      }
       AuthoringContext context = new AuthoringContext(workspace, approval, selected,
-         defaultPolicy(), approvedCase(), AutomationManifest.caseDigest(approvedCase()),
+         defaultPolicy(), contextCase, AutomationManifest.caseDigest(contextCase),
          ChannelContext.empty());
       SESSIONS.put(context, FakeWebDriverSession.valid());
       return new Fixture(workspace, projectRoot, approval, defaultPolicy(), context);
@@ -503,7 +558,7 @@ public final class WebFixtures {
       writeTranscript(workspace, runId, """
          {"type":"human_action","action":"nav","url":"https://app.example.test/orders/ORD-001","locator":""}
          {"type":"human_action","action":"click","locator":"#order-status","url":"https://app.example.test/orders/ORD-001"}
-         {"type":"human_action","action":"type","locator":"#search","value":"ORD-001","url":"https://app.example.test/orders/ORD-001"}
+         {"type":"human_action","action":"click","locator":"[data-testid=order-total]","url":"https://app.example.test/orders/ORD-001"}
          """);
       writeRecordingMeta(workspace, runId, PAGE_URL,
          AutomationManifest.caseDigest(approvedCase()), 3);
@@ -513,6 +568,27 @@ public final class WebFixtures {
       if (!adapter.canAuthor(runId)) {
          throw new IllegalStateException("the valid recording fixture did not bind");
       }
+      return runId;
+   }
+
+   /** A validated recording whose distinct click targets the captured page's second element. */
+   public static String recordingWithDistinctActions(Workspace workspace) {
+      return validRecording(workspace);
+   }
+
+   /**
+    * A complete, otherwise valid recording whose recorded action targets a stable locator that is
+    * absent from the captured page. The channel must reject it rather than inventing an oracle.
+    */
+   public static String recordingWithActionOutsideDom(Workspace workspace) {
+      String runId = "rec-bad-action";
+      writeTranscript(workspace, runId, """
+         {"type":"human_action","action":"nav","url":"https://app.example.test/orders/ORD-001","locator":""}
+         {"type":"human_action","action":"click","locator":"#not-on-the-page","url":"https://app.example.test/orders/ORD-001"}
+         """);
+      writeRecordingMeta(workspace, runId, PAGE_URL,
+         AutomationManifest.caseDigest(approvedCase()), 2);
+      writeRecordingCatalog(workspace, runId, "cdp", PAGE_URL);
       return runId;
    }
 
@@ -569,6 +645,7 @@ public final class WebFixtures {
          """);
       writeRecordingMeta(workspace, runId, PAGE_URL,
          AutomationManifest.caseDigest(approvedCase()), 1);
+      writeRecordingCatalog(workspace, runId, "cdp", PAGE_URL);
       return runId;
    }
 
@@ -580,6 +657,7 @@ public final class WebFixtures {
          """);
       writeRecordingMeta(workspace, runId, PAGE_URL,
          AutomationManifest.caseDigest(approvedCase()), 1);
+      writeRecordingCatalog(workspace, runId, "cdp", PAGE_URL);
       return runId;
    }
 
@@ -591,6 +669,8 @@ public final class WebFixtures {
          """);
       writeRecordingMeta(workspace, runId, "https://app.example.test/orders/OTHER",
          AutomationManifest.caseDigest(approvedCase()), 1);
+      writeRecordingCatalog(workspace, runId, "cdp",
+         "https://app.example.test/orders/OTHER");
       return runId;
    }
 
@@ -602,6 +682,7 @@ public final class WebFixtures {
          """);
       writeRecordingMeta(workspace, runId, PAGE_URL,
          AutomationManifest.caseDigest(approvedCase()), 999);
+      writeRecordingCatalog(workspace, runId, "cdp", PAGE_URL);
       return runId;
    }
 
@@ -693,7 +774,12 @@ public final class WebFixtures {
       catalog.put("replayableActions", replayable);
       catalog.put("transcript", Map.of("sha256", Sha256.a(transcript), "size",
          (long) transcript.length));
-      catalog.put("meta", Map.of("sha256", Sha256.a(meta), "size", (long) meta.length));
+      Map<String, Object> metaBinding = new LinkedHashMap<>();
+      metaBinding.put("sha256", Sha256.a(meta));
+      metaBinding.put("size", (long) meta.length);
+      metaBinding.put("bindingSha256",
+         io.karatelabs.ext.common.RecordingMetadata.bindingSha256(parseObject(meta)));
+      catalog.put("meta", metaBinding);
       workspace.replaceAtomic("runs/" + runId + "/recording-catalog.json", pretty(catalog));
    }
 
