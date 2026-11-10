@@ -2,7 +2,6 @@ package io.karatelabs.ext.testflow.automation.web;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
-import io.karatelabs.ext.max.run.MaxWorkspace;
 import io.karatelabs.ext.testflow.automation.AuthoringContext;
 import io.karatelabs.ext.testflow.automation.AuthoringResult;
 import io.karatelabs.ext.testflow.automation.AutomationChannel;
@@ -69,6 +68,10 @@ public final class WebBrowserChannel implements AutomationChannel {
    public static final String CHECK_DIRECTORY = "automation/checks";
    public static final String EVIDENCE_DIRECTORY = "automation/evidence";
    public static final String CAPTURE_RUN_ASSET = "captureRunId";
+   public static final String CAPTURE_PROVENANCE_FILE = "capture-provenance.json";
+   public static final String CAPTURE_PROVENANCE_SCHEMA =
+      "karate-test-flow-web-capture-provenance/v1";
+   public static final String CAPTURE_PRODUCER = "web-browser-channel";
    public static final String RECORDING_ASSET = "recordingRunId";
 
    private static final Pattern RUN_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
@@ -106,12 +109,12 @@ public final class WebBrowserChannel implements AutomationChannel {
       this(null, null);
    }
 
-   public WebBrowserChannel(HarnessAuthorGateway harnessAuthor) {
+   WebBrowserChannel(HarnessAuthorGateway harnessAuthor) {
       this(harnessAuthor, null);
    }
 
-   public WebBrowserChannel(HarnessAuthorGateway harnessAuthor,
-                            RecordingAuthoringAdapter recordings) {
+   WebBrowserChannel(HarnessAuthorGateway harnessAuthor,
+                     RecordingAuthoringAdapter recordings) {
       this.harnessAuthor = harnessAuthor;
       this.recordings = recordings;
    }
@@ -207,63 +210,75 @@ public final class WebBrowserChannel implements AutomationChannel {
 
    private AuthoringResult authorRecording(AuthoringContext context, CanonicalCase current,
                                            String recordingRunId) {
+      PageEvidence page;
+      List<Assertion> assertions;
+      try {
+         page = PageEvidence.from(context.workspace(), context.channelContext(), current,
+            context.executionPolicy());
+         assertions = approvedAssertions(current);
+         validatePageEvidence(page, assertions, context.executionPolicy(), current);
+         renderSource(current, page, assertions);
+      } catch (WebBlocked blocked) {
+         return blocked(current, blocked.getMessage());
+      }
       RecordingAuthoringAdapter adapter = recordings != null ? recordings
          : RecordingAuthoringAdapter.of(context);
       if (!adapter.canAuthor(recordingRunId)) {
          return blocked(current, "recording.notReplayable: recording '" + recordingRunId
-            + "' is not a current replayable recording bound to the approved case and policy");
+            + "' has no channel-owned trusted provenance bound to the approved case and policy");
       }
       HarnessAuthorGateway gateway = harnessAuthor != null ? harnessAuthor
          : HarnessAuthorGateway.jsapi(context.workspace().root());
-      Path checks = MaxWorkspace.checksDir(context.workspace().root());
       String checkName = current.caseId() + ".js";
-      Path staged = checks.resolve(checkName);
+      Path staged;
+      try {
+         staged = context.workspace().resolve("checks/" + checkName);
+      } catch (SecurityException e) {
+         return blocked(current, "recording.checkPath: the staged check path escapes the flow "
+            + "workspace");
+      }
       byte[] before = Files.isRegularFile(staged) ? readFileOrBlock(staged) : null;
-      Map<String, Object> outcome;
       try {
-         outcome = gateway.author(recordingRunId, Map.of("name", current.caseId(),
-            "overwrite", false, "async", false));
-      } catch (RuntimeException e) {
-         cleanupUnchanged(staged, before);
-         return blocked(current, "recording.harnessFailed: " + message(e));
-      }
-      String error = text(outcome.get("error"));
-      if (!error.isEmpty()) {
-         cleanupUnchanged(staged, before);
-         return blocked(current, "recording.harnessFailed: " + error);
-      }
-      String status = text(outcome.get("status"));
-      if (!"completed".equals(status) || !Boolean.TRUE.equals(outcome.get("changed"))) {
-         cleanupUnchanged(staged, before);
-         return blocked(current, "recording.harnessIncomplete: Harness.author must complete and "
-            + "report changed=true (status=" + status + ", changed=" + outcome.get("changed") + ")");
-      }
-      if (!Files.isRegularFile(staged)) {
-         cleanupUnchanged(staged, before);
-         return blocked(current, "recording.checkMissing: the harness reported success but "
-            + "checks/" + checkName + " does not exist");
-      }
-      byte[] bytes;
-      try {
-         bytes = Files.readAllBytes(staged);
-      } catch (IOException e) {
-         cleanupUnchanged(staged, before);
-         throw new UncheckedIOException("cannot read the recording-authored Web check", e);
-      }
-      if (before != null && Arrays.equals(before, bytes)) {
-         cleanupUnchanged(staged, before);
-         return blocked(current, "recording.checkUnchanged: Harness.author did not change the "
-            + "staged check");
-      }
-      if (!adapter.canAuthor(recordingRunId)) {
-         cleanupUnchanged(staged, before);
-         return blocked(current, "recording.changed: the recording or its binding changed during "
-            + "authoring");
-      }
-      try {
-         return publishCandidate(context, current, bytes, true, recordingRunId);
-      } catch (WebBlocked blocked) {
-         return blocked(current, blocked.getMessage());
+         Map<String, Object> outcome;
+         try {
+            outcome = gateway.author(recordingRunId, Map.of("name", current.caseId(),
+               "overwrite", false, "async", false));
+         } catch (RuntimeException e) {
+            return blocked(current, "recording.harnessFailed: " + message(e));
+         }
+         String error = text(outcome.get("error"));
+         if (!error.isEmpty()) {
+            return blocked(current, "recording.harnessFailed: " + error);
+         }
+         String status = text(outcome.get("status"));
+         if (!"completed".equals(status) || !Boolean.TRUE.equals(outcome.get("changed"))) {
+            return blocked(current, "recording.harnessIncomplete: Harness.author must complete "
+               + "and report changed=true (status=" + status + ", changed="
+               + outcome.get("changed") + ")");
+         }
+         if (!Files.isRegularFile(staged)) {
+            return blocked(current, "recording.checkMissing: the harness reported success but "
+               + "checks/" + checkName + " does not exist");
+         }
+         byte[] bytes;
+         try {
+            bytes = Files.readAllBytes(staged);
+         } catch (IOException e) {
+            throw new UncheckedIOException("cannot read the recording-authored Web check", e);
+         }
+         if (before != null && Arrays.equals(before, bytes)) {
+            return blocked(current, "recording.checkUnchanged: Harness.author did not change the "
+               + "staged check");
+         }
+         if (!adapter.canAuthor(recordingRunId)) {
+            return blocked(current, "recording.changed: the recording or its binding changed "
+               + "during authoring");
+         }
+         try {
+            return publishCandidate(context, current, bytes, true, recordingRunId);
+         } catch (WebBlocked blocked) {
+            return blocked(current, blocked.getMessage());
+         }
       } finally {
          try {
             if (before == null) {
@@ -283,19 +298,6 @@ public final class WebBrowserChannel implements AutomationChannel {
          return Files.readAllBytes(path);
       } catch (IOException e) {
          throw new UncheckedIOException("cannot read the staged Web check", e);
-      }
-   }
-
-   private static void cleanupUnchanged(Path staged, byte[] before) {
-      try {
-         if (before == null) {
-            Files.deleteIfExists(staged);
-         } else if (Files.isRegularFile(staged) && Arrays.equals(before,
-            Files.readAllBytes(staged))) {
-            // It was not ours to begin with; leave the pre-existing file untouched.
-         }
-      } catch (IOException ignored) {
-         // Best-effort cleanup only.
       }
    }
 
@@ -320,6 +322,17 @@ public final class WebBrowserChannel implements AutomationChannel {
       }
 
       String source = new String(candidateBytes, StandardCharsets.UTF_8);
+      String canonical;
+      try {
+         canonical = renderSource(current, page, assertions);
+      } catch (WebBlocked blocked) {
+         return blocked(current, blocked.getMessage());
+      }
+      if (!canonical.equals(source)) {
+         return blocked(current, "web.source.notCanonical: the candidate source is not exactly "
+            + "the approved-case-driven canonical check; arbitrary caller/model/Harness source "
+            + "is rejected before publication");
+      }
       SourceFacts facts;
       try {
          facts = inspectSource(source);
@@ -983,6 +996,11 @@ public final class WebBrowserChannel implements AutomationChannel {
                current, context.executionPolicy());
             List<Assertion> assertions = approvedAssertions(current);
             validatePageEvidence(page, assertions, context.executionPolicy(), current);
+            if (!renderSource(current, page, assertions).equals(source)) {
+               issues.add(ValidationIssue.of("web.source.notCanonical",
+                  "the candidate source is not exactly the approved-case-driven canonical check"));
+               return List.copyOf(issues);
+            }
             SourceFacts facts = inspectSource(source);
             issues.addAll(validateRestrictedSource(current, source, facts, assertions, page));
             return List.copyOf(issues);
@@ -1100,8 +1118,8 @@ public final class WebBrowserChannel implements AutomationChannel {
          Object raw = context.protocolAssets().get(CAPTURE_RUN_ASSET);
          if (!(raw instanceof String captureRunId) || captureRunId.isBlank()) {
             throw new WebBlocked("web.capture.required: direct and recording Web authoring require "
-               + "a persisted driver capture run; a caller-authored DOM/text map or static markup "
-               + "is not executable proof");
+               + "a channel-owned driver capture run; a caller-authored DOM/text map or static "
+               + "markup is not executable proof");
          }
          if (!RUN_ID.matcher(captureRunId).matches() || captureRunId.contains("..")) {
             throw new WebBlocked("web.capture.invalid: the capture run id is not safe");
@@ -1109,29 +1127,36 @@ public final class WebBrowserChannel implements AutomationChannel {
          Path directory;
          Path metaPath;
          Path domPath;
+         Path provenancePath;
          try {
             directory = workspace.resolve("runs/" + captureRunId);
             metaPath = workspace.resolve("runs/" + captureRunId + "/meta.json");
             domPath = workspace.resolve("runs/" + captureRunId + "/dom.html");
+            provenancePath = workspace.resolve("runs/" + captureRunId + "/"
+               + CAPTURE_PROVENANCE_FILE);
          } catch (RuntimeException e) {
             throw new WebBlocked("web.capture.escape: the capture run is outside the flow "
                + "workspace");
          }
-         if (!Files.isRegularFile(metaPath) || !Files.isRegularFile(domPath)) {
-            throw new WebBlocked("web.capture.meta: the capture run has no harness meta.json and "
-               + "DOM artifact");
+         if (!Files.isRegularFile(metaPath) || !Files.isRegularFile(domPath)
+            || !Files.isRegularFile(provenancePath)) {
+            throw new WebBlocked("web.capture.provenance: the capture run has no channel-owned "
+               + "provenance, harness meta.json or DOM artifact");
          }
          Map<String, Object> meta = captureMeta(metaPath);
+         Map<String, Object> provenance = captureMeta(provenancePath);
          byte[] domBytes = readFile(domPath, "web.capture.dom");
-         String target = text(meta.get("target"));
-         requireMeta(meta, captureRunId, testCase, policy, target, domBytes);
+         String target = text(provenance.get("target"));
+         requireProvenance(workspace, provenance, meta, captureRunId, testCase, policy, target,
+            domBytes);
 
-         String provider = text(meta.get("provider")).trim();
-         String title = map(meta.get("navigation")).get("title") instanceof String value
+         String provider = text(provenance.get("provider")).trim();
+         String title = map(provenance.get("navigation")).get("title") instanceof String value
             ? value : "";
-         Map<String, String> locators = textMap(meta.get("locators"), "locators");
-         Map<String, String> declaredTexts = optionalTextMap(meta.get("texts"));
-         List<ArtifactRef> screenshots = screenshots(workspace, directory, meta.get("screenshots"));
+         Map<String, String> locators = textMap(provenance.get("locators"), "locators");
+         Map<String, String> declaredTexts = optionalTextMap(provenance.get("texts"));
+         List<ArtifactRef> screenshots = screenshots(workspace, captureRunId,
+            provenance.get("screenshots"));
          String dom = new String(domBytes, StandardCharsets.UTF_8);
          Map<String, String> derived = new LinkedHashMap<>();
          for (Map.Entry<String, String> entry : locators.entrySet()) {
@@ -1153,7 +1178,7 @@ public final class WebBrowserChannel implements AutomationChannel {
                   + entry.getKey() + " does not match the supplied text map");
             }
          }
-         Map<String, Object> navigation = map(meta.get("navigation"));
+         Map<String, Object> navigation = map(provenance.get("navigation"));
          boolean reached = Boolean.TRUE.equals(navigation.get("reached"))
             && target.equals(text(navigation.get("to")));
          if (!reached) {
@@ -1164,12 +1189,25 @@ public final class WebBrowserChannel implements AutomationChannel {
             screenshots, true);
       }
 
-      private static void requireMeta(Map<String, Object> meta, String captureRunId,
-                                      CanonicalCase testCase,
-                                      CaseApprovalRequest.ExecutionPolicy policy,
-                                      String target, byte[] domBytes) throws WebBlocked {
+      private static void requireProvenance(Workspace workspace,
+                                            Map<String, Object> provenance,
+                                            Map<String, Object> meta, String captureRunId,
+                                            CanonicalCase testCase,
+                                            CaseApprovalRequest.ExecutionPolicy policy,
+                                            String target, byte[] domBytes) throws WebBlocked {
+         if (!CAPTURE_PROVENANCE_SCHEMA.equals(text(provenance.get("schema")))
+            || !CAPTURE_PRODUCER.equals(text(provenance.get("producer")))
+            || !captureRunId.equals(text(provenance.get("runId")))
+            || !workspace.flowId().equals(text(provenance.get("flowId")))
+            || !testCase.caseId().equals(text(provenance.get("caseId")))
+            || !AutomationManifest.caseDigest(testCase)
+               .equals(text(provenance.get("approvedCaseDigest")))) {
+            throw new WebBlocked("web.capture.provenance: capture provenance is not a "
+               + "channel-owned record bound to the current flow and approved case");
+         }
          if (!"karate-test-flow-web-capture/v1".equals(text(meta.get("schema")))
             || !captureRunId.equals(text(meta.get("runId")))
+            || !workspace.flowId().equals(text(meta.get("flowId")))
             || !testCase.caseId().equals(text(meta.get("caseId")))
             || !AutomationManifest.caseDigest(testCase)
                .equals(text(meta.get("approvedCaseDigest")))
@@ -1189,17 +1227,30 @@ public final class WebBrowserChannel implements AutomationChannel {
             throw new SecurityException(
                "capture target is outside the approved execution policy: " + target);
          }
-         if (!DESKTOP_PROVIDERS.contains(lower(text(meta.get("provider"))))) {
-            throw new SecurityException("desktop Web authoring requires a CDP/W3C capture, not '"
-               + text(meta.get("provider")) + "'");
+         if (!DESKTOP_PROVIDERS.contains(lower(text(provenance.get("provider"))))
+            || !text(provenance.get("provider")).equals(text(meta.get("provider")))) {
+            throw new SecurityException("desktop Web authoring requires a matching CDP/W3C "
+               + "capture, not '" + text(provenance.get("provider")) + "'");
          }
-         Map<String, Object> dom = map(meta.get("dom"));
+         Map<String, Object> dom = map(provenance.get("dom"));
          if (!text(dom.get("path")).equals("runs/" + captureRunId + "/dom.html")
             || !text(dom.get("sha256")).equals(Sha256.a(domBytes))
             || !(dom.get("size") instanceof Number size)
             || size.longValue() != domBytes.length) {
-            throw new WebBlocked("web.capture.dom: the DOM artifact does not match the capture "
-               + "metadata digest");
+            throw new WebBlocked("web.capture.dom: the DOM artifact does not match the "
+               + "channel-owned provenance digest");
+         }
+         Map<String, Object> metaDom = map(meta.get("dom"));
+         if (!text(metaDom.get("sha256")).equals(Sha256.a(domBytes))
+            || !(metaDom.get("size") instanceof Number metaSize)
+            || metaSize.longValue() != domBytes.length) {
+            throw new WebBlocked("web.capture.dom: harness meta.json and the DOM artifact "
+               + "disagree");
+         }
+         if (!text(meta.get("target")).equals(target)
+            || !text(meta.get("startUrl")).equals(target)) {
+            throw new WebBlocked("web.capture.target: harness meta.json and capture provenance "
+               + "disagree on the target");
          }
       }
 
@@ -1246,12 +1297,13 @@ public final class WebBrowserChannel implements AutomationChannel {
          return textMap(value, "texts");
       }
 
-      private static List<ArtifactRef> screenshots(Workspace workspace, Path directory,
+      private static List<ArtifactRef> screenshots(Workspace workspace, String captureRunId,
                                                    Object value) throws WebBlocked {
          if (!(value instanceof List<?> list) || list.isEmpty()) {
             throw new WebBlocked("web.screenshot.required: the capture has no screenshot "
                + "artifacts");
          }
+         String requiredPrefix = "runs/" + captureRunId + "/screenshots/";
          List<ArtifactRef> artifacts = new ArrayList<>();
          for (Object item : list) {
             if (!(item instanceof Map<?, ?> map)) {
@@ -1264,8 +1316,8 @@ public final class WebBrowserChannel implements AutomationChannel {
             if (path.isBlank() || sha.isBlank() || !(size instanceof Number number)) {
                throw new WebBlocked("web.screenshot.invalid: incomplete screenshot artifact");
             }
-            if (!path.startsWith("runs/") || !path.contains("/screenshots/")) {
-               throw new WebBlocked("web.screenshot.provenance: screenshots must live under the "
+            if (!path.startsWith(requiredPrefix)) {
+               throw new WebBlocked("web.screenshot.provenance: screenshots must live under this "
                   + "capture run's screenshots directory: " + path);
             }
             Path file;

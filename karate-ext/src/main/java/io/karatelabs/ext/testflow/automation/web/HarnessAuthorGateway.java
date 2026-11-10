@@ -14,7 +14,7 @@ import java.util.Map;
  * Unit tests inject a deterministic gateway and never reach a model or browser.</p>
  */
 @FunctionalInterface
-public interface HarnessAuthorGateway {
+interface HarnessAuthorGateway {
 
    Map<String, Object> author(String recordingRunId, Map<String, Object> options);
 

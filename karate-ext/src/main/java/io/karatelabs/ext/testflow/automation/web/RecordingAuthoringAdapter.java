@@ -32,6 +32,8 @@ import java.util.regex.Pattern;
 public final class RecordingAuthoringAdapter {
 
    public static final String BINDING_SCHEMA = "karate-test-flow-recording-binding/v1";
+   public static final String RECORDING_META_SCHEMA =
+      "karate-test-flow-web-recording/v1";
    public static final String BINDING_DIRECTORY = "automation/recording-bindings";
 
    private static final Pattern RUN_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
@@ -50,29 +52,35 @@ public final class RecordingAuthoringAdapter {
    private final String approvedCaseDigest;
    private final String approvedTarget;
    private final CaseApprovalRequest.ExecutionPolicy policy;
+   private final boolean trustedProvenance;
 
-   public RecordingAuthoringAdapter(Workspace workspace, String flowId, String caseId,
-                                    String approvedCaseDigest, String approvedTarget,
-                                    CaseApprovalRequest.ExecutionPolicy policy) {
+   RecordingAuthoringAdapter(Workspace workspace, String flowId, String caseId,
+                             String approvedCaseDigest, String approvedTarget,
+                             CaseApprovalRequest.ExecutionPolicy policy,
+                             boolean trustedProvenance) {
       this.workspace = Objects.requireNonNull(workspace, "workspace");
       this.flowId = Objects.requireNonNull(flowId, "flowId");
       this.caseId = Objects.requireNonNull(caseId, "caseId");
       this.approvedCaseDigest = Objects.requireNonNull(approvedCaseDigest, "approvedCaseDigest");
       this.approvedTarget = Objects.requireNonNull(approvedTarget, "approvedTarget");
       this.policy = Objects.requireNonNull(policy, "policy");
+      this.trustedProvenance = trustedProvenance;
    }
 
    public static RecordingAuthoringAdapter of(AuthoringContext context) {
       return new RecordingAuthoringAdapter(context.workspace(), context.workspace().flowId(),
          context.testCase().caseId(), context.approvedCaseDigest(),
-         context.testCase().metadataText("target"), context.executionPolicy());
+         context.testCase().metadataText("target"), context.executionPolicy(), false);
    }
 
    /**
     * Trusted producer: revalidates the persisted run meta/transcript and writes the flow-scoped
     * binding. Returns false for any missing, fabricated, stale, nav-only or unstable run.
     */
-   public boolean bind(String recordingRunId) {
+   boolean bind(String recordingRunId) {
+      if (!trustedProvenance) {
+         return false;
+      }
       Run run = inspectRun(recordingRunId);
       if (run == null) {
          return false;
@@ -99,6 +107,9 @@ public final class RecordingAuthoringAdapter {
     */
    public boolean canAuthor(String recordingRunId) {
       try {
+         if (!trustedProvenance) {
+            return false;
+         }
          if (recordingRunId == null || !RUN_ID.matcher(recordingRunId).matches()
             || recordingRunId.contains("..")) {
             return false;
@@ -126,6 +137,8 @@ public final class RecordingAuthoringAdapter {
             || !approvedTarget.equals(text(binding.get("target")))
             || !(binding.get("replayableActions") instanceof Number number)
             || number.intValue() != run.replayable()
+            || !(binding.get("stableLocators") instanceof Number stable)
+            || stable.intValue() != run.stableLocators()
             || !(binding.get("transcript") instanceof Map<?, ?> transcript)
             || !(binding.get("meta") instanceof Map<?, ?> meta)) {
             return false;
@@ -154,7 +167,8 @@ public final class RecordingAuthoringAdapter {
          byte[] transcriptBytes = Files.readAllBytes(transcriptPath);
          byte[] metaBytes = Files.readAllBytes(metaPath);
          Map<String, Object> meta = parseObject(metaBytes);
-         if (!recordingRunId.equals(text(meta.get("runId")))
+         if (!RECORDING_META_SCHEMA.equals(text(meta.get("schema")))
+            || !recordingRunId.equals(text(meta.get("runId")))
             || !flowId.equals(text(meta.get("flowId")))
             || !caseId.equals(text(meta.get("caseId")))
             || !approvedCaseDigest.equals(text(meta.get("approvedCaseDigest")))
@@ -263,7 +277,8 @@ public final class RecordingAuthoringAdapter {
    }
 
    private static boolean stableLocator(String locator) {
-      return locator.startsWith("#") || locator.startsWith("[");
+      return locator.matches("#[A-Za-z_][A-Za-z0-9_-]*")
+         || locator.matches("\\[[A-Za-z_][A-Za-z0-9_-]*(?:=|\\*=)\\s*[\"']?[^\\]\"'\\s]+[\"']?\\]");
    }
 
    private static String host(String authority) {

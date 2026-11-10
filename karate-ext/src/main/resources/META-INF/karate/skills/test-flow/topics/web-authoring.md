@@ -24,13 +24,13 @@ Use the recording path only when a real, current, replayable recording exists an
 approved case and policy. The recording must be a persisted harness run with a completed
 `meta.json` (`runId`, flow, case, approved definition digest, exact target, desktop provider and
 finished time) and a transcript whose exact bytes, replayable-action count and stable locators
-match. The flow-scoped binding under `automation/recording-bindings/` is written by the trusted
-binder, not by the caller. `RecordingAuthoringAdapter.canAuthor(recordingRunId)` accepts only that
-binding; a nav-only, unstable, stale, unbound or fabricated transcript answers false.
+match. The flow-scoped binding under `automation/recording-bindings/` must come from the
+channel-owned producer, not from a caller. **Live recording authoring is currently unavailable and
+fails closed before `Harness.author`**: no production trusted producer is wired in this repository,
+so `RecordingAuthoringAdapter.canAuthor` answers false and no harness run or artifact is created.
 **Never fabricate** a recording id, transcript or binding, never reuse a stale recording, and never
-substitute a static prototype or markup for a recording. Only a validated recording may call
-`Harness.author` through its JSAPI; a failed/unchanged harness result or a pre-existing check is
-refused, and staged harness output stays inside the flow workspace.
+substitute a static prototype or markup for a recording. A failed/unchanged harness result or a
+pre-existing check is refused, and staged harness output stays inside the flow workspace.
 
 ### 2. Direct approved-design authoring
 
@@ -70,9 +70,15 @@ assertion evidence and real screenshots are saved with the run; `Robot.step` onl
 
 ## Deterministic saved source and evidence honesty
 
+- The saved check is generated only by the approved-case-driven canonical renderer, and every
+  candidate/Harness source must be exactly byte-identical to that canonical output. Arbitrary
+  JavaScript, aliases, extra navigation, different expected literals, weaker match verbs or
+  invalid syntax are rejected before publication; line-based string matching is not trusted.
 - Write only `automation/checks/<caseId>.js` in the flow workspace, atomically and confined. The
   manifest `sourceDigest` must be the exact SHA-256 of the final saved bytes, and every evidence
-  artifact (including the evidence JSON itself) is read back and compared.
+  artifact (including the evidence JSON itself) is read back and compared. Every staged harness
+  path is resolved through the flow workspace, so symlink escapes are rejected and any changed
+  pre-existing check is restored on failure.
 - Authoring evaluates the approved assertions against the **captured driver DOM** and records
   expected/actual observations as captured, simulated evidence: `origin=captured-dom`,
   `terminalStatus=captured`, `settled=false`, `cleanReset=false`, `simulated=true` and empty

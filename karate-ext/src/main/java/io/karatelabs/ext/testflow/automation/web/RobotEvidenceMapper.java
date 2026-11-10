@@ -35,6 +35,7 @@ public final class RobotEvidenceMapper {
       boolean targetReached,
       List<AssertionMapping> assertionMappings,
       List<String> missingAssertionIds,
+      List<String> missingCriteria,
       List<String> executedAssertionIds
    ) {
 
@@ -42,6 +43,7 @@ public final class RobotEvidenceMapper {
          scenarioStableId = scenarioStableId == null ? "" : scenarioStableId;
          assertionMappings = List.copyOf(assertionMappings);
          missingAssertionIds = List.copyOf(missingAssertionIds);
+         missingCriteria = List.copyOf(missingCriteria);
          executedAssertionIds = List.copyOf(executedAssertionIds);
       }
 
@@ -52,7 +54,7 @@ public final class RobotEvidenceMapper {
 
       public boolean complete() {
          return sourceBound && !dryRun && missingAssertionIds.isEmpty()
-            && !assertionMappings.isEmpty();
+            && missingCriteria.isEmpty() && !assertionMappings.isEmpty();
       }
    }
 
@@ -79,29 +81,42 @@ public final class RobotEvidenceMapper {
       }
 
       boolean provenance = provenanceValid(testCase, evidence, criteria, approved);
+      boolean factsMatch = facts.assertionIds().equals(WebBrowserChannel.assertionIds(approved))
+         && facts.requirementCriteria().equals(criteria);
       boolean sourceBound = bytes != null && evidence.sourceBoundTo(Sha256.a(bytes))
-         && provenance && facts.scenarioStableId().equals(WebBrowserChannel.scenarioId(testCase));
-      boolean executable = sourceBound && !evidence.dryRun();
-      List<AssertionMapping> mappings = new ArrayList<>();
+         && provenance && factsMatch
+         && facts.scenarioStableId().equals(WebBrowserChannel.scenarioId(testCase));
+      boolean executable = sourceBound && !evidence.dryRun();      List<AssertionMapping> mappings = new ArrayList<>();
       List<String> missing = new ArrayList<>();
       Set<String> executedIds = new LinkedHashSet<>(evidence.executedAssertionIds());
 
+      boolean cardinality = criteria.size() == 1 || criteria.size() == approved.size();
       for (int index = 0; index < approved.size(); index++) {
          WebBrowserChannel.Assertion assertion = approved.get(index);
-         RunEvidence.AssertionOutcome outcome = executable
-            ? executedOutcome(evidence, assertion.assertionId(), facts.scenarioStableId()) : null;
+         RunEvidence.AssertionOutcome outcome = executable && cardinality
+            ? executedOutcome(evidence, assertion, facts.scenarioStableId()) : null;
          if (outcome == null) {
             missing.add(assertion.assertionId());
             continue;
          }
-         String criterion = criteria.get(index);
+         String criterion = criteria.size() == 1 ? criteria.get(0) : criteria.get(index);
          mappings.add(new AssertionMapping(assertion.assertionId(), facts.scenarioStableId(),
             criterion));
+      }
+      Set<String> covered = new LinkedHashSet<>();
+      for (AssertionMapping mapping : mappings) {
+         covered.add(mapping.requirementCriterion());
+      }
+      List<String> missingCriteria = new ArrayList<>();
+      for (String criterion : criteria) {
+         if (!covered.contains(criterion)) {
+            missingCriteria.add(criterion);
+         }
       }
 
       return new Mapping(facts.scenarioStableId(), sourceBound, evidence.dryRun(),
          provenance && evidence.target().navigationReached(), mappings, missing,
-         new ArrayList<>(executedIds));
+         missingCriteria, new ArrayList<>(executedIds));
    }
 
    /**
@@ -114,7 +129,8 @@ public final class RobotEvidenceMapper {
       if (!AutomationManifest.caseDigest(testCase).equals(evidence.approvedCaseDigest())) {
          return false;
       }
-      if (!testCase.metadataText("target").equals(evidence.target().url())) {
+      if (!testCase.metadataText("target").equals(evidence.target().url())
+         || !evidence.target().url().equals(evidence.target().reachedUrl())) {
          return false;
       }
       String provider = evidence.target().provider().toLowerCase(java.util.Locale.ROOT);
@@ -123,24 +139,28 @@ public final class RobotEvidenceMapper {
          return false;
       }
       if (!evidence.settled() || evidence.dryRun() || evidence.simulated()
-         || !evidence.cleanReset()) {
+         || evidence.modelInvoked() || !evidence.cleanReset()) {
          return false;
       }
       if (!RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus())
          && !RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus())) {
          return false;
       }
-      if (criteria.size() != approved.size()) {
+      if (criteria.isEmpty() || (criteria.size() != 1
+         && criteria.size() != approved.size())) {
          return false;
       }
       if (evidence.selectedUnits().isEmpty() || evidence.executedUnits().isEmpty()) {
          return false;
       }
+      String scenario = WebBrowserChannel.scenarioId(testCase);
       java.util.Set<String> selectedAssertions = new java.util.LinkedHashSet<>();
       for (RunEvidence.Unit unit : evidence.selectedUnits()) {
-         if (unit.selected()) {
-            selectedAssertions.addAll(unit.assertionIds());
+         if (!unit.selected() || !unit.caseId().equals(testCase.caseId())
+            || !unit.scenarioStableId().equals(scenario)) {
+            return false;
          }
+         selectedAssertions.addAll(unit.assertionIds());
       }
       for (WebBrowserChannel.Assertion assertion : approved) {
          if (!selectedAssertions.contains(assertion.assertionId())) {
@@ -148,7 +168,8 @@ public final class RobotEvidenceMapper {
          }
       }
       for (RunEvidence.Unit unit : evidence.executedUnits()) {
-         if (!unit.executed() || unit.scenarioStableId().isBlank()) {
+         if (!unit.executed() || !unit.caseId().equals(testCase.caseId())
+            || !unit.scenarioStableId().equals(scenario)) {
             return false;
          }
       }
@@ -156,8 +177,9 @@ public final class RobotEvidenceMapper {
    }
 
    private static RunEvidence.AssertionOutcome executedOutcome(RunEvidence evidence,
-                                                               String assertionId,
+                                                               WebBrowserChannel.Assertion assertion,
                                                                String scenarioStableId) {
+      String assertionId = assertion.assertionId();
       if (!coveredByExecutedUnit(evidence, assertionId)) {
          return null;
       }
@@ -165,8 +187,11 @@ public final class RobotEvidenceMapper {
          if (!outcome.actualAssertion() || !outcome.assertionId().equals(assertionId)) {
             continue;
          }
-         if (!outcome.scenarioStableId().isEmpty() && !scenarioStableId.isEmpty()
+         if (!outcome.scenarioStableId().isEmpty()
             && !outcome.scenarioStableId().equals(scenarioStableId)) {
+            continue;
+         }
+         if (!assertion.expected().equals(outcome.expected())) {
             continue;
          }
          return outcome;

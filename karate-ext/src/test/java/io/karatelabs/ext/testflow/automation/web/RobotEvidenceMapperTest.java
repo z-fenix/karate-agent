@@ -138,6 +138,102 @@ public class RobotEvidenceMapperTest {
       assertFalse(mapping.complete());
    }
 
+   @Test
+   public void foreignUnitsModelInvocationOrWrongReachedUrlIsNotComplete() {
+      RunEvidence base = WebFixtures.executedGreenRun();
+      RunEvidence foreignUnit = copyWithUnits(base,
+         List.of(unit("OTHER-CASE", "OTHER-main")),
+         List.of(unit("OTHER-CASE", "OTHER-main")));
+      assertFalse(mapper.map(WebFixtures.approvedCase(), WebFixtures.realCheck(), foreignUnit)
+         .complete());
+
+      RunEvidence modeled = new RunEvidence(base.schema(), base.runId(), base.origin(),
+         base.mode(), base.terminalStatus(), base.settled(), base.dryRun(), true,
+         base.cleanReset(), base.simulated(), base.sourceDigest(), base.approvedCaseDigest(),
+         base.target(), base.selectedUnits(), base.executedUnits(), base.assertions(),
+         base.artifacts(), base.attributes());
+      assertFalse(mapper.map(WebFixtures.approvedCase(), WebFixtures.realCheck(), modeled)
+         .complete());
+
+      RunEvidence wrongReached = copy(base, base.origin(), base.terminalStatus(), base.settled(),
+         base.cleanReset(), base.simulated(), base.approvedCaseDigest(),
+         new RunEvidence.TargetEvidence("staging", WebFixtures.PAGE_URL, "cdp", true,
+            "https://evil.example.test/x", "Evil"),
+         base.selectedUnits(), base.executedUnits());
+      assertFalse(mapper.map(WebFixtures.approvedCase(), WebFixtures.realCheck(), wrongReached)
+         .complete());
+   }
+
+   @Test
+   public void outcomeExpectedMustEqualTheApprovedOracle() {
+      RunEvidence base = WebFixtures.executedGreenRun();
+      RunEvidence wrongExpected = new RunEvidence(base.schema(), base.runId(), base.origin(),
+         base.mode(), base.terminalStatus(), base.settled(), base.dryRun(),
+         base.modelInvoked(), base.cleanReset(), base.simulated(), base.sourceDigest(),
+         base.approvedCaseDigest(), base.target(), base.selectedUnits(),
+         base.executedUnits(), List.of(
+            new RunEvidence.AssertionOutcome(WebFixtures.ASSERTION_1, WebFixtures.CASE_ID,
+               WebFixtures.SCENARIO_ID, RunEvidence.KIND_ASSERTION, RunEvidence.STATUS_PASSED,
+               true, "Wrong", "Wrong", "", ""),
+            new RunEvidence.AssertionOutcome(WebFixtures.ASSERTION_2, WebFixtures.CASE_ID,
+               WebFixtures.SCENARIO_ID, RunEvidence.KIND_ASSERTION, RunEvidence.STATUS_PASSED,
+               true, WebFixtures.EXPECTED_2, WebFixtures.EXPECTED_2, "", "")),
+         base.artifacts(), base.attributes());
+
+      RobotEvidenceMapper.Mapping mapping = mapper.map(WebFixtures.approvedCase(),
+         WebFixtures.realCheck(), wrongExpected);
+
+      assertFalse(mapping.complete());
+      assertTrue(mapping.missingAssertionIds().contains(WebFixtures.ASSERTION_1));
+   }
+
+   @Test
+   public void oneCriterionCanCoverTwoAssertions() {
+      io.karatelabs.ext.testflow.design.CanonicalCase oneCriterion =
+         WebFixtures.withMetadata(WebFixtures.approvedCase(),
+            java.util.Map.of("requirementCriteria", List.of(WebFixtures.CRITERION_1)));
+      RunEvidence base = WebFixtures.executedGreenRun();
+      RunEvidence evidence = copy(base, base.origin(), base.terminalStatus(), base.settled(),
+         base.cleanReset(), base.simulated(),
+         io.karatelabs.ext.testflow.automation.AutomationManifest.caseDigest(oneCriterion),
+         base.target(), base.selectedUnits(), base.executedUnits());
+      try {
+         evidence = new RunEvidence(evidence.schema(), evidence.runId(), evidence.origin(),
+            evidence.mode(), evidence.terminalStatus(), evidence.settled(), evidence.dryRun(),
+            evidence.modelInvoked(), evidence.cleanReset(), evidence.simulated(),
+            io.karatelabs.ext.common.Sha256.a(
+               java.nio.file.Files.readAllBytes(WebFixtures.oneCriterionCheck())),
+            evidence.approvedCaseDigest(), evidence.target(), evidence.selectedUnits(),
+            evidence.executedUnits(), evidence.assertions(), evidence.artifacts(),
+            evidence.attributes());
+      } catch (java.io.IOException e) {
+         throw new IllegalStateException(e);
+      }
+
+      RobotEvidenceMapper.Mapping mapping = mapper.map(oneCriterion,
+         WebFixtures.oneCriterionCheck(), evidence);
+
+      assertTrue(mapping.complete());
+      assertEquals(2, mapping.assertionMappings().size());
+      assertEquals(WebFixtures.CRITERION_1,
+         mapping.assertionMappings().get(0).requirementCriterion());
+      assertEquals(WebFixtures.CRITERION_1,
+         mapping.assertionMappings().get(1).requirementCriterion());
+      assertTrue(mapping.missingCriteria().isEmpty());
+   }
+
+   private static RunEvidence copyWithUnits(RunEvidence base,
+                                            List<RunEvidence.Unit> selected,
+                                            List<RunEvidence.Unit> executed) {
+      return copy(base, base.origin(), base.terminalStatus(), base.settled(), base.cleanReset(),
+         base.simulated(), base.approvedCaseDigest(), base.target(), selected, executed);
+   }
+
+   private static RunEvidence.Unit unit(String caseId, String scenario) {
+      return new RunEvidence.Unit(caseId, scenario, true, true,
+         List.of(WebFixtures.ASSERTION_1, WebFixtures.ASSERTION_2), "passed");
+   }
+
    private static RunEvidence copy(RunEvidence base, String origin, String terminal,
                                    boolean settled, boolean cleanReset, boolean simulated,
                                    String approvedDigest, RunEvidence.TargetEvidence target,

@@ -66,6 +66,8 @@ public final class WebFixtures {
       "runs/" + CAPTURE_RUN_ID + "/screenshots/ASSERT-002.png";
    public static final String CAPTURE_DOM = "runs/" + CAPTURE_RUN_ID + "/dom.html";
    public static final String CAPTURE_META = "runs/" + CAPTURE_RUN_ID + "/meta.json";
+   public static final String CAPTURE_PROVENANCE = "runs/" + CAPTURE_RUN_ID
+      + "/capture-provenance.json";
 
    /** Minimal valid 1x1 PNG used by local controlled screenshot fixtures. */
    private static final byte[] PNG = Base64.getDecoder().decode(
@@ -299,6 +301,39 @@ public final class WebFixtures {
       return fixture.context();
    }
 
+   /** Capture meta/dom with no channel-owned provenance file. */
+   public static AuthoringContext captureWithoutProvenance(Path root) {
+      Fixture fixture = installAuthoringWorkspace(root);
+      try {
+         Files.deleteIfExists(fixture.workspace().resolve(CAPTURE_PROVENANCE));
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
+      return fixture.context();
+   }
+
+   /** Capture whose harness meta is bound to another flow. */
+   public static AuthoringContext captureBoundToAnotherFlow(Path root) {
+      Fixture fixture = installAuthoringWorkspace(root);
+      Map<String, Object> meta = parseObject(WebFixtures.read(fixture.workspace(), CAPTURE_META));
+      meta.put("flowId", "some-other-flow");
+      fixture.workspace().replaceAtomic(CAPTURE_META, pretty(meta));
+      return fixture.context();
+   }
+
+   /** Screenshot provenance pointing at a different capture run's PNG. */
+   public static AuthoringContext captureWithForeignScreenshot(Path root) {
+      Fixture fixture = installAuthoringWorkspace(root);
+      String other = "runs/other-capture/screenshots/other.png";
+      fixture.workspace().replaceAtomic(other, PNG);
+      ArtifactRef ref = screenshot(fixture.workspace(), other);
+      Map<String, Object> provenance = parseObject(
+         WebFixtures.read(fixture.workspace(), CAPTURE_PROVENANCE));
+      provenance.put("screenshots", List.of(artifactMap(ref)));
+      fixture.workspace().replaceAtomic(CAPTURE_PROVENANCE, pretty(provenance));
+      return fixture.context();
+   }
+
    // ---- saved check and run evidence fixtures ----
 
    public static Path stepOnlyCheck() {
@@ -319,10 +354,20 @@ public final class WebFixtures {
    }
 
    public static Path realCheck() {
+      return checkFile("web-real-", directCheckSource());
+   }
+
+   public static Path oneCriterionCheck() {
+      return checkFile("web-one-criterion-", directCheckSource().replace(
+         "// @req: REQ-002/criterion-1, REQ-002/criterion-2",
+         "// @req: REQ-002/criterion-1"));
+   }
+
+   private static Path checkFile(String prefix, String source) {
       try {
-         Path directory = Files.createTempDirectory("web-real-");
+         Path directory = Files.createTempDirectory(prefix);
          Path check = directory.resolve("real.js");
-         Files.writeString(check, directCheckSource(), StandardCharsets.UTF_8);
+         Files.writeString(check, source, StandardCharsets.UTF_8);
          return check;
       } catch (IOException e) {
          throw new UncheckedIOException(e);
@@ -489,7 +534,7 @@ public final class WebFixtures {
    public static String unstableLocatorRecording(Workspace workspace) {
       String runId = "rec-unstable";
       writeTranscript(workspace, runId, """
-         {"type":"human_action","action":"click","locator":"totally unstable >>>","url":"https://app.example.test/orders/ORD-001"}
+         {"type":"human_action","action":"click","locator":"[garbage","url":"https://app.example.test/orders/ORD-001"}
          """);
       writeRecordingMeta(workspace, runId, PAGE_URL,
          AutomationManifest.caseDigest(approvedCase()), 1);
@@ -529,10 +574,33 @@ public final class WebFixtures {
       return runId;
    }
 
+   /** A fabricated meta with an arbitrary schema must not bind. */
+   public static String fabricatedMetaRecording(Workspace workspace) {
+      String runId = "rec-made-up-meta";
+      writeTranscript(workspace, runId, """
+         {"type":"human_action","action":"click","locator":"#order-status","url":"https://app.example.test/orders/ORD-001"}
+         """);
+      Map<String, Object> meta = new LinkedHashMap<>();
+      meta.put("schema", "totally-made-up");
+      meta.put("runId", runId);
+      meta.put("flowId", FLOW_ID);
+      meta.put("caseId", CASE_ID);
+      meta.put("approvedCaseDigest", AutomationManifest.caseDigest(approvedCase()));
+      meta.put("kind", "record");
+      meta.put("status", "completed");
+      meta.put("finishedMs", 2L);
+      meta.put("provider", "cdp");
+      meta.put("target", PAGE_URL);
+      meta.put("startUrl", PAGE_URL);
+      meta.put("replayableActions", 1);
+      workspace.replaceAtomic("runs/" + runId + "/meta.json", pretty(meta));
+      return runId;
+   }
+
    public static RecordingAuthoringAdapter recordingAdapter(Workspace workspace,
                                                             String approvedDigest) {
       return new RecordingAuthoringAdapter(workspace, FLOW_ID, CASE_ID, approvedDigest, PAGE_URL,
-         defaultPolicy());
+         defaultPolicy(), true);
    }
 
    private static void writeTranscript(Workspace workspace, String runId, String transcript) {
@@ -694,6 +762,8 @@ public final class WebFixtures {
       }
       meta.put("screenshots", screenshotMaps);
       workspace.replaceAtomic(CAPTURE_META, pretty(meta));
+      WebCaptureRecorder.record(workspace, CAPTURE_RUN_ID, approvedCase(), provider, target, dom,
+         "Order ORD-001", locators, texts, navigationReached, screenshots);
    }
 
    public static void writeNonPngScreenshot(Workspace workspace) {
@@ -705,6 +775,12 @@ public final class WebFixtures {
       }
       meta.put("screenshots", screenshots);
       workspace.replaceAtomic(CAPTURE_META, pretty(meta));
+      List<ArtifactRef> refs = new ArrayList<>();
+      for (String relative : List.of(SCREENSHOT_1, SCREENSHOT_2)) {
+         refs.add(screenshot(workspace, relative));
+      }
+      WebCaptureRecorder.record(workspace, CAPTURE_RUN_ID, approvedCase(), "cdp", PAGE_URL,
+         defaultDom(), "Order ORD-001", defaultLocators(), null, true, refs);
    }
 
    private static ArtifactRef screenshot(Workspace workspace, String relative) {
