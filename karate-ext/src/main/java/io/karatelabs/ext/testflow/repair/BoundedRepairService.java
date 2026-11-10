@@ -62,13 +62,11 @@ public final class BoundedRepairService {
    private static final Set<String> DESKTOP_PROVIDERS =
       Set.of("cdp", "w3c", "chrome", "chromium", "desktop");
    /**
-    * Issue codes whose detail is defined to be a run identity rather than message text. The detail
-    * is retained only when it is an exact trusted identity: {@code evidence.unreadable} from the
-    * batch's admitted runs, and {@code run.not-formal} from the trusted Task 5 batch issue that
-    * names a real run which never became a batch run.
+    * The only issue code whose detail is defined to be a verifiable run identity. The detail is
+    * retained only when it exactly matches an admitted batch/run identity. Non-formal runs have
+    * no admitted record, so {@code run.not-formal} deliberately remains a code-only disclosure.
     */
-   private static final Set<String> IDENTITY_DETAIL_CODES =
-      Set.of("evidence.unreadable", "run.not-formal");
+   private static final Set<String> IDENTITY_DETAIL_CODES = Set.of("evidence.unreadable");
    private static final String INCOMPLETE_RUN_CODE = "formal.run.incomplete";
    private static final String DISCLOSURE_PREFIX = "INCOMPLETE: ";
    private static final String UNRECOGNIZED_ISSUE = "unrecognized-issue";
@@ -638,10 +636,9 @@ public final class BoundedRepairService {
 
    /**
     * Persists only a trusted disclosure projection. When the trusted Task 5 batch is available the
-    * disclosures are regenerated from that batch (admitted run identities, the trusted
-    * {@code run.not-formal} run ids and the fixed issue-code vocabulary); arbitrary strings carried
-    * by {@code result.disclosures()} are never written. Early/cached paths without a batch persist
-    * only fixed code-only/count labels and no identities.
+    * disclosures are regenerated from that batch (admitted run identities and the fixed issue-code
+    * vocabulary); arbitrary strings carried by {@code result.disclosures()} are never written.
+    * Early/cached paths without a batch persist only fixed code-only/count labels and no identities.
     */
    private void persistCompletion(RepairContext context, String attemptId, RepairResult result,
                                   FormalRunBatch batch) {
@@ -665,8 +662,7 @@ public final class BoundedRepairService {
       document.put("issues", issues(result.issues()));
       document.put("disclosures", batch == null
          ? fixedDisclosures(result.disclosures())
-         : safeDisclosures(incompleteDisclosures(batch), safeRunIdentities(batch),
-            safeNotFormalIdentities(batch)));
+         : safeDisclosures(incompleteDisclosures(batch), safeRunIdentities(batch)));
       write(attemptRef(context, attemptId) + ".completion.json", document);
    }
 
@@ -924,7 +920,6 @@ public final class BoundedRepairService {
    static List<String> incompleteDisclosures(FormalRunBatch batch) {
       List<String> disclosures = new ArrayList<>();
       Set<String> runIdentities = safeRunIdentities(batch);
-      Set<String> notFormalIdentities = safeNotFormalIdentities(batch);
       if (batch.blocked() > 0) {
          disclosures.add("INCOMPLETE: " + batch.blocked()
             + " approved case(s) blocked in the eligible-suite regression");
@@ -935,12 +930,12 @@ public final class BoundedRepairService {
       }
       for (String issue : batch.issues()) {
          addDisclosure(disclosures,
-            "INCOMPLETE: " + safeIssueLabel(issue, runIdentities, notFormalIdentities));
+            "INCOMPLETE: " + safeIssueLabel(issue, runIdentities));
       }
       for (FormalRunBatch.FormalRun run : batch.runs()) {
          for (String issue : run.issues()) {
             addDisclosure(disclosures,
-               "INCOMPLETE: " + safeIssueLabel(issue, runIdentities, notFormalIdentities));
+               "INCOMPLETE: " + safeIssueLabel(issue, runIdentities));
          }
          if (run.incomplete() && run.issues().isEmpty()) {
             addDisclosure(disclosures,
@@ -960,27 +955,6 @@ public final class BoundedRepairService {
       return identities;
    }
 
-   /**
-    * {@code run.not-formal:<runId>} is a trusted Task 5 batch issue for a real run that was not
-    * added to {@code batch.runs()}. Its shape-safe run id is carried into a code-specific identity
-    * set so the legitimate identity survives; it is never used for {@code evidence.unreadable} or
-    * message-bearing codes.
-    */
-   private static Set<String> safeNotFormalIdentities(FormalRunBatch batch) {
-      Set<String> identities = new LinkedHashSet<>();
-      for (String issue : batch.issues()) {
-         if (issue == null) {
-            continue;
-         }
-         int colon = issue.indexOf(':');
-         if (colon < 0 || !"run.not-formal".equals(issue.substring(0, colon).trim())) {
-            continue;
-         }
-         addSafeIdentity(identities, issue.substring(colon + 1).trim());
-      }
-      return identities;
-   }
-
    private static void addSafeIdentity(Set<String> identities, String value) {
       String safe = safeIdentifier(value);
       if (!safe.isEmpty()) {
@@ -994,8 +968,7 @@ public final class BoundedRepairService {
       }
    }
 
-   private static String safeIssueLabel(String issue, Set<String> runIdentities,
-                                        Set<String> notFormalIdentities) {
+   private static String safeIssueLabel(String issue, Set<String> runIdentities) {
       if (issue == null || issue.isBlank()) {
          return UNRECOGNIZED_ISSUE;
       }
@@ -1010,21 +983,14 @@ public final class BoundedRepairService {
       String detail = issue.substring(colon + 1).trim();
       // Retain a detail only for identity-bearing codes and only when the value is the exact
       // trusted identity carried by the batch/run context. Message-bearing details are dropped.
-      if (trustedIdentity(code, detail, runIdentities, notFormalIdentities)) {
+      if (trustedIdentity(code, detail, runIdentities)) {
          return code + ":" + detail;
       }
       return code;
    }
 
-   private static boolean trustedIdentity(String code, String detail, Set<String> runIdentities,
-                                          Set<String> notFormalIdentities) {
-      if (!IDENTITY_DETAIL_CODES.contains(code)) {
-         return false;
-      }
-      if ("run.not-formal".equals(code)) {
-         return notFormalIdentities.contains(detail);
-      }
-      return runIdentities.contains(detail);
+   private static boolean trustedIdentity(String code, String detail, Set<String> runIdentities) {
+      return IDENTITY_DETAIL_CODES.contains(code) && runIdentities.contains(detail);
    }
 
    /**
@@ -1033,8 +999,7 @@ public final class BoundedRepairService {
     * identity for that specific code. No arbitrary text, identifier shape or namespace prefix is
     * accepted.
     */
-   private static List<String> safeDisclosures(List<String> disclosures, Set<String> runIdentities,
-                                               Set<String> notFormalIdentities) {
+   private static List<String> safeDisclosures(List<String> disclosures, Set<String> runIdentities) {
       List<String> safe = new ArrayList<>();
       if (disclosures != null) {
          for (String disclosure : disclosures) {
@@ -1060,7 +1025,7 @@ public final class BoundedRepairService {
             String detail = body.substring(colon + 1);
             boolean allowed = INCOMPLETE_RUN_CODE.equals(code)
                ? runIdentities.contains(detail)
-               : trustedIdentity(code, detail, runIdentities, notFormalIdentities);
+               : trustedIdentity(code, detail, runIdentities);
             if (allowed) {
                safe.add(disclosure);
             }

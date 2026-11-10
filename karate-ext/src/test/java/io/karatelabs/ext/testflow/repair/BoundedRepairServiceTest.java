@@ -445,6 +445,7 @@ public class BoundedRepairServiceTest {
          5, 2, 2, 1, 2, 2, 2,
          List.of("evidence.unreadable:run-a", "evidence.unreadable:run-b",
             "evidence.unreadable:unknown-run", "run.not-formal:run-nonformal",
+            "run.not-formal:AKIAIOSFODNN7EXAMPLE",
             "evidence.link:AKIAIOSFODNN7EXAMPLE",
             "evidence.mirror:AKIAIOSFODNN7EXAMPLE",
             "approval.unavailable:AKIAIOSFODNN7EXAMPLE",
@@ -461,7 +462,9 @@ public class BoundedRepairServiceTest {
       String json = completionDocument(workspace, "redact-token").toString();
       assertTrue(json.contains("INCOMPLETE: evidence.unreadable:run-a"));
       assertTrue(json.contains("INCOMPLETE: evidence.unreadable:run-b"));
-      assertTrue(json.contains("INCOMPLETE: run.not-formal:run-nonformal"));
+      assertTrue(json.contains("INCOMPLETE: run.not-formal"));
+      assertFalse("non-formal issue text is not an identity proof",
+         json.contains("run.not-formal:run-nonformal"));
       for (String code : List.of("evidence.link", "evidence.mirror", "approval.unavailable",
          "canonical.invalid", "static.failed", "run.failed")) {
          assertTrue("fixed known code must remain: " + code,
@@ -497,21 +500,27 @@ public class BoundedRepairServiceTest {
    }
 
    @Test
-   public void runNotFormalIdentitySurvivesWithoutRunsEntry() throws Exception {
+   public void runNotFormalDisclosureIsCodeOnlyWithoutTrustedRunRecord() throws Exception {
       install();
       FormalRunBatch batch = new FormalRunBatch(FormalRunBatch.SCHEMA, "batch-nonformal",
          FormalRunBatch.RUN_TYPE, List.of(), 0, 0, 1, 0, 0, 0, 0,
-         List.of("run.not-formal:run-nonformal", "evidence.unreadable:run-nonformal"), true);
+         List.of("run.not-formal:run-nonformal", "run.not-formal:AKIAIOSFODNN7EXAMPLE",
+            "evidence.unreadable:run-nonformal"), true);
       List<String> disclosures = BoundedRepairService.incompleteDisclosures(batch);
-      assertTrue("the trusted non-formal run id must survive",
+      assertTrue("non-formal issues retain their fixed code",
+         disclosures.contains("INCOMPLETE: run.not-formal"));
+      assertFalse("issue text is not trusted as a non-formal identity",
          disclosures.contains("INCOMPLETE: run.not-formal:run-nonformal"));
+      assertFalse(disclosures.toString().contains("AKIAIOSFODNN7EXAMPLE"));
       assertTrue(disclosures.contains("INCOMPLETE: evidence.unreadable"));
       assertFalse("the run.not-formal rule must not widen evidence.unreadable",
          disclosures.contains("INCOMPLETE: evidence.unreadable:run-nonformal"));
 
       persistCompletion("nonformal", List.of(), batch);
-      assertTrue(completionDocument(workspace, "nonformal").toString()
-         .contains("INCOMPLETE: run.not-formal:run-nonformal"));
+      String json = completionDocument(workspace, "nonformal").toString();
+      assertTrue(json.contains("INCOMPLETE: run.not-formal"));
+      assertFalse(json.contains("run-nonformal"));
+      assertFalse(json.contains("AKIAIOSFODNN7EXAMPLE"));
    }
 
    @Test
@@ -537,13 +546,14 @@ public class BoundedRepairServiceTest {
    }
 
    @Test
-   public void disclosureProjectionDropsUnknownCodesAndKeepsTrustedNonFormalIdentity() {
+   public void disclosureProjectionDropsUnknownCodesAndKeepsNonFormalCodeOnly() {
       FormalRunBatch batch = new FormalRunBatch(FormalRunBatch.SCHEMA, "batch-known",
          FormalRunBatch.RUN_TYPE, List.of(runWithId("run-a", true)), 1, 1, 0, 0, 1, 1, 1,
          List.of("run.not-formal:run-nonformal", "AKIAIOSFODNN7EXAMPLE",
             "evidence.unreadable:AKIAIOSFODNN7EXAMPLE"), true);
       List<String> disclosures = BoundedRepairService.incompleteDisclosures(batch);
-      assertTrue(disclosures.contains("INCOMPLETE: run.not-formal:run-nonformal"));
+      assertTrue(disclosures.contains("INCOMPLETE: run.not-formal"));
+      assertFalse(disclosures.contains("INCOMPLETE: run.not-formal:run-nonformal"));
       assertFalse("unknown bare codes are not persisted as fixed issue codes",
          disclosures.toString().contains("AKIAIOSFODNN7EXAMPLE"));
       assertTrue(disclosures.contains("INCOMPLETE: evidence.unreadable"));
