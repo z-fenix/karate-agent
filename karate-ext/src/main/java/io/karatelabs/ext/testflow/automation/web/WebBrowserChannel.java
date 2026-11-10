@@ -826,6 +826,93 @@ public final class WebBrowserChannel implements AutomationChannel {
       return value == null ? "" : String.valueOf(value);
    }
 
+   /**
+    * Production formal replay of one exact saved check through a channel-owned driver session.
+    *
+    * <p>This is the Web channel's formal observation seam: it re-reads the exact saved source,
+    * requires the manifest digest, the approved case oracle and the approved target, then executes
+    * the restricted {@code Check.run} replay with a real clean reset. The returned
+    * {@link RunEvidence} has {@code origin=formal} and carries only facts observed by the replay
+    * (navigation, reached URL, provider, reset, assertion expected/actual). The caller owns and
+    * closes the session; this method never invents a target, provider or assertion.</p>
+    */
+   public static RunEvidence replayForFormal(Workspace workspace, String runId,
+                                             CanonicalCase approvedCase,
+                                             AutomationManifest manifest, String environment,
+                                             WebDriverSession session) {
+      Objects.requireNonNull(workspace, "workspace");
+      Objects.requireNonNull(approvedCase, "approvedCase");
+      Objects.requireNonNull(manifest, "manifest");
+      Objects.requireNonNull(session, "session");
+      if (runId == null || runId.isBlank()) {
+         throw new IllegalArgumentException("runId must not be blank");
+      }
+      if (!approvedCase.caseId().equals(manifest.caseId())) {
+         throw new IllegalArgumentException("the Web manifest belongs to another approved case");
+      }
+      if (!AutomationManifest.caseDigest(approvedCase).equals(manifest.approvedCaseDigest())) {
+         throw new IllegalArgumentException(
+            "the Web manifest does not bind the current approved case digest");
+      }
+      byte[] bytes;
+      try {
+         bytes = Files.readAllBytes(workspace.resolve(manifest.scriptRef()));
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read the saved Web check", e);
+      }
+      if (manifest.sourceDigest().isBlank() || !Sha256.a(bytes).equals(manifest.sourceDigest())) {
+         throw new IllegalArgumentException(
+            "the exact saved Web check changed before formal replay");
+      }
+      String source = new String(bytes, StandardCharsets.UTF_8);
+      List<Assertion> assertions;
+      try {
+         assertions = approvedAssertions(approvedCase);
+      } catch (WebBlocked blocked) {
+         throw new IllegalArgumentException(
+            "the approved Web oracle is not replayable: " + blocked.getMessage(), blocked);
+      }
+      String target = approvedCase.metadataText("target").trim();
+      List<String> targets = navigationTargets(source);
+      if (targets.size() != 1 || !targets.get(0).equals(target)) {
+         throw new IllegalArgumentException(
+            "the saved Web check navigation does not match the approved target");
+      }
+      Replay replay = Replay.run(workspace, session, approvedCase, source, assertions, target);
+      String scenarioId = scenarioId(approvedCase);
+      List<String> approvedIds = assertionIds(assertions);
+      List<String> executedIds = new ArrayList<>();
+      List<RunEvidence.AssertionOutcome> outcomes = new ArrayList<>();
+      for (ReplayAssertion assertion : replay.assertions()) {
+         if (!executedIds.contains(assertion.assertionId())) {
+            executedIds.add(assertion.assertionId());
+         }
+         outcomes.add(new RunEvidence.AssertionOutcome(assertion.assertionId(),
+            approvedCase.caseId(), scenarioId, RunEvidence.KIND_ASSERTION,
+            assertion.pass() ? RunEvidence.STATUS_PASSED : RunEvidence.STATUS_FAILED, true,
+            assertion.expected(), assertion.actual(),
+            assertion.pass() ? "" : assertion.label(), ""));
+      }
+      String terminal = replay.passed() ? RunEvidence.STATUS_PASSED : RunEvidence.STATUS_FAILED;
+      RunEvidence.Unit selected = new RunEvidence.Unit(approvedCase.caseId(), scenarioId, true,
+         !executedIds.isEmpty(), approvedIds, terminal);
+      RunEvidence.Unit executed = new RunEvidence.Unit(approvedCase.caseId(), scenarioId, true,
+         true, List.copyOf(executedIds), terminal);
+      ArtifactRef check = new ArtifactRef(manifest.scriptRef(), manifest.sourceDigest(),
+         bytes.length);
+      Map<String, Object> attributes = new LinkedHashMap<>();
+      attributes.put("channel", CHANNEL_ID);
+      attributes.put("evidenceClass", "formal-clean-reset-replay");
+      attributes.put("cleanReset", replay.cleanReset());
+      attributes.put("provider", session.provider());
+      return new RunEvidence(RunEvidence.SCHEMA, runId, RunEvidence.ORIGIN_FORMAL, "web-formal",
+         terminal, true, false, false, replay.cleanReset(), false, manifest.sourceDigest(),
+         manifest.approvedCaseDigest(),
+         new RunEvidence.TargetEvidence(environment == null ? "" : environment, target,
+            session.provider(), replay.navigationReached(), replay.reachedUrl(), session.title()),
+         List.of(selected), List.of(executed), outcomes, List.of(check), attributes);
+   }
+
    private byte[] evidenceBytes(RunEvidence evidence) {
       try {
          return (MAPPER.writeValueAsString(evidence) + "\n").getBytes(StandardCharsets.UTF_8);

@@ -3,6 +3,7 @@ package io.karatelabs.ext.testflow.execution;
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
+import io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalService;
 import io.karatelabs.ext.testflow.core.FlowStore;
@@ -50,15 +51,53 @@ public final class FormalExecutionService {
    private static final String BATCH_DIRECTORY = "execution/formal/batches";
 
    private final RunGateway gateway;
+   private final Path productionRoot;
+   private final ProductionFormalRunner productionRunner;
    private final ExecutionEvidenceLinker linker;
 
    public FormalExecutionService(RunGateway gateway) {
-      this(gateway, new ExecutionEvidenceLinker());
+      this(Objects.requireNonNull(gateway, "gateway"), null, null, new ExecutionEvidenceLinker());
    }
 
    FormalExecutionService(RunGateway gateway, ExecutionEvidenceLinker linker) {
-      this.gateway = Objects.requireNonNull(gateway, "gateway");
+      this(Objects.requireNonNull(gateway, "gateway"), null, null,
+         Objects.requireNonNull(linker, "linker"));
+   }
+
+   private FormalExecutionService(Path projectRoot, WebDriverSessionProvider webProvider,
+                                  ExecutionEvidenceLinker linker) {
+      this(null, Objects.requireNonNull(projectRoot, "projectRoot"),
+         Objects.requireNonNull(webProvider, "webProvider"), linker);
+   }
+
+   private FormalExecutionService(RunGateway gateway, Path productionRoot,
+                                  WebDriverSessionProvider webProvider,
+                                  ExecutionEvidenceLinker linker) {
+      if (gateway == null && productionRoot == null) {
+         throw new IllegalArgumentException(
+            "a run gateway or a production project root is required");
+      }
+      this.gateway = gateway;
+      this.productionRoot = productionRoot == null ? null
+         : productionRoot.toAbsolutePath().normalize();
+      this.productionRunner = this.productionRoot == null ? null
+         : new ProductionFormalRunner(this.productionRoot, webProvider);
       this.linker = Objects.requireNonNull(linker, "linker");
+   }
+
+   /**
+    * Production entry point. Dry-run accounting uses the existing local runner; formal REST runs
+    * use the channel-owned recorded-HTTP observation adapter and formal Web runs use the Web
+    * channel's clean-reset replay with the production Robot driver provider.
+    */
+   public static FormalExecutionService at(Path projectRoot) {
+      return new FormalExecutionService(projectRoot, WebDriverSessionProvider.robot(),
+         new ExecutionEvidenceLinker());
+   }
+
+   /** Controlled-driver seam used by deterministic production-wiring tests. */
+   static FormalExecutionService at(Path projectRoot, WebDriverSessionProvider webProvider) {
+      return new FormalExecutionService(projectRoot, webProvider, new ExecutionEvidenceLinker());
    }
 
    public FormalRunBatch execute(ExecutionRequest request) {
@@ -106,6 +145,9 @@ public final class FormalExecutionService {
          return blocked(batchId, 0, 0, 0, List.of("approval.selection.missing"));
       }
       Map<String, Object> policy = map(approvalData.get("executionPolicy"));
+      List<String> allowedHosts = strings(policy.get("allowedHosts"));
+      List<String> allowedProtocols = strings(policy.get("protocols"));
+      RunGateway dryGateway = gateway != null ? gateway : new KarateRunGateway(productionRoot);
 
       Map<String, CanonicalCase> canonical;
       try {
@@ -136,7 +178,7 @@ public final class FormalExecutionService {
 
       StaticEligibility eligibility;
       try {
-         eligibility = new StaticEligibilityService(gateway, workspace)
+         eligibility = new StaticEligibilityService(dryGateway, workspace)
             .account(approved, selectedManifests);
       } catch (RuntimeException e) {
          return blocked(batchId, approved.size(), 0, 0,
@@ -195,8 +237,18 @@ public final class FormalExecutionService {
             }
 
             RunRecord record;
+            RunEvidence evidence = null;
             try {
-               record = gateway.suite(suiteRequest(workspace, manifest, policy, request));
+               if (productionRoot == null) {
+                  record = gateway.suite(suiteRequest(workspace, manifest, policy, request));
+               } else {
+                  ProductionFormalRunner.Result result = productionRunner.run(workspace,
+                     testCase, manifest, string(policy.get("targetEnvironment")), allowedHosts,
+                     allowedProtocols, request.configVersion(),
+                     string(policy.get("mockPolicy")), request.props());
+                  record = result.record();
+                  evidence = result.evidence();
+               }
             } catch (RuntimeException e) {
                if (token != null) {
                   ledger.release(token);
@@ -221,12 +273,13 @@ public final class FormalExecutionService {
                continue;
             }
 
-            RunEvidence evidence;
-            try {
-               evidence = gateway.readEvidence(record.runId());
-            } catch (RuntimeException e) {
-               evidence = RunEvidence.empty();
-               issues.add("evidence.unreadable:" + record.runId());
+            if (evidence == null) {
+               try {
+                  evidence = gateway.readEvidence(record.runId());
+               } catch (RuntimeException e) {
+                  evidence = RunEvidence.empty();
+                  issues.add("evidence.unreadable:" + record.runId());
+               }
             }
             ExecutionEvidenceLinker.Linked link = linker.link(workspace, testCase.caseId(),
                record, evidence, manifest.approvedCaseDigest(), manifest.sourceDigest());

@@ -89,6 +89,25 @@ public final class WebFixtures {
       return FakeWebDriverSession.valid();
    }
 
+   /**
+    * Controlled local driver provider for production formal-replay wiring tests. The production
+    * service still uses the same {@link WebDriverSessionProvider} seam as the real Robot provider;
+    * only the browser process is replaced by the deterministic local session.
+    */
+   public static WebDriverSessionProvider formalProvider() {
+      return new WebDriverSessionProvider() {
+         @Override
+         public WebDriverSession open(Path projectRoot) {
+            return FakeWebDriverSession.valid();
+         }
+
+         @Override
+         public WebDriverSession open(Path projectRoot, String batchId) {
+            return FakeWebDriverSession.valid();
+         }
+      };
+   }
+
    /** A controlled driver that fails when asked to reach the supplied target. */
    public static WebDriverSession failingAtTarget(String target) {
       return FakeWebDriverSession.failingTarget(target);
