@@ -177,6 +177,7 @@ public class AutomationEvidenceIT {
       approveSelected(List.of(caseId));
       Map<String, Object> run = installFailedRun(caseId, "formal-red-it-1", "expected-value",
          "actual-value", "match response.code == 0", true);
+      writeDiagnosis(caseId, "formal-red-it-1", "product-defect-candidate");
       writeChecklist(Map.of(caseId, "formal-eligible-product-red"), 0, 1, 0, 0, 1);
       writeBatch(1, 1, 0, 0, List.of(run));
 
@@ -210,6 +211,47 @@ public class AutomationEvidenceIT {
       assertEquals("待定", cases.get(caseId).get("executionResult").asText());
       assertEquals("inconclusive", cases.get(caseId).get("failureClassification").asText());
       assertEquals("", cases.get(caseId).get("bugId").asText());
+   }
+
+   @Test
+   public void productShapedRedWithoutADurableDiagnosisMustNotBecomeProductFail() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      Map<String, Object> run = installFailedRun(caseId, "formal-red-unpersisted",
+         "expected-value", "actual-value", "match response.code == 0", true);
+      writeChecklist(Map.of(caseId, "formal-eligible-product-red"), 0, 1, 0, 0, 1);
+      writeBatch(1, 1, 0, 0, List.of(run));
+
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", result.testVerdict());
+      Map<String, tools.jackson.databind.JsonNode> cases = reportCases();
+      assertEquals("待定", cases.get(caseId).get("executionResult").asText());
+      assertFalse("product-defect-candidate",
+         cases.get(caseId).get("failureClassification").asText()
+            .equals("product-defect-candidate"));
+      assertEquals("", cases.get(caseId).get("bugId").asText());
+      String json = MAPPER.readTree(workspace.resolve("reports/test-report.json")).toString();
+      assertTrue(json.contains("diagnosis.persistence"));
+   }
+
+   @Test
+   public void staleDurableProductClassificationCannotAuthorizeTheCurrentRun() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      writeDiagnosis(caseId, "old-run-product", "product-defect-candidate");
+      Map<String, Object> run = installFailedRun(caseId, "formal-red-current-2",
+         "expected-value", "actual-value", "match response.code == 0", true);
+      writeChecklist(Map.of(caseId, "formal-eligible-product-red"), 0, 1, 0, 0, 1);
+      writeBatch(1, 1, 0, 0, List.of(run));
+
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", result.testVerdict());
+      Map<String, tools.jackson.databind.JsonNode> cases = reportCases();
+      assertEquals("待定", cases.get(caseId).get("executionResult").asText());
+      assertEquals("", cases.get(caseId).get("bugId").asText());
+      String json = MAPPER.readTree(workspace.resolve("reports/test-report.json")).toString();
+      assertTrue(json.contains("formal-red-current-2"));
+      assertTrue(json.contains("diagnosis.persistence"));
    }
 
    @Test
@@ -466,6 +508,30 @@ public class AutomationEvidenceIT {
       batch.put("issues", List.of());
       workspace.replaceAtomic("execution/formal/batches/formal-batch-it-exact.json",
          (io.karatelabs.common.Json.of(batch).toStringPretty() + "\n")
+            .getBytes(StandardCharsets.UTF_8));
+   }
+
+   private void writeDiagnosis(String caseId, String runId, String classification) {
+      Map<String, Object> diagnosis = new LinkedHashMap<>();
+      diagnosis.put("schema", FailureAnalysis.SCHEMA);
+      diagnosis.put("caseId", caseId);
+      diagnosis.put("runId", runId);
+      diagnosis.put("phase", DiagnosisRequest.PHASE_FORMAL);
+      diagnosis.put("classification", classification);
+      diagnosis.put("rationale", "durable exact-run diagnosis fixture");
+      diagnosis.put("expected", "expected-value");
+      diagnosis.put("actual", "actual-value");
+      diagnosis.put("failedAssertionId", caseId + "-A1");
+      diagnosis.put("approvedCaseDigest", "");
+      diagnosis.put("sourceDigest", "");
+      diagnosis.put("origin", "formal");
+      diagnosis.put("corroboratingEvidence", List.of("approved-expected-vs-real-actual",
+         "target-provider.provenance"));
+      diagnosis.put("missingEvidence", List.of());
+      diagnosis.put("evidenceRefs", List.of("runs/" + runId
+         + "/testflow-run-evidence.json"));
+      workspace.replaceAtomic("failures/" + runId + ".json",
+         (io.karatelabs.common.Json.of(diagnosis).toStringPretty() + "\n")
             .getBytes(StandardCharsets.UTF_8));
    }
 

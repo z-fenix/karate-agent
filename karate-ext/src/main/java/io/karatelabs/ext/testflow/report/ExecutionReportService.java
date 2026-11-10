@@ -348,14 +348,8 @@ public final class ExecutionReportService {
       Map<String, String> eligibility = readEligibility(workspace, selected, needsEligibility,
          issues);
       List<ReportRequest.RepairSummary> repairs = readRepairs(workspace);
-      Map<String, String> exactRunClassifications = new LinkedHashMap<>();
-      for (ReportRequest.RepairSummary repair : repairs) {
-         if (!repair.diagnosisRunId().isBlank()
-            && !repair.classification().isBlank()) {
-            exactRunClassifications.put(repair.caseId() + "\n" + repair.diagnosisRunId(),
-               repair.classification());
-         }
-      }
+      Map<String, List<String>> durableClassifications = readDurableClassifications(workspace,
+         bugs, repairs, issues);
       Map<String, Map<String, Object>> runsByCase = batch == null
          ? Map.of() : batch.runs();
       List<ReportRequest.CaseInput> caseInputs = new ArrayList<>();
@@ -371,10 +365,10 @@ public final class ExecutionReportService {
          if (link == null && !eligibility.containsKey(caseId)) {
             issues.add("integrity.static-eligibility.unknown:" + caseId);
          }
-         String savedClassification = link == null ? ""
-            : exactRunClassifications.getOrDefault(caseId + "\n" + link.runId(), "");
+         String durableClassification = link == null ? ""
+            : exactRunClassification(durableClassifications, caseId, link.runId(), issues);
          ReportRequest.CaseInput input = caseInput(approved, link, run, bugByCase.get(caseId),
-            eligibility.get(caseId), savedClassification, issues, rejections);
+            eligibility.get(caseId), durableClassification, issues, rejections);
          caseInputs.add(input);
       }
       ReportRequest.FlowSummary summary = flowSummary(workspace, canonical, caseInputs, issues,
@@ -386,7 +380,7 @@ public final class ExecutionReportService {
 
    private ReportRequest.CaseInput caseInput(CanonicalCase approved, LinkInfo link,
                                              Map<String, Object> run, BugDraft bug,
-                                             String eligibility, String savedClassification,
+                                             String eligibility, String durableClassification,
                                              List<String> issues,
                                              List<ReportRequest.BugRejection> rejections) {
       String automationStatus = string(approved.metadataMap("automation").get("status"));
@@ -426,14 +420,25 @@ public final class ExecutionReportService {
       FailureAnalysis diagnosis = null;
       String classification;
       boolean productCandidate;
-      if (savedClassification != null && !savedClassification.isBlank()) {
-         classification = savedClassification;
+      if (durableClassification != null && !durableClassification.isBlank()) {
+         classification = durableClassification;
          productCandidate = FailureClassification.PRODUCT_DEFECT_CANDIDATE.wire()
             .equals(classification);
       } else {
          diagnosis = diagnose(approved, link);
-         classification = diagnosis == null ? "" : diagnosis.classification().wire();
-         productCandidate = diagnosis != null && diagnosis.productDefectCandidate();
+         if (diagnosis != null && diagnosis.productDefectCandidate()) {
+            // A product classification is never manufactured during export. It must already be
+            // durable for this exact run (Bug/repair/failure sidecar); otherwise stay pending.
+            classification = "";
+            productCandidate = false;
+            String issue = "diagnosis.persistence.required:" + link.runId();
+            issues.add(issue);
+            runIssues.add(issue);
+         } else {
+            classification = diagnosis == null
+               ? FailureClassification.INCONCLUSIVE.wire() : diagnosis.classification().wire();
+            productCandidate = false;
+         }
       }
       Map<String, String> classifications = classification.isBlank()
          ? Map.of() : Map.of(link.runId(), classification);
@@ -455,11 +460,17 @@ public final class ExecutionReportService {
                   + "no Bug was created"));
          }
       } else {
-         String reason = productCandidate
-            ? "the product-defect candidate could not be corroborated as a failed approved "
-               + "assertion; no Bug was created"
-            : "no current formal product-defect-candidate diagnosis with complete formal "
-               + "evidence; no Bug was created";
+         String reason;
+         if (classification.isBlank()) {
+            reason = "no complete persisted exact-run diagnosis is available; the product-shaped "
+               + "red is not published as a business FAIL and no Bug was created";
+         } else if (productCandidate) {
+            reason = "the persisted product-defect candidate could not be corroborated as a "
+               + "failed approved assertion; no Bug was created";
+         } else {
+            reason = "the persisted exact-run diagnosis is " + classification
+               + "; no Bug was created";
+         }
          rejections.add(new ReportRequest.BugRejection(approved.caseId(), link.runId(),
             classification, reason));
       }
@@ -1007,6 +1018,108 @@ public final class ExecutionReportService {
          string(map.get("classification")), string(map.get("diagnosisRunId")),
          string(map.get("beforeSourceDigest")), string(map.get("afterSourceDigest")),
          strings(map.get("followUps")), strings(map.get("disclosures")));
+   }
+
+   /**
+    * Exact-run classifications may only come from durable, already-gated sidecars: saved Bug
+    * drafts, saved repair attempts/completions, or persisted formal failure-analysis records.
+    * This method never classifies anything from a fresh run.
+    */
+   private static Map<String, List<String>> readDurableClassifications(
+      Workspace workspace, Map<String, BugDraft> bugs,
+      List<ReportRequest.RepairSummary> repairs, List<String> issues) {
+      Map<String, List<String>> values = new LinkedHashMap<>();
+      for (BugDraft bug : bugs.values()) {
+         if (!bug.caseId().isBlank() && !bug.runId().isBlank()
+            && !bug.classification().isBlank()) {
+            addClassification(values, bug.caseId(), bug.runId(), bug.classification());
+         }
+      }
+      for (ReportRequest.RepairSummary repair : repairs) {
+         if (!repair.caseId().isBlank() && !repair.diagnosisRunId().isBlank()
+            && !repair.classification().isBlank()) {
+            addClassification(values, repair.caseId(), repair.diagnosisRunId(),
+               repair.classification());
+         }
+      }
+      Path directory = workspace.resolve("failures");
+      if (!Files.isDirectory(directory)) {
+         return values;
+      }
+      try (Stream<Path> files = Files.list(directory)) {
+         for (Path file : files.filter(path -> path.getFileName().toString().endsWith(".json"))
+               .filter(Files::isRegularFile).sorted().toList()) {
+            try {
+               Map<String, Object> value = readObject(file);
+               if (!FailureAnalysis.SCHEMA.equals(string(value.get("schema")))
+                  || !DiagnosisRequest.PHASE_FORMAL.equals(string(value.get("phase")))) {
+                  continue;
+               }
+               String caseId = string(value.get("caseId"));
+               String runId = string(value.get("runId"));
+               String classification = string(value.get("classification"));
+               if (caseId.isBlank() || runId.isBlank() || classification.isBlank()) {
+                  continue;
+               }
+               FailureClassification parsed;
+               try {
+                  parsed = FailureClassification.fromWire(classification);
+               } catch (RuntimeException e) {
+                  issues.add("diagnosis.invalid:" + runId);
+                  continue;
+               }
+               if (parsed == FailureClassification.PRODUCT_DEFECT_CANDIDATE) {
+                  if (!"formal".equals(string(value.get("origin")))
+                     || !(value.get("missingEvidence") instanceof List<?> missing)
+                     || !missing.isEmpty()
+                     || !strings(value.get("corroboratingEvidence"))
+                        .contains("approved-expected-vs-real-actual")
+                     || !strings(value.get("corroboratingEvidence"))
+                        .contains("target-provider.provenance")) {
+                     issues.add("diagnosis.persistence.incomplete:" + runId);
+                     continue;
+                  }
+               }
+               addClassification(values, caseId, runId, classification);
+            } catch (RuntimeException e) {
+               issues.add("diagnosis.persistence.unreadable:"
+                  + BugDraftService.redact(file.getFileName().toString()));
+            }
+         }
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot list persisted failure diagnoses", e);
+      }
+      return values;
+   }
+
+   private static void addClassification(Map<String, List<String>> values, String caseId,
+                                         String runId, String classification) {
+      values.computeIfAbsent(caseId + "\n" + runId, key -> new ArrayList<>())
+         .add(classification);
+   }
+
+   /**
+    * Returns the exact-run durable classification, or blank. Conflicting durable sources fail
+    * closed: a non-product value wins over product so no false business FAIL is published, and
+    * the conflict is disclosed.
+    */
+   private static String exactRunClassification(Map<String, List<String>> values,
+                                                String caseId, String runId,
+                                                List<String> issues) {
+      List<String> classifications = values.get(caseId + "\n" + runId);
+      if (classifications == null || classifications.isEmpty()) {
+         return "";
+      }
+      Set<String> distinct = new LinkedHashSet<>(classifications);
+      if (distinct.size() > 1) {
+         issues.add("diagnosis.conflict:" + runId);
+         for (String value : distinct) {
+            if (!FailureClassification.PRODUCT_DEFECT_CANDIDATE.wire().equals(value)) {
+               return value;
+            }
+         }
+      }
+      return distinct.iterator().next();
    }
 
    private static List<ReportRequest.AnalysisSummary> readAnalyses(Workspace workspace) {
