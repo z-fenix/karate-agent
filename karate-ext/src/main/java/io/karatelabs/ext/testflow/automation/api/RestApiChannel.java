@@ -66,7 +66,7 @@ public final class RestApiChannel implements AutomationChannel {
       Pattern.compile("(?i)https?://([^/\\s'\"?#]+)");
    private static final Pattern RESPONSE_ASSERTION_PREFIX = Pattern.compile(
       "(?i)^(\\s*(?:\\*|Given|When|Then|And|But)\\s+match\\s+response(?:\\.body)?"
-         + "\\.[A-Za-z_][A-Za-z0-9_]*\\s*==\\s*).*$");
+         + "\\.[A-Za-z_][A-Za-z0-9_]*\\s*==\\s*)(.*)$");
    private static final Set<String> MOBILE_PROTOCOLS = Set.of("mobile", "appium");
    private static final Set<String> MOBILE_SURFACES = Set.of(
       "mobile", "native", "native-mobile", "appium", "ios", "android");
@@ -465,12 +465,84 @@ public final class RestApiChannel implements AutomationChannel {
    private static boolean containsNonResponseRawSecret(String source) {
       for (String line : source.split("\\R", -1)) {
          Matcher response = RESPONSE_ASSERTION_PREFIX.matcher(line);
-         String scanned = response.matches() ? response.group(1) : line;
-         if (ChannelContext.containsRawSecret(scanned)) {
+         if (!response.matches()) {
+            if (ChannelContext.containsRawSecret(line)) {
+               return true;
+            }
+            continue;
+         }
+         String prefix = response.group(1);
+         String rest = response.group(2);
+         int literalEnd = responseLiteralEnd(rest);
+         String remainder = literalEnd < 0 ? rest : rest.substring(literalEnd);
+         if (ChannelContext.containsRawSecret(prefix)
+            || ChannelContext.containsRawSecret(remainder)) {
             return true;
          }
       }
       return false;
+   }
+
+   /** End offset of the exact response literal token so only that token is masked. */
+   private static int responseLiteralEnd(String rest) {
+      int start = 0;
+      while (start < rest.length() && Character.isWhitespace(rest.charAt(start))) {
+         start++;
+      }
+      if (start >= rest.length()) {
+         return -1;
+      }
+      char first = rest.charAt(start);
+      if (first == '\'' || first == '"') {
+         boolean escape = false;
+         for (int index = start + 1; index < rest.length(); index++) {
+            char value = rest.charAt(index);
+            if (escape) {
+               escape = false;
+            } else if (value == '\\') {
+               escape = true;
+            } else if (value == first) {
+               return index + 1;
+            }
+         }
+         return -1;
+      }
+      if (first == '{' || first == '[') {
+         return balancedTokenEnd(rest, start);
+      }
+      Matcher scalar = Pattern.compile("(?i)^(?:-?\\d+(?:\\.\\d+)?|true|false|null)")
+         .matcher(rest.substring(start));
+      return scalar.find() ? start + scalar.end() : -1;
+   }
+
+   private static int balancedTokenEnd(String text, int start) {
+      int depth = 0;
+      char quote = 0;
+      boolean escape = false;
+      for (int index = start; index < text.length(); index++) {
+         char value = text.charAt(index);
+         if (quote != 0) {
+            if (escape) {
+               escape = false;
+            } else if (value == '\\') {
+               escape = true;
+            } else if (value == quote) {
+               quote = 0;
+            }
+            continue;
+         }
+         if (value == '\'' || value == '"') {
+            quote = value;
+         } else if (value == '{' || value == '[') {
+            depth++;
+         } else if (value == '}' || value == ']') {
+            depth--;
+            if (depth == 0) {
+               return index + 1;
+            }
+         }
+      }
+      return -1;
    }
 
    private static boolean approvedTargetKnown(CanonicalCase testCase,

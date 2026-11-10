@@ -435,6 +435,42 @@ public class RestApiChannelTest {
          fixture.workspace().root().resolve("automation/features")));
    }
 
+   @Test
+   public void trailingCommentSecretsAfterResponseAssertionsAreRejected() throws Exception {
+      String source = ApiFixtures.approvedFeature().text().replace(
+         "match response.id == 'USR-001'",
+         "match response.id == 'USR-001' # " + ApiFixtures.RAW_SECRET);
+      List<io.karatelabs.ext.testflow.core.ValidationIssue> issues =
+         RestApiChannel.candidatePolicyIssues(ApiFixtures.approvedCase(),
+            ApiFixtures.channelContext(), ApiFixtures.defaultPolicy(), source);
+      assertTrue(issues.toString(), issues.toString().contains("source.rawSecret"));
+
+      ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+         temp.newFolder("trailing-comment-secret").toPath());
+      assertThrows(SecurityException.class, () -> new RestApiChannel().author(
+         withFeatureAsset(fixture.context(), source)));
+      assertEquals(List.of(), ApiFixtures.fileNames(
+         fixture.workspace().root().resolve("automation/features")));
+   }
+
+   @Test
+   public void hashInsideQuotedResponseLiteralIsNotTreatedAsAComment() throws Exception {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase = ApiFixtures.withTexts(
+         ApiFixtures.approvedCase(), ApiFixtures.approvedCase().expectedResult(),
+         ApiFixtures.approvedCase().steps(),
+         List.of("GET /api/users/USR-001", "request body {\"name\":\"alice\"}",
+            "status 200", "business.code 0", "body.id USR-001", "body.name alice",
+            "body.message not found # ok", ApiFixtures.CRITERION_1, ApiFixtures.CRITERION_2));
+      String source = new ApiAssertionMapper().renderFeature(testCase);
+
+      List<io.karatelabs.ext.testflow.core.ValidationIssue> issues =
+         RestApiChannel.candidatePolicyIssues(testCase, ApiFixtures.channelContext(),
+            ApiFixtures.defaultPolicy(), source);
+      assertTrue(issues.toString(), issues.isEmpty());
+      assertTrue(new ApiTechnicalReviewGate().review(testCase, FeatureSource.of(source))
+         .passed());
+   }
+
    private AuthoringContext withFeatureAsset(AuthoringContext context, String feature) {
       Map<String, Object> assets = new LinkedHashMap<>(context.channelContext().protocolAssets());
       assets.put(ApiFixtures.FEATURE_ASSET, feature);
