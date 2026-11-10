@@ -28,6 +28,10 @@ public final class ClarificationXlsxExporter {
       "优先级", "阻断状态", "产品答复", "备注");
 
    private static final int HEADER_ROW = 4;
+   private static final String FILE_PREFIX = "需求澄清问题表_";
+   private static final String FILE_EXTENSION = ".xlsx";
+   private static final int DEDUP_SUFFIX_RESERVE_BYTES = "-10000".length();
+   private static final int MAX_FILE_NAME_BYTES = 200;
    private static final List<Double> QUESTION_WIDTHS = List.of(
       12.0, 12.0, 50.0, 18.0, 10.0, 14.0, 40.0, 30.0);
 
@@ -62,8 +66,13 @@ public final class ClarificationXlsxExporter {
 
    /** Safe report-derived name used when the target is a directory. */
    public String defaultFileName(ClarificationReport report) {
-      return "需求澄清问题表_"
-         + XlsxSupport.safeFileName(report.requirementName(), "需求") + ".xlsx";
+      int nameBudget = MAX_FILE_NAME_BYTES
+         - XlsxSupport.utf8Length(FILE_PREFIX)
+         - XlsxSupport.utf8Length(FILE_EXTENSION)
+         - DEDUP_SUFFIX_RESERVE_BYTES;
+      return FILE_PREFIX
+         + XlsxSupport.safeFileName(report.requirementName(), "需求", nameBudget)
+         + FILE_EXTENSION;
    }
 
    private XlsxSupport.Workbook workbook(ClarificationReport report) {

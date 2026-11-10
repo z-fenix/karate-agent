@@ -21,11 +21,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.zip.CRC32;
 import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
+import org.apache.commons.compress.archivers.zip.ZipFile;
 
 /**
  * Safe, deterministic, JVM-only XLSX writing and package inspection.
@@ -50,7 +53,7 @@ public final class XlsxSupport {
    public static final String WARNING_FILL = "FFFFC7CE";
 
    private static final int MAX_SHEET_NAME = 31;
-   private static final int MAX_SAFE_NAME = 80;
+   public static final int DEFAULT_FILE_NAME_BYTES = 200;
    private static final int MAX_DEDUP_ATTEMPTS = 10_000;
    private static final long MIN_EXPANDED_CEILING = 4L * 1024 * 1024;
    private static final LocalDateTime ZIP_TIME = LocalDateTime.of(1980, 1, 1, 0, 0, 0);
@@ -211,7 +214,11 @@ public final class XlsxSupport {
       }
    }
 
-   /** Write a new file in a directory, appending {@code -1}, {@code -2}, ... on collision. */
+   /**
+    * Write a new file in a directory, appending {@code -1}, {@code -2}, ... on collision. The fully
+    * written bytes go to a private temporary file first and are then published without replacing an
+    * existing name, so a failed write can never leave a truncated chosen artifact behind.
+    */
    public static ArtifactRef writeUnique(Path directory, String fileName, byte[] bytes,
                                          ArtifactLimits limits) {
       Objects.requireNonNull(directory, "directory");
@@ -222,17 +229,27 @@ public final class XlsxSupport {
       try {
          Files.createDirectories(root);
          Path requested = root.resolve(fileName);
-         Path candidate = requested;
-         for (int attempt = 1; attempt <= MAX_DEDUP_ATTEMPTS; attempt++) {
-            try {
-               Files.write(candidate, bytes, StandardOpenOption.CREATE_NEW,
-                  StandardOpenOption.WRITE);
-               return new ArtifactRef(candidate.toString(), Sha256.a(bytes), bytes.length);
-            } catch (FileAlreadyExistsException e) {
-               candidate = deduplicatedName(requested, attempt);
+         Path temp = Files.createTempFile(root, ".xlsx-", ".tmp");
+         try {
+            Files.write(temp, bytes, StandardOpenOption.TRUNCATE_EXISTING);
+            for (int attempt = 0; attempt < MAX_DEDUP_ATTEMPTS; attempt++) {
+               Path candidate = attempt == 0
+                  ? requested : deduplicatedName(requested, attempt);
+               if (Files.exists(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                  continue;
+               }
+               try {
+                  Files.move(temp, candidate);
+                  return new ArtifactRef(candidate.toString(), Sha256.a(bytes), bytes.length);
+               } catch (FileAlreadyExistsException e) {
+                  // A concurrent writer won the race; try the next deduplicated name.
+               }
             }
+            throw new IllegalStateException(
+               "could not find a free artifact name for " + fileName);
+         } finally {
+            Files.deleteIfExists(temp);
          }
-         throw new IllegalStateException("could not find a free artifact name for " + fileName);
       } catch (IOException e) {
          throw new UncheckedIOException("cannot write workbook: " + directory, e);
       }
@@ -258,8 +275,11 @@ public final class XlsxSupport {
    }
 
    /**
-    * Inspect an XLSX ZIP container without trusting its content types or relationships.
-    * Reads every entry to force JDK ZIP CRC validation.
+    * Inspect an XLSX ZIP container through the same central-directory view the workbook parser
+    * consumes. Every central entry is fully read (size and CRC checked), then the local headers are
+    * scanned in order and cross-checked against the central names, sizes and CRCs. A crafted
+    * local/central disagreement, duplicate central entry or dangerous normalized path alias is
+    * rejected before any workbook parser sees the bytes.
     */
    public static void validatePackage(byte[] bytes, ArtifactLimits limits) {
       Objects.requireNonNull(bytes, "bytes");
@@ -278,21 +298,42 @@ public final class XlsxSupport {
 
       long maxExpanded = Math.min(limits.maxStageOutputBytes(),
          Math.max(MIN_EXPANDED_CEILING, limits.maxWorkbookBytes() * 4L));
+      Path temp = null;
+      try {
+         temp = Files.createTempFile("karate-xlsx-inspect-", ".zip");
+         Files.write(temp, bytes, StandardOpenOption.TRUNCATE_EXISTING);
+         CentralDirectory central = validateCentralDirectory(temp, limits, bytes.length,
+            maxExpanded);
+         crossCheckLocalHeaders(bytes, central.entries(), limits, maxExpanded);
+      } catch (IOException e) {
+         throw new IllegalArgumentException("invalid workbook ZIP: " + e.getMessage(), e);
+      } finally {
+         if (temp != null) {
+            try {
+               Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+               // Best-effort cleanup of the inspection copy.
+            }
+         }
+      }
+   }
+
+   private static CentralDirectory validateCentralDirectory(Path temp, ArtifactLimits limits,
+                                                            long compressedSize,
+                                                            long maxExpanded) {
+      List<CentralEntry> entries = new ArrayList<>();
       Set<String> names = new HashSet<>();
       ByteArrayOutputStream contentTypes = new ByteArrayOutputStream();
       long totalExpanded = 0;
-      int entryCount = 0;
-      try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes),
-           StandardCharsets.UTF_8)) {
-         ZipEntry entry;
-         while ((entry = zip.getNextEntry()) != null) {
-            entryCount++;
-            if (entryCount > limits.maxFiles()) {
+      try (ZipFile zip = ZipFile.builder().setPath(temp).get()) {
+         var enumeration = zip.getEntries();
+         while (enumeration.hasMoreElements()) {
+            ZipArchiveEntry entry = enumeration.nextElement();
+            if (entries.size() + 1 > limits.maxFiles()) {
                throw new IllegalArgumentException("workbook has too many ZIP entries: "
-                  + entryCount + " > " + limits.maxFiles());
+                  + (entries.size() + 1) + " > " + limits.maxFiles());
             }
-            String name = entry.getName();
-            validateEntryName(name);
+            String name = validateEntryName(entry.getName());
             if (!names.add(name)) {
                throw new IllegalArgumentException("duplicate ZIP entry: " + name);
             }
@@ -300,29 +341,47 @@ public final class XlsxSupport {
                throw new IllegalArgumentException(
                   "workbook contains a disallowed macro or external-link part: " + name);
             }
+            if (entry.getGeneralPurposeBit().usesEncryption()) {
+               throw new IllegalArgumentException(
+                  "encrypted workbook ZIP entries are not accepted: " + name);
+            }
+            long declaredSize = entry.getSize();
+            long centralCrc = entry.getCrc();
+            long actualSize = 0;
+            CRC32 actualCrc = new CRC32();
             byte[] buffer = new byte[8192];
-            int read;
-            while ((read = zip.read(buffer)) != -1) {
-               totalExpanded += read;
-               if (totalExpanded > maxExpanded) {
-                  throw new IllegalArgumentException(
-                     "workbook expands beyond the configured limit: " + totalExpanded
-                        + " > " + maxExpanded);
-               }
-               if (isContentTypes(name) && contentTypes.size() < 2 * 1024 * 1024) {
-                  contentTypes.write(buffer, 0, read);
+            try (var stream = zip.getInputStream(entry)) {
+               int read;
+               while ((read = stream.read(buffer)) != -1) {
+                  actualSize += read;
+                  totalExpanded += read;
+                  if (totalExpanded > maxExpanded) {
+                     throw new IllegalArgumentException(
+                        "workbook expands beyond the configured limit: " + totalExpanded
+                           + " > " + maxExpanded);
+                  }
+                  actualCrc.update(buffer, 0, read);
+                  if (isContentTypes(name) && contentTypes.size() < 2 * 1024 * 1024) {
+                     contentTypes.write(buffer, 0, read);
+                  }
                }
             }
-            zip.closeEntry();
+            if (declaredSize >= 0 && actualSize != declaredSize) {
+               throw new IllegalArgumentException(
+                  "central directory size mismatch for " + name + ": declared "
+                     + declaredSize + " but read " + actualSize);
+            }
+            if (centralCrc >= 0 && actualCrc.getValue() != centralCrc) {
+               throw new IllegalArgumentException(
+                  "central directory CRC mismatch for " + name);
+            }
+            entries.add(new CentralEntry(name, actualSize, actualCrc.getValue()));
          }
-      } catch (ZipException e) {
-         throw new IllegalArgumentException("invalid or encrypted workbook ZIP: "
-            + e.getMessage(), e);
       } catch (IOException e) {
          throw new IllegalArgumentException("invalid workbook ZIP: " + e.getMessage(), e);
       }
 
-      if (entryCount == 0) {
+      if (entries.isEmpty()) {
          throw new IllegalArgumentException("workbook ZIP has no entries");
       }
       if (!names.contains("[Content_Types].xml")) {
@@ -335,34 +394,160 @@ public final class XlsxSupport {
       if (types.contains("vbaproject") || types.contains("macroenabled")) {
          throw new IllegalArgumentException("macro-enabled workbooks are not accepted");
       }
-      long ratioLimit = (long) limits.maxArchiveExpansionRatio() * Math.max(1, bytes.length);
+      long ratioLimit = (long) limits.maxArchiveExpansionRatio() * Math.max(1, compressedSize);
       if (totalExpanded > ratioLimit) {
          throw new IllegalArgumentException(
             "workbook ZIP expansion ratio is suspicious: " + totalExpanded
                + " > ratio limit " + ratioLimit);
       }
+      return new CentralDirectory(List.copyOf(entries));
+   }
+
+   /**
+    * Local headers are the view a streaming reader sees. They must match the central directory
+    * exactly, otherwise a crafted package could pass validation under one name and be parsed under
+    * another.
+    */
+   private static void crossCheckLocalHeaders(byte[] bytes, List<CentralEntry> centralEntries,
+                                              ArtifactLimits limits, long maxExpanded) {
+      long totalExpanded = 0;
+      int index = 0;
+      try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes),
+           StandardCharsets.UTF_8)) {
+         ZipEntry local;
+         while ((local = zip.getNextEntry()) != null) {
+            if (index >= centralEntries.size()) {
+               throw new IllegalArgumentException(
+                  "local header count exceeds the central directory");
+            }
+            CentralEntry expected = centralEntries.get(index);
+            if (!expected.name().equals(local.getName())) {
+               throw new IllegalArgumentException(
+                  "local header name does not match central directory at entry " + index
+                     + ": local=" + local.getName() + ", central=" + expected.name());
+            }
+            long actualSize = 0;
+            CRC32 actualCrc = new CRC32();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = zip.read(buffer)) != -1) {
+               actualSize += read;
+               totalExpanded += read;
+               if (totalExpanded > maxExpanded) {
+                  throw new IllegalArgumentException(
+                     "workbook expands beyond the configured limit in local headers: "
+                        + totalExpanded + " > " + maxExpanded);
+               }
+               actualCrc.update(buffer, 0, read);
+            }
+            if (actualSize != expected.size()) {
+               throw new IllegalArgumentException(
+                  "local header size does not match central directory for "
+                     + expected.name() + ": local=" + actualSize
+                     + ", central=" + expected.size());
+            }
+            if (actualCrc.getValue() != expected.crc()) {
+               throw new IllegalArgumentException(
+                  "local header content does not match central CRC for " + expected.name());
+            }
+            zip.closeEntry();
+            index++;
+         }
+      } catch (ZipException e) {
+         throw new IllegalArgumentException(
+            "invalid or encrypted local workbook ZIP header: " + e.getMessage(), e);
+      } catch (IOException e) {
+         throw new IllegalArgumentException(
+            "invalid local workbook ZIP header: " + e.getMessage(), e);
+      }
+      if (index != centralEntries.size()) {
+         throw new IllegalArgumentException(
+            "central directory has entries with no matching local header");
+      }
+   }
+
+   private record CentralEntry(String name, long size, long crc) {
+   }
+
+   private record CentralDirectory(List<CentralEntry> entries) {
    }
 
    /**
     * Sanitize a report-derived file name. Path separators, Windows-reserved characters, control
     * characters, repeated dots and surrounding dots/underscores cannot escape the target directory.
+    * The default budget is {@link #DEFAULT_FILE_NAME_BYTES} UTF-8 bytes.
     */
    public static String safeFileName(String text, String fallback) {
+      return safeFileName(text, fallback, DEFAULT_FILE_NAME_BYTES);
+   }
+
+   /**
+    * Sanitize and truncate a file name to a UTF-8 byte budget. Truncation walks code points, so a
+    * supplementary character is never split into an invalid surrogate half.
+    */
+   public static String safeFileName(String text, String fallback, int maxUtf8Bytes) {
+      if (maxUtf8Bytes < 1) {
+         throw new IllegalArgumentException("file name byte budget must be positive");
+      }
       String safe = text == null ? "" : text;
       safe = safe.replaceAll("[\\p{Cntrl}\\\\/:*?\"<>|\\s]+", "_");
       safe = safe.replaceAll("\\.{2,}", "_");
       safe = safe.replaceAll("_+", "_");
       safe = safe.replaceAll("^[._]+|[._]+$", "");
+      safe = truncateUtf8(safe, maxUtf8Bytes);
+      safe = safe.replaceAll("[._]+$", "");
       if (safe.isBlank()) {
-         safe = fallback == null || fallback.isBlank() ? "需求" : fallback;
+         String fallbackText = fallback == null || fallback.isBlank() ? "需求" : fallback;
+         safe = truncateUtf8(fallbackText, maxUtf8Bytes);
+         safe = safe.replaceAll("[._]+$", "");
       }
       if (RESERVED_NAMES.contains(safe.toLowerCase(Locale.ROOT))) {
          safe = "_" + safe;
       }
-      if (safe.length() > MAX_SAFE_NAME) {
-         safe = safe.substring(0, MAX_SAFE_NAME);
+      if (utf8Length(safe) > maxUtf8Bytes) {
+         safe = truncateUtf8(safe, maxUtf8Bytes);
       }
       return safe;
+   }
+
+   /** UTF-8 length of a string without allocating the encoded array. */
+   public static int utf8Length(String value) {
+      int bytes = 0;
+      for (int offset = 0; offset < value.length(); ) {
+         int codePoint = value.codePointAt(offset);
+         offset += Character.charCount(codePoint);
+         bytes += utf8Bytes(codePoint);
+      }
+      return bytes;
+   }
+
+   private static String truncateUtf8(String value, int maxUtf8Bytes) {
+      StringBuilder truncated = new StringBuilder(value.length());
+      int bytes = 0;
+      for (int offset = 0; offset < value.length(); ) {
+         int codePoint = value.codePointAt(offset);
+         int length = utf8Bytes(codePoint);
+         if (bytes + length > maxUtf8Bytes) {
+            break;
+         }
+         truncated.appendCodePoint(codePoint);
+         bytes += length;
+         offset += Character.charCount(codePoint);
+      }
+      return truncated.toString();
+   }
+
+   private static int utf8Bytes(int codePoint) {
+      if (codePoint <= 0x7F) {
+         return 1;
+      }
+      if (codePoint <= 0x7FF) {
+         return 2;
+      }
+      if (codePoint <= 0xFFFF) {
+         return 3;
+      }
+      return 4;
    }
 
    // ---- package parts ----
@@ -546,18 +731,25 @@ public final class XlsxSupport {
       return true;
    }
 
-   private static void validateEntryName(String name) {
+   /**
+    * Reject any path spelling that could alias a dangerous part after normalization. Every segment
+    * must be a real name: {@code .}, {@code ..}, empty and repeated separators are all refused.
+    */
+   private static String validateEntryName(String name) {
       if (name == null || name.isBlank()) {
          throw new IllegalArgumentException("workbook has a blank ZIP entry name");
       }
       if (name.indexOf('\\') >= 0 || name.startsWith("/")) {
          throw new IllegalArgumentException("workbook has an unsafe ZIP entry name: " + name);
       }
-      for (String segment : name.split("/")) {
-         if ("..".equals(segment)) {
-            throw new IllegalArgumentException("workbook ZIP entry escapes its root: " + name);
+      String[] segments = name.split("/", -1);
+      for (String segment : segments) {
+         if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) {
+            throw new IllegalArgumentException(
+               "workbook ZIP entry has an unsafe normalized segment: " + name);
          }
       }
+      return name;
    }
 
    private static boolean isContentTypes(String name) {

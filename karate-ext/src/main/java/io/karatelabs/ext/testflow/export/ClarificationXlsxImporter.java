@@ -145,6 +145,10 @@ public final class ClarificationXlsxImporter {
          String note = literalText(cell(row, NOTE_COLUMN));
          if (!answer.isBlank()) {
             answers.add(new ResolutionBatch.Answer(id, answer, note));
+         } else if (!note.isBlank()) {
+            throw new IllegalArgumentException(
+               "产品核对问题表 row " + rowNumber
+                  + " has a note but no product answer; a note alone is not an answer");
          }
       }
       return new ResolutionBatch(answers);

@@ -63,8 +63,8 @@ public final class ResolutionService {
          logLines.add(logLine(request, resolvedId, nextReport.digest()));
          value = nextReport.value();
       }
+      persist(nextReport, logLines);
       report = nextReport;
-      persist(logLines);
       return report;
    }
 
@@ -100,10 +100,10 @@ public final class ResolutionService {
          logLines.add(importLogLine(answer, nextReport.digest()));
          value = nextReport.value();
       }
-      report = nextReport;
       if (!logLines.isEmpty()) {
-         persist(logLines);
+         persist(nextReport, logLines);
       }
+      report = nextReport;
       return report;
    }
 
@@ -115,6 +115,10 @@ public final class ResolutionService {
                                 ResolutionBatch.Answer answer) {
       String incoming = answer.productAnswer();
       if (incoming.isBlank()) {
+         if (nonBlank(answer.note())) {
+            throw new IllegalArgumentException(
+               "a note without a product answer is not an answer; provide the raw product answer");
+         }
          return false;
       }
       Map<String, Object> resolution = resolution(question);
@@ -340,30 +344,101 @@ public final class ResolutionService {
          && nonBlank(string(resolution.get("actor")));
    }
 
-   private void persist(List<Map<String, Object>> logLines) {
+   /**
+    * Publishes the candidate report and its audit line as one rollback-safe unit.
+    *
+    * <p>The candidate is serialized before any write, while the previous JSON, Markdown and log
+    * artifacts are snapshotted first. Any failure restores the exact prior artifact state (content
+    * and file/directory type) and rethrows the original exception. Rollback failures are attached as
+    * suppressed exceptions, never replacing the original failure. The in-memory report is only
+    * assigned by the caller after this method returns.</p>
+    */
+   private void persist(ClarificationReport candidate, List<Map<String, Object>> logLines) {
       if (workspace == null) {
          return;
       }
-      byte[] json = (Json.of(report.value()).toStringPretty() + "\n")
-         .getBytes(StandardCharsets.UTF_8);
-      workspace.replaceAtomic("clarification/clarification-report.json", json);
-      workspace.replaceAtomic("clarification/clarification-report.md",
-         report.markdown().getBytes(StandardCharsets.UTF_8));
+      String jsonPath = "clarification/clarification-report.json";
+      String markdownPath = "clarification/clarification-report.md";
+      String logPath = "clarification/resolutions.jsonl";
+      Map<String, ArtifactSnapshot> snapshots = new LinkedHashMap<>();
+      snapshots.put(jsonPath, ArtifactSnapshot.capture(workspace.resolve(jsonPath)));
+      snapshots.put(markdownPath, ArtifactSnapshot.capture(workspace.resolve(markdownPath)));
+      snapshots.put(logPath, ArtifactSnapshot.capture(workspace.resolve(logPath)));
 
-      StringBuilder log = new StringBuilder();
-      Path existing = workspace.resolve("clarification/resolutions.jsonl");
-      if (Files.isRegularFile(existing)) {
-         try {
-            log.append(Files.readString(existing, StandardCharsets.UTF_8));
-         } catch (java.io.IOException e) {
-            throw new java.io.UncheckedIOException("cannot read resolution log: " + existing, e);
+      try {
+         byte[] json = (Json.of(candidate.value()).toStringPretty() + "\n")
+            .getBytes(StandardCharsets.UTF_8);
+         workspace.replaceAtomic(jsonPath, json);
+         workspace.replaceAtomic(markdownPath,
+            candidate.markdown().getBytes(StandardCharsets.UTF_8));
+
+         StringBuilder log = new StringBuilder();
+         Path existing = workspace.resolve(logPath);
+         if (Files.isRegularFile(existing)) {
+            try {
+               log.append(Files.readString(existing, StandardCharsets.UTF_8));
+            } catch (java.io.IOException e) {
+               throw new java.io.UncheckedIOException(
+                  "cannot read resolution log: " + existing, e);
+            }
          }
+         for (Map<String, Object> line : logLines) {
+            log.append(Json.of(line).toString()).append('\n');
+         }
+         workspace.replaceAtomic(logPath, log.toString().getBytes(StandardCharsets.UTF_8));
+      } catch (RuntimeException | Error failure) {
+         for (ArtifactSnapshot snapshot : snapshots.values()) {
+            try {
+               snapshot.restore();
+            } catch (Throwable rollbackFailure) {
+               failure.addSuppressed(rollbackFailure);
+            }
+         }
+         throw failure;
       }
-      for (Map<String, Object> line : logLines) {
-         log.append(Json.of(line).toString()).append('\n');
+   }
+
+   /** Exact prior state of one durable artifact; directories are restored as directories. */
+   private record ArtifactSnapshot(Path path, boolean existed, boolean directory, byte[] bytes) {
+
+      static ArtifactSnapshot capture(Path path) {
+         boolean existed = Files.exists(path);
+         boolean directory = Files.isDirectory(path);
+         byte[] bytes = null;
+         if (existed && !directory) {
+            try {
+               bytes = Files.readAllBytes(path);
+            } catch (java.io.IOException e) {
+               throw new java.io.UncheckedIOException(
+                  "cannot snapshot artifact: " + path, e);
+            }
+         }
+         return new ArtifactSnapshot(path, existed, directory, bytes);
       }
-      workspace.replaceAtomic("clarification/resolutions.jsonl",
-         log.toString().getBytes(StandardCharsets.UTF_8));
+
+      void restore() throws java.io.IOException {
+         if (directory) {
+            if (!Files.isDirectory(path)) {
+               Files.deleteIfExists(path);
+               Files.createDirectories(path);
+            }
+            return;
+         }
+         if (!existed) {
+            Files.deleteIfExists(path);
+            return;
+         }
+         if (Files.isDirectory(path)) {
+            Files.deleteIfExists(path);
+         }
+         Path parent = path.getParent();
+         if (parent != null) {
+            Files.createDirectories(parent);
+         }
+         Files.write(path, bytes, java.nio.file.StandardOpenOption.CREATE,
+            java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
+            java.nio.file.StandardOpenOption.WRITE);
+      }
    }
 
    private static Map<String, Object> logLine(ResolutionRequest request, String resolvedQuestionId,

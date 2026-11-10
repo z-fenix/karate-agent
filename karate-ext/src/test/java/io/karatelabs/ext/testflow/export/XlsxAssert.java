@@ -8,8 +8,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -113,7 +115,7 @@ public final class XlsxAssert {
       return new String(entries(file).get(sheetPart(file, sheetName)), StandardCharsets.UTF_8);
    }
 
-   /** ARGB fill of the first styled cell in a row, or null when the row has no solid fill. */
+   /** Uniform ARGB fill across every populated cell in a row, or null when absent/mixed. */
    public static String rowFill(Path file, String sheetName, int row) {
       Map<String, byte[]> entries = entries(file);
       Document styles = parse(entries.get(stylesPart(entries)));
@@ -132,46 +134,52 @@ public final class XlsxAssert {
       }
       List<Element> xfs = elements(styles, "cellXfs");
       List<Element> xfList = xfs.isEmpty() ? List.of() : elements(xfs.get(0), "xf");
-      Map<Integer, Cell> cells = rowCells(file, sheetName, row);
-      for (Cell cell : cells.values()) {
-         if (cell.style() == null) {
-            continue;
-         }
-         int style = Integer.parseInt(cell.style());
-         if (style >= 0 && style < xfList.size()) {
-            String fillId = xfList.get(style).getAttribute("fillId");
-            if (fillId.isEmpty()) {
-               continue;
+      Set<String> rowFills = new LinkedHashSet<>();
+      for (Cell cell : rowCells(file, sheetName, row).values()) {
+         String fill = null;
+         if (cell.style() != null) {
+            int style = Integer.parseInt(cell.style());
+            if (style >= 0 && style < xfList.size()) {
+               String fillId = xfList.get(style).getAttribute("fillId");
+               if (!fillId.isEmpty()) {
+                  int index = Integer.parseInt(fillId);
+                  if (index >= 0 && index < fills.size()) {
+                     fill = fills.get(index);
+                  }
+               }
             }
-            int index = Integer.parseInt(fillId);
-            if (index >= 0 && index < fills.size()) {
-               return fills.get(index);
-            }
          }
+         rowFills.add(fill);
       }
-      return null;
+      return rowFills.size() == 1 ? rowFills.iterator().next() : null;
    }
 
-   /** True when every populated style for the row requests wrapped text. */
+   /** True when every populated cell in the row requests wrapped text. */
    public static boolean rowWraps(Path file, String sheetName, int row) {
       Map<String, byte[]> entries = entries(file);
       Document styles = parse(entries.get(stylesPart(entries)));
       List<Element> xfs = elements(styles, "cellXfs");
       List<Element> xfList = xfs.isEmpty() ? List.of() : elements(xfs.get(0), "xf");
-      boolean wrapped = false;
-      for (Cell cell : rowCells(file, sheetName, row).values()) {
-         if (cell.style() == null) {
-            continue;
-         }
-         int style = Integer.parseInt(cell.style());
-         if (style >= 0 && style < xfList.size()) {
-            for (Element alignment : elements(xfList.get(style), "alignment")) {
-               wrapped = "1".equals(alignment.getAttribute("wrapText"))
-                  || "true".equalsIgnoreCase(alignment.getAttribute("wrapText"));
+      Map<Integer, Cell> cells = rowCells(file, sheetName, row);
+      if (cells.isEmpty()) {
+         return false;
+      }
+      for (Cell cell : cells.values()) {
+         boolean wrapped = false;
+         if (cell.style() != null) {
+            int style = Integer.parseInt(cell.style());
+            if (style >= 0 && style < xfList.size()) {
+               for (Element alignment : elements(xfList.get(style), "alignment")) {
+                  wrapped = "1".equals(alignment.getAttribute("wrapText"))
+                     || "true".equalsIgnoreCase(alignment.getAttribute("wrapText"));
+               }
             }
          }
+         if (!wrapped) {
+            return false;
+         }
       }
-      return wrapped;
+      return true;
    }
 
    /** Count data rows after the four-row heading block that contain any non-blank value. */

@@ -10,12 +10,14 @@ import io.karatelabs.ext.testflow.design.GroupedCases;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -199,6 +201,35 @@ public class TestCaseXlsxExporterTest {
 
       assertThrows(IllegalArgumentException.class,
          () -> exporter.write(grouped, file));
+   }
+
+   @Test
+   public void candidateSheetLabelDoesNotClaimApproval() throws Exception {
+      Path file = export(new CaseGrouper().group(DesignFixtures.baseCases()), "labels.xlsx");
+
+      String formal = XlsxAssert.cellText(file, "正式用例", 2, 1);
+      String candidate = XlsxAssert.cellText(file, "候选用例", 2, 1);
+      assertTrue(formal, formal.contains("已批准"));
+      assertTrue(candidate, candidate.contains("候选"));
+      assertFalse(candidate, candidate.contains("已批准"));
+   }
+
+   @Test
+   public void existingArtifactIsNeverOverwrittenAndNoTempFileRemains() throws Exception {
+      GroupedCases grouped = new CaseGrouper().group(DesignFixtures.baseCases());
+      Path dir = temp.newFolder("existing").toPath().toRealPath();
+      Path existing = dir.resolve("test-cases.xlsx");
+      Files.writeString(existing, "keep-me", java.nio.charset.StandardCharsets.UTF_8);
+
+      ArtifactRef ref = new TestCaseXlsxExporter().write(grouped, dir);
+
+      assertEquals("test-cases-1.xlsx", Path.of(ref.path()).getFileName().toString());
+      assertEquals("keep-me", Files.readString(existing,
+         java.nio.charset.StandardCharsets.UTF_8));
+      try (Stream<Path> files = Files.list(dir)) {
+         assertFalse(files.map(path -> path.getFileName().toString())
+            .anyMatch(name -> name.startsWith(".xlsx-") && name.endsWith(".tmp")));
+      }
    }
 
    private Path export(GroupedCases grouped, String name) throws Exception {

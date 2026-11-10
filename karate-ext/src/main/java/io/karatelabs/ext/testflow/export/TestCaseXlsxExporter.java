@@ -76,17 +76,19 @@ public final class TestCaseXlsxExporter {
          }
       }
       return new XlsxSupport.Workbook(List.of(
-         caseSheet(FORMAL_SHEET, "正式用例", formal),
-         caseSheet(CANDIDATE_SHEET, "候选用例", candidate),
+         caseSheet(FORMAL_SHEET, true, formal),
+         caseSheet(CANDIDATE_SHEET, false, candidate),
          analysisSheet(groupedCases.analysis())));
    }
 
-   private XlsxSupport.Sheet caseSheet(String sheetName, String label,
+   private XlsxSupport.Sheet caseSheet(String sheetName, boolean approved,
                                        List<CanonicalCase> cases) {
       List<XlsxSupport.Row> rows = new ArrayList<>();
       rows.add(XlsxSupport.row(XlsxSupport.STYLE_TITLE, sheetName));
       rows.add(XlsxSupport.row(XlsxSupport.STYLE_SUBTITLE,
-         "来源：已批准 canonical cases　共 " + cases.size() + " 条"));
+         approved
+            ? "来源：已批准 canonical cases　共 " + cases.size() + " 条"
+            : "来源：未批准候选 canonical cases　共 " + cases.size() + " 条"));
       rows.add(XlsxSupport.row(XlsxSupport.STYLE_SUBTITLE,
          "说明：外部八列契约；gap、证据和追踪信息保留在 canonical sidecar，不在此处扩展列。"));
       rows.add(XlsxSupport.row(XlsxSupport.STYLE_HEADER,

@@ -4,9 +4,11 @@ import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
 import io.karatelabs.ext.testflow.clarification.ClarificationReport;
 import io.karatelabs.ext.testflow.clarification.ResolutionBatch;
+import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
 import io.karatelabs.ext.testflow.clarification.ResolutionService;
 import io.karatelabs.ext.testflow.core.ArtifactLimits;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
+import io.karatelabs.ext.testflow.core.Workspace;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -14,8 +16,12 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
+import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -24,6 +30,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -264,9 +271,11 @@ public class ClarificationXlsxTest {
    @Test
    public void importerRejectsEncryptedOrNonZipInput() throws Exception {
       Path ole = temp.newFile("encrypted.xlsx").toPath();
-      Files.write(ole, new byte[]{(byte) 0xD0, (byte) 0xCF, 0x11, (byte) 0xE0, 1, 2, 3, 4});
-      assertThrows(IllegalArgumentException.class,
+      Files.write(ole, new byte[]{(byte) 0xD0, (byte) 0xCF, 0x11, (byte) 0xE0,
+         (byte) 0xA1, (byte) 0xB1, 0x1A, (byte) 0xE1, 1, 2, 3, 4});
+      IllegalArgumentException oleFailure = assertThrows(IllegalArgumentException.class,
          () -> new ClarificationXlsxImporter().read(ole));
+      assertTrue(oleFailure.getMessage(), oleFailure.getMessage().contains("OLE"));
 
       Path junk = temp.newFile("junk.xlsx").toPath();
       Files.writeString(junk, "not a zip", StandardCharsets.UTF_8);
@@ -372,6 +381,165 @@ public class ClarificationXlsxTest {
          () -> exporter.write(reportWithQuestions(), file));
    }
 
+   @Test
+   public void importAnswersPersistFailureRestoresMemoryAndDurableArtifacts() throws Exception {
+      Workspace workspace = Workspace.create(
+         temp.newFolder("rollback-import").toPath(), "flow-import");
+      Seeded seeded = seedDurableArtifacts(workspace);
+      ClarificationReport before = ClarificationReport.from(ClarificationFixtures.openP0());
+      ResolutionService resolutions = new ResolutionService(workspace, before);
+
+      RuntimeException failure = assertThrows(RuntimeException.class,
+         () -> resolutions.importAnswers(new ResolutionBatch(List.of(
+            new ResolutionBatch.Answer("Q001", "imported answer", "")))));
+
+      assertTrue(failure.getMessage(), failure.getMessage().contains("resolutions.jsonl"));
+      assertEquals(before.digest(), resolutions.report().digest());
+      assertDurableStateRestored(workspace, seeded);
+   }
+
+   @Test
+   public void resolvePersistFailureRestoresMemoryAndDurableArtifacts() throws Exception {
+      Workspace workspace = Workspace.create(
+         temp.newFolder("rollback-resolve").toPath(), "flow-resolve");
+      Seeded seeded = seedDurableArtifacts(workspace);
+      ClarificationReport before = ClarificationReport.from(ClarificationFixtures.openP0());
+      ResolutionService resolutions = new ResolutionService(workspace, before);
+
+      RuntimeException failure = assertThrows(RuntimeException.class,
+         () -> resolutions.resolve(ResolutionRequest.confirm(
+            "Q001", "主管可删除", "产品纪要 C-017", "tester")));
+
+      assertTrue(failure.getMessage(), failure.getMessage().contains("resolutions.jsonl"));
+      assertEquals(before.digest(), resolutions.report().digest());
+      assertDurableStateRestored(workspace, seeded);
+   }
+
+   @Test
+   public void importerRejectsLocalCentralNameMismatch() throws Exception {
+      Path valid = export(ClarificationFixtures.zeroQuestions(), "mismatch-source.xlsx");
+      Path patched = temp.newFile("local-name-mismatch.xlsx").toPath();
+      patchLocalName(valid, patched, "xl/styles.xml", "xl/sty1es.xml");
+
+      IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+         () -> new ClarificationXlsxImporter().read(patched));
+      assertTrue(failure.getMessage(), failure.getMessage().contains("local header"));
+   }
+
+   @Test
+   public void importerRejectsLocalCentralSizeMismatch() throws Exception {
+      Path stored = temp.newFile("stored-source.xlsx").toPath();
+      writeStoredZip(stored, List.of(
+         entry("[Content_Types].xml", "<Types/>"),
+         entry("xl/workbook.xml", "<workbook/>")));
+      Path patched = temp.newFile("local-size-mismatch.xlsx").toPath();
+      patchLocalUncompressedSize(stored, patched, "xl/workbook.xml", 999);
+
+      assertThrows(IllegalArgumentException.class,
+         () -> new ClarificationXlsxImporter().read(patched));
+   }
+
+   @Test
+   public void importerRejectsDuplicateCentralDirectoryEntries() throws Exception {
+      Path file = temp.newFile("duplicate-central.xlsx").toPath();
+      writeArchive(file, List.of(
+         entry("[Content_Types].xml", "<Types/>"),
+         entry("[Content_Types].xml", "<Types/>"),
+         entry("xl/workbook.xml", "<workbook/>")));
+
+      IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+         () -> new ClarificationXlsxImporter().read(file));
+      assertTrue(failure.getMessage(), failure.getMessage().toLowerCase(
+         java.util.Locale.ROOT).contains("duplicate"));
+   }
+
+   @Test
+   public void importerRejectsDangerousNormalizedPathAliases() throws Exception {
+      for (String dangerous : List.of(
+            "xl/./externalLinks/link.xml",
+            "xl//externalLinks/link.xml")) {
+         Path file = temp.newFile("alias-" + System.nanoTime() + ".xlsx").toPath();
+         writeArchive(file, List.of(
+            entry("[Content_Types].xml", "<Types/>"),
+            entry("xl/workbook.xml", "<workbook/>"),
+            entry(dangerous, "<externalLink/>")));
+         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+            () -> new ClarificationXlsxImporter().read(file));
+         assertTrue(failure.getMessage(), failure.getMessage().contains("segment"));
+      }
+   }
+
+   @Test
+   public void noteOnlyProductInputIsRejectedAndNotesWithAnswersSurvive() throws Exception {
+      Path noteOnly = workbook("产品核对问题表", "需求澄清摘要", QUESTION_HEADERS,
+         List.<String[]>of(questionRow("Q001", "", "only a note")), false);
+      IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+         () -> new ClarificationXlsxImporter().read(noteOnly));
+      assertTrue(failure.getMessage(), failure.getMessage().contains("note"));
+
+      Path answered = workbook("产品核对问题表", "需求澄清摘要", QUESTION_HEADERS,
+         List.<String[]>of(questionRow("Q001", "answer", "important note")), false);
+      ResolutionBatch batch = new ClarificationXlsxImporter().read(answered);
+      assertEquals("important note", batch.resolution("Q001").note());
+
+      ResolutionService resolutions = new ResolutionService(
+         ClarificationReport.from(ClarificationFixtures.openP0()));
+      ClarificationReport imported = resolutions.importAnswers(batch);
+      assertEquals("answer", imported.question("Q001").productAnswer());
+      assertEquals("important note", imported.question("Q001").note());
+      assertEquals("answered", imported.question("Q001").resolutionStatus());
+   }
+
+   @Test
+   public void derivedFileNamesBudgetUtf8BytesAndPreserveSafeAscii() throws Exception {
+      Map<String, Object> raw = ClarificationFixtures.baseReport();
+      cast(raw.get("report_meta")).put("requirement_name", "需求" + "测".repeat(200));
+      ClarificationReport report = ClarificationReport.from(raw);
+      Path dir = temp.newFolder("utf8-names").toPath().toRealPath();
+
+      ArtifactRef first = new ClarificationXlsxExporter().write(report, dir);
+      ArtifactRef second = new ClarificationXlsxExporter().write(report, dir);
+      for (ArtifactRef ref : List.of(first, second)) {
+         Path path = Path.of(ref.path());
+         String fileName = path.getFileName().toString();
+         assertTrue(fileName, fileName.getBytes(StandardCharsets.UTF_8).length <= 255);
+         assertTrue(fileName, fileName.endsWith(".xlsx"));
+         assertFalse(fileName, fileName.contains(".."));
+         assertTrue(Files.isRegularFile(path));
+      }
+      assertNotEquals(first.path(), second.path());
+
+      Map<String, Object> ascii = ClarificationFixtures.baseReport();
+      cast(ascii.get("report_meta")).put("requirement_name", "order-service");
+      ArtifactRef asciiRef = new ClarificationXlsxExporter().write(
+         ClarificationReport.from(ascii), dir);
+      assertEquals("需求澄清问题表_order-service.xlsx",
+         Path.of(asciiRef.path()).getFileName().toString());
+   }
+
+   @Test
+   public void styleAssertionsAggregateEveryPopulatedCell() throws IOException {
+      Path file = temp.newFile("aggregate-styles.xlsx").toPath();
+      XlsxSupport.Workbook workbook = new XlsxSupport.Workbook(List.of(
+         new XlsxSupport.Sheet("样式", 0, List.of(
+            new XlsxSupport.Row(List.of(
+               new XlsxSupport.Cell("a", XlsxSupport.STYLE_WARNING),
+               new XlsxSupport.Cell("b", XlsxSupport.STYLE_WRAP))),
+            new XlsxSupport.Row(List.of(
+               new XlsxSupport.Cell("a", XlsxSupport.STYLE_NORMAL),
+               new XlsxSupport.Cell("b", XlsxSupport.STYLE_WRAP))),
+            new XlsxSupport.Row(List.of(
+               new XlsxSupport.Cell("a", XlsxSupport.STYLE_WARNING),
+               new XlsxSupport.Cell("b", XlsxSupport.STYLE_WARNING)))),
+            List.of(10.0, 10.0), null, List.of())));
+      XlsxSupport.writeAtomic(file, XlsxSupport.write(workbook), ArtifactLimits.defaults());
+
+      assertNull(XlsxAssert.rowFill(file, "样式", 1));
+      assertTrue(XlsxAssert.rowWraps(file, "样式", 1));
+      assertFalse(XlsxAssert.rowWraps(file, "样式", 2));
+      assertEquals(XlsxSupport.WARNING_FILL, XlsxAssert.rowFill(file, "样式", 3));
+   }
+
    private ClarificationReport reportWithQuestions() {
       Map<String, Object> report = ClarificationFixtures.baseReport();
       report.put("admission", ClarificationFixtures.admission(
@@ -426,8 +594,133 @@ public class ClarificationXlsxTest {
    }
 
    private static String[] questionRow(String id, String answer) {
+      return questionRow(id, answer, "");
+   }
+
+   private static String[] questionRow(String id, String answer, String note) {
       return new String[]{id, "展示", "列表为空时展示什么？", "订单列表", "P1",
-         "非阻断", answer, ""};
+         "非阻断", answer, note};
+   }
+
+   private static Seeded seedDurableArtifacts(Workspace workspace) throws IOException {
+      byte[] json = "seed-json\n".getBytes(StandardCharsets.UTF_8);
+      byte[] markdown = "seed-markdown\n".getBytes(StandardCharsets.UTF_8);
+      workspace.replaceAtomic("clarification/clarification-report.json", json);
+      workspace.replaceAtomic("clarification/clarification-report.md", markdown);
+      Path log = workspace.resolve("clarification/resolutions.jsonl");
+      Files.createDirectories(log);
+      Files.writeString(log.resolve("sentinel.txt"), "audit-before\n",
+         StandardCharsets.UTF_8);
+      return new Seeded(json, markdown);
+   }
+
+   private static void assertDurableStateRestored(Workspace workspace, Seeded seeded)
+      throws IOException {
+      assertArrayEquals(seeded.json(), Files.readAllBytes(
+         workspace.resolve("clarification/clarification-report.json")));
+      assertArrayEquals(seeded.markdown(), Files.readAllBytes(
+         workspace.resolve("clarification/clarification-report.md")));
+      Path log = workspace.resolve("clarification/resolutions.jsonl");
+      assertTrue(Files.isDirectory(log));
+      assertEquals("audit-before\n", Files.readString(log.resolve("sentinel.txt"),
+         StandardCharsets.UTF_8));
+      try (Stream<Path> files = Files.list(workspace.resolve("clarification"))) {
+         assertFalse(files.map(path -> path.getFileName().toString())
+            .anyMatch(name -> name.startsWith(".") && name.endsWith(".tmp")));
+      }
+   }
+
+   private static void patchLocalName(Path source, Path target, String from, String to)
+      throws IOException {
+      if (from.getBytes(StandardCharsets.UTF_8).length
+            != to.getBytes(StandardCharsets.UTF_8).length) {
+         throw new IllegalArgumentException("patched local names must have equal byte length");
+      }
+      byte[] bytes = Files.readAllBytes(source);
+      byte[] fromBytes = from.getBytes(StandardCharsets.UTF_8);
+      byte[] toBytes = to.getBytes(StandardCharsets.UTF_8);
+      int index = indexOf(bytes, fromBytes);
+      if (index < 0) {
+         throw new IllegalArgumentException("local header name not found: " + from);
+      }
+      System.arraycopy(toBytes, 0, bytes, index, toBytes.length);
+      Files.write(target, bytes);
+   }
+
+   private static void patchLocalUncompressedSize(Path source, Path target, String name,
+                                                  int size) throws IOException {
+      byte[] bytes = Files.readAllBytes(source);
+      int nameIndex = indexOf(bytes, name.getBytes(StandardCharsets.UTF_8));
+      int header = nameIndex - 30;
+      if (nameIndex < 0 || header < 0 || intAt(bytes, header) != 0x04034b50) {
+         throw new IllegalArgumentException("local header not found for " + name);
+      }
+      bytes[header + 22] = (byte) (size & 0xFF);
+      bytes[header + 23] = (byte) ((size >>> 8) & 0xFF);
+      bytes[header + 24] = (byte) ((size >>> 16) & 0xFF);
+      bytes[header + 25] = (byte) ((size >>> 24) & 0xFF);
+      Files.write(target, bytes);
+   }
+
+   private static int intAt(byte[] bytes, int offset) {
+      return (bytes[offset] & 0xFF)
+         | ((bytes[offset + 1] & 0xFF) << 8)
+         | ((bytes[offset + 2] & 0xFF) << 16)
+         | ((bytes[offset + 3] & 0xFF) << 24);
+   }
+
+   private static int indexOf(byte[] haystack, byte[] needle) {
+      for (int index = 0; index <= haystack.length - needle.length; index++) {
+         boolean match = true;
+         for (int offset = 0; offset < needle.length; offset++) {
+            if (haystack[index + offset] != needle[offset]) {
+               match = false;
+               break;
+            }
+         }
+         if (match) {
+            return index;
+         }
+      }
+      return -1;
+   }
+
+   private static Map.Entry<String, byte[]> entry(String name, String content) {
+      return Map.entry(name, content.getBytes(StandardCharsets.UTF_8));
+   }
+
+   private static void writeArchive(Path file, List<Map.Entry<String, byte[]>> entries)
+      throws IOException {
+      try (ZipArchiveOutputStream zip = new ZipArchiveOutputStream(file.toFile())) {
+         for (Map.Entry<String, byte[]> entry : entries) {
+            ZipArchiveEntry value = new ZipArchiveEntry(entry.getKey());
+            zip.putArchiveEntry(value);
+            zip.write(entry.getValue());
+            zip.closeArchiveEntry();
+         }
+      }
+   }
+
+   private static void writeStoredZip(Path file, List<Map.Entry<String, byte[]>> entries)
+      throws IOException {
+      try (ZipArchiveOutputStream zip = new ZipArchiveOutputStream(file.toFile())) {
+         for (Map.Entry<String, byte[]> entry : entries) {
+            byte[] data = entry.getValue();
+            CRC32 crc = new CRC32();
+            crc.update(data);
+            ZipArchiveEntry value = new ZipArchiveEntry(entry.getKey());
+            value.setMethod(ZipEntry.STORED);
+            value.setSize(data.length);
+            value.setCompressedSize(data.length);
+            value.setCrc(crc.getValue());
+            zip.putArchiveEntry(value);
+            zip.write(data);
+            zip.closeArchiveEntry();
+         }
+      }
+   }
+
+   private record Seeded(byte[] json, byte[] markdown) {
    }
 
    private static ArtifactLimits limits(int maxFiles, long maxWorkbookBytes, int ratio) {
