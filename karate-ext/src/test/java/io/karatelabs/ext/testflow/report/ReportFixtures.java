@@ -156,10 +156,11 @@ public final class ReportFixtures {
             Sha256.a(evidence), evidence.length);
          ArtifactRef secondRef = new ArtifactRef("runs/run-green-2/evidence.json",
             Sha256.a(evidence), evidence.length);
-         byte[] nativeBytes = "{\"events\":[]}\n".getBytes(StandardCharsets.UTF_8);
-         ArtifactRef nativeOne = new ArtifactRef("runs/run-green-1/karate-json/karate-events.jsonl",
+         byte[] nativeBytes = "<!DOCTYPE html><html><body>native</body></html>\n"
+            .getBytes(StandardCharsets.UTF_8);
+         ArtifactRef nativeOne = new ArtifactRef("runs/run-green-1/karate-summary.html",
             Sha256.a(nativeBytes), nativeBytes.length);
-         ArtifactRef nativeTwo = new ArtifactRef("runs/run-green-2/karate-json/karate-events.jsonl",
+         ArtifactRef nativeTwo = new ArtifactRef("runs/run-green-2/karate-summary.html",
             Sha256.a(nativeBytes), nativeBytes.length);
          workspace.replaceAtomic(nativeOne.path(), nativeBytes);
          workspace.replaceAtomic(nativeTwo.path(), nativeBytes);

@@ -263,6 +263,75 @@ public final class ApprovalService {
    }
 
    /**
+    * Read-only T currency check that also works after {@code COMPLETED}/{@code FAILED}. It
+    * recomputes the exact T definition from the current canonical cases and approval policy and
+    * compares it with the record; it never mutates the terminal flow.
+    */
+   public boolean isCurrentCasesReadOnly(ApprovalRecord approval) {
+      Objects.requireNonNull(approval, "approval");
+      if (!ApprovalRecord.KIND_CASES.equals(approval.kind())) {
+         return false;
+      }
+      String flowId = flowIdFor(approval.approvalId(), "cases");
+      if (flowId == null) {
+         return false;
+      }
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      FlowStore store = new FlowStore(workspace);
+      try {
+         return store.withLock(() -> isCurrentCasesReadOnlyLocked(workspace, flowId, approval));
+      } catch (RuntimeException e) {
+         return false;
+      } catch (Exception e) {
+         return false;
+      }
+   }
+
+   private boolean isCurrentCasesReadOnlyLocked(Workspace workspace, String flowId,
+                                                ApprovalRecord approval) {
+      TestFlowSnapshot flow = new FlowStore(workspace).load();
+      if (flow.mode() == TestFlowMode.ANALYSIS) {
+         return false;
+      }
+      ApprovalRecord persisted = casesApproval(flowId);
+      if (persisted == null || !persisted.equals(approval)) {
+         return false;
+      }
+      if (!snapshotIntact(workspace, approval)) {
+         return false;
+      }
+      Path recordPath = workspace.resolve("approvals/cases-" + approval.approvalId() + ".json");
+      Map<String, Object> record;
+      try {
+         record = parseObject(Files.readAllBytes(recordPath), recordPath);
+      } catch (IOException | RuntimeException e) {
+         return false;
+      }
+      ApprovalRecord requirements = requirementsApproval(flowId);
+      if (requirements == null) {
+         return false;
+      }
+      String currentRequirements;
+      try {
+         currentRequirements = ApprovalDigest.requirements(workspace).digest();
+      } catch (RuntimeException e) {
+         return false;
+      }
+      if (!requirements.digest().equals(currentRequirements)) {
+         return false;
+      }
+      try {
+         List<String> selected = strings(record.get("selectedCaseIds"));
+         CaseApprovalRequest.ExecutionPolicy policy =
+            policyFromMap(asMap(record.get("executionPolicy")));
+         return buildTDefinition(workspace, selected, policy, true).digest()
+            .equals(approval.digest());
+      } catch (ApprovalRequiredException | RuntimeException e) {
+         return false;
+      }
+   }
+
+   /**
     * Invalidates a stale T approval and returns the flow to {@code AUDITING}; when the R definition
     * also changed the flow returns to {@code CLARIFYING}. Used by {@code resume} and never by a
     * read-only stage.
@@ -450,8 +519,16 @@ public final class ApprovalService {
    private TDefinition buildTDefinition(Workspace workspace, List<String> selectedCaseIds,
                                         CaseApprovalRequest.ExecutionPolicy policy)
       throws ApprovalRequiredException {
+      return buildTDefinition(workspace, selectedCaseIds, policy, false);
+   }
+
+   private TDefinition buildTDefinition(Workspace workspace, List<String> selectedCaseIds,
+                                        CaseApprovalRequest.ExecutionPolicy policy,
+                                        boolean allowTerminal)
+      throws ApprovalRequiredException {
       TestFlowSnapshot flow = new FlowStore(workspace).load();
-      if (flow.mode() == TestFlowMode.ANALYSIS || flow.state().isTerminal()) {
+      if (flow.mode() == TestFlowMode.ANALYSIS
+         || (!allowTerminal && flow.state().isTerminal())) {
          throw new ApprovalRequiredException(
             "a " + flow.mode().name() + "/" + flow.state().name()
                + " flow cannot carry a T definition");

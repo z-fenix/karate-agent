@@ -1,9 +1,7 @@
 package io.karatelabs.ext.testflow.execution;
 
 import io.karatelabs.common.Json;
-import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
-import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
 import java.io.IOException;
@@ -19,17 +17,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Stream;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Persisted approved per-case automation expectations used by read-only report/Bug verification.
  *
  * <p>Task 3 persists {@code automation/manifest.json} when the authoring channel publishes the
- * approved manifest set; when that legacy sidecar is absent, Task 4's persisted
+ * approved manifest set; when that sidecar is absent, Task 4's persisted
  * {@code automation/validation/static-checklist.json} plus its runner dry-run evidence is the
- * approved mapping. Expected source/case digests and required scenario/assertion IDs are never
- * taken from the run being reported.</p>
+ * approved mapping. Every unit is retained (1:N case-to-unit), all units must be current and
+ * verified, and expected digests/mappings are never taken from the run being reported.</p>
  */
 public final class ApprovedEvidenceIndex {
 
@@ -39,6 +36,8 @@ public final class ApprovedEvidenceIndex {
    public static final String DRY_RUN_DIRECTORY = "automation/validation/dry-runs";
 
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
+   private static final Set<String> VERIFIED = Set.of(
+      AutomationManifest.VERIFIED_GREEN, AutomationManifest.VALIDATED_PRODUCT_RED);
 
    private final Map<String, CaseExpectation> byCase;
    private final List<String> issues;
@@ -79,10 +78,25 @@ public final class ApprovedEvidenceIndex {
       return issues;
    }
 
-   /**
-    * Exact approved expectation for one case. {@code available=false} means the report/Bug path
-    * must stay pending/incomplete rather than trusting the run's own claims.
-    */
+   /** One verified automation unit for an approved case. */
+   public record UnitExpectation(
+      String scriptRef,
+      String sourceDigest,
+      List<String> scenarioStableIds,
+      List<String> assertionIds,
+      String technicalValidation
+   ) {
+      public UnitExpectation {
+         scriptRef = text(scriptRef);
+         sourceDigest = text(sourceDigest);
+         scenarioStableIds = List.copyOf(scenarioStableIds == null ? List.of()
+            : scenarioStableIds);
+         assertionIds = List.copyOf(assertionIds == null ? List.of() : assertionIds);
+         technicalValidation = text(technicalValidation);
+      }
+   }
+
+   /** Exact approved expectations, possibly spanning multiple automation units. */
    public record CaseExpectation(
       String caseId,
       String approvedCaseDigest,
@@ -91,6 +105,7 @@ public final class ApprovedEvidenceIndex {
       List<String> assertionIds,
       String scriptRef,
       String eligibility,
+      List<UnitExpectation> units,
       boolean available,
       List<String> issues
    ) {
@@ -99,12 +114,27 @@ public final class ApprovedEvidenceIndex {
          scenarioStableIds = List.copyOf(scenarioStableIds == null ? List.of()
             : scenarioStableIds);
          assertionIds = List.copyOf(assertionIds == null ? List.of() : assertionIds);
+         units = List.copyOf(units == null ? List.of() : units);
          issues = List.copyOf(issues == null ? List.of() : issues);
       }
 
-      public static CaseExpectation unavailable(String caseId, String issue) {
-         return new CaseExpectation(caseId, "", "", List.of(), List.of(), "", "", false,
-            List.of(issue));
+      /**
+       * Resolve the approved unit for a link/draft. Matching prefers the exact scriptRef and then
+       * the exact source digest; ambiguous or absent matches fail closed.
+       */
+      public UnitExpectation unitFor(String scriptRef, String sourceDigest) {
+         List<UnitExpectation> matches = new ArrayList<>();
+         for (UnitExpectation unit : units) {
+            if (!text(scriptRef).isBlank() && !unit.scriptRef().equals(scriptRef)) {
+               continue;
+            }
+            if (!text(sourceDigest).isBlank()
+               && !unit.sourceDigest().equals(sourceDigest)) {
+               continue;
+            }
+            matches.add(unit);
+         }
+         return matches.size() == 1 ? matches.get(0) : null;
       }
    }
 
@@ -128,7 +158,8 @@ public final class ApprovedEvidenceIndex {
          issues.add("approved-manifest.schema");
          return false;
       }
-      // A manifest set is authoritative; every selected case must be present and exact.
+      Map<String, List<UnitExpectation>> units = new LinkedHashMap<>();
+      Map<String, List<String>> gaps = new LinkedHashMap<>();
       for (Object element : manifests) {
          if (!(element instanceof Map<?, ?> map)) {
             issues.add("approved-manifest.entry");
@@ -141,33 +172,53 @@ public final class ApprovedEvidenceIndex {
             issues.add("approved-manifest.entry.invalid");
             continue;
          }
-         CanonicalCase canonical = cases.get(manifest.caseId());
-         if (canonical == null || !selected.contains(manifest.caseId())) {
-            issues.add("approved-manifest.unselected:" + manifest.caseId());
+         String caseId = manifest.caseId();
+         if (!selected.contains(caseId)) {
+            issues.add("approved-manifest.unselected:" + caseId);
             continue;
          }
-         String digest = AutomationManifest.caseDigest(canonical);
-         List<String> gaps = new ArrayList<>();
-         if (!digest.equals(manifest.approvedCaseDigest())) {
-            gaps.add("approved-case.revised");
+         CanonicalCase canonical = cases.get(caseId);
+         if (canonical == null) {
+            issues.add("approved-manifest.case-missing:" + caseId);
+            continue;
          }
-         if (manifest.sourceDigest().isBlank()) {
-            gaps.add("approved-source.missing");
+         List<String> caseGaps = gaps.computeIfAbsent(caseId, key -> new ArrayList<>());
+         String currentDigest = AutomationManifest.caseDigest(canonical);
+         if (!currentDigest.equals(manifest.approvedCaseDigest())) {
+            caseGaps.add("approved-case.revised");
+         }
+         if (manifest.sourceDigest().isBlank() || manifest.scriptRef().isBlank()) {
+            caseGaps.add("approved-source.missing");
          }
          if (manifest.scenarioStableIds().isEmpty()) {
-            gaps.add("approved-scenario.missing");
+            caseGaps.add("approved-scenario.missing");
          }
          if (manifest.assertionIds().isEmpty()) {
-            gaps.add("approved-assertion.missing");
+            caseGaps.add("approved-assertion.missing");
          }
-         byCase.put(manifest.caseId(), new CaseExpectation(manifest.caseId(), digest,
-            manifest.sourceDigest(), manifest.scenarioStableIds(), manifest.assertionIds(),
-            manifest.scriptRef(), "", gaps.isEmpty(), gaps));
+         if (!VERIFIED.contains(manifest.technicalValidation())
+            || AutomationManifest.NOT_IMPLEMENTED.equals(manifest.automationStatus())) {
+            caseGaps.add("approved-unit.not-verified");
+         }
+         if (!caseGaps.isEmpty()) {
+            continue;
+         }
+         units.computeIfAbsent(caseId, key -> new ArrayList<>())
+            .add(new UnitExpectation(manifest.scriptRef(), manifest.sourceDigest(),
+               manifest.scenarioStableIds(), manifest.assertionIds(),
+               manifest.technicalValidation()));
       }
       for (String caseId : selected) {
-         if (!byCase.containsKey(caseId)) {
+         List<UnitExpectation> caseUnits = units.getOrDefault(caseId, List.of());
+         List<String> caseGaps = gaps.getOrDefault(caseId, List.of());
+         if (caseUnits.isEmpty()) {
             issues.add("approved-manifest.case-missing:" + caseId);
+            byCase.put(caseId, expectation(caseId, cases.get(caseId), "", List.of(),
+               caseGaps.isEmpty() ? List.of("approved-unit.missing") : caseGaps, ""));
+            continue;
          }
+         byCase.put(caseId, expectation(caseId, cases.get(caseId), "", caseUnits,
+            caseGaps, ""));
       }
       return true;
    }
@@ -205,21 +256,25 @@ public final class ApprovedEvidenceIndex {
          if (canonical == null) {
             continue;
          }
+         String currentDigest = AutomationManifest.caseDigest(canonical);
          String eligibility = string(map.get("eligibility"));
-         List<String> scenarios = new ArrayList<>();
-         List<String> assertions = new ArrayList<>();
-         Set<String> sourceDigests = new LinkedHashSet<>();
+         List<UnitExpectation> units = new ArrayList<>();
          List<String> gaps = new ArrayList<>();
-         if (map.get("units") instanceof List<?> units) {
-            for (Object unitElement : units) {
+         if (map.get("units") instanceof List<?> unitList) {
+            for (Object unitElement : unitList) {
                if (!(unitElement instanceof Map<?, ?> unit)) {
                   continue;
                }
+               String scriptRef = string(unit.get("scriptRef"));
                String sourceDigest = string(unit.get("sourceDigest"));
-               if (!sourceDigest.isBlank()) {
-                  sourceDigests.add(sourceDigest);
-               }
+               String technicalStatus = string(unit.get("technicalStatus"));
                String dryRunRunId = string(unit.get("dryRunRunId"));
+               if (scriptRef.isBlank() || sourceDigest.isBlank()) {
+                  gaps.add("approved-source.missing");
+               }
+               if (!VERIFIED.contains(technicalStatus)) {
+                  gaps.add("approved-unit.not-verified");
+               }
                if (dryRunRunId.isBlank()) {
                   if (!StaticEligibility.UNIMPLEMENTED.equals(eligibility)) {
                      gaps.add("approved-dry-run.missing");
@@ -227,43 +282,86 @@ public final class ApprovedEvidenceIndex {
                   continue;
                }
                RunEvidence evidence = readDryRun(workspace, caseId, dryRunRunId, sourceDigest,
-                  gaps, issues);
+                  currentDigest, gaps, issues);
                if (evidence != null) {
+                  List<String> scenarios = new ArrayList<>();
+                  List<String> assertions = new ArrayList<>();
                   for (RunEvidence.Unit value : evidence.selectedUnits()) {
-                     if (value.selected() && !value.scenarioStableId().isBlank()
+                     if (!value.selected()) {
+                        continue;
+                     }
+                     if (!value.caseId().isBlank() && !value.caseId().equals(caseId)) {
+                        gaps.add("approved-dry-run.case-mismatch");
+                     }
+                     if (!value.scenarioStableId().isBlank()
                         && !scenarios.contains(value.scenarioStableId())) {
                         scenarios.add(value.scenarioStableId());
                      }
-                     if (value.selected()) {
-                        for (String assertionId : value.assertionIds()) {
-                           if (!assertions.contains(assertionId)) {
-                              assertions.add(assertionId);
-                           }
+                     for (String assertionId : value.assertionIds()) {
+                        if (!assertions.contains(assertionId)) {
+                           assertions.add(assertionId);
                         }
                      }
+                  }
+                  if (scenarios.isEmpty() || assertions.isEmpty()) {
+                     gaps.add("approved-dry-run.mapping-missing");
+                  } else {
+                     units.add(new UnitExpectation(scriptRef, sourceDigest, scenarios, assertions,
+                        technicalStatus));
                   }
                }
             }
          }
-         if (sourceDigests.size() > 1) {
-            gaps.add("approved-source.conflict");
-         }
-         if (scenarios.isEmpty() && !StaticEligibility.UNIMPLEMENTED.equals(eligibility)) {
-            gaps.add("approved-scenario.missing");
-         }
-         if (assertions.isEmpty() && !StaticEligibility.UNIMPLEMENTED.equals(eligibility)) {
-            gaps.add("approved-assertion.missing");
-         }
-         String digest = AutomationManifest.caseDigest(canonical);
-         String source = sourceDigests.size() == 1 ? sourceDigests.iterator().next() : "";
-         byCase.put(caseId, new CaseExpectation(caseId, digest, source, scenarios, assertions,
-            "", eligibility, gaps.isEmpty(), gaps));
+         byCase.put(caseId, expectation(caseId, canonical, eligibility, units, gaps,
+            eligibility));
       }
    }
 
+   private static CaseExpectation expectation(String caseId, CanonicalCase canonical,
+                                              String eligibility, List<UnitExpectation> units,
+                                              List<String> gaps, String fallbackEligibility) {
+      List<UnitExpectation> coalesced = coalesce(units);
+      LinkedHashSet<String> scenarios = new LinkedHashSet<>();
+      LinkedHashSet<String> assertions = new LinkedHashSet<>();
+      LinkedHashSet<String> sources = new LinkedHashSet<>();
+      LinkedHashSet<String> scripts = new LinkedHashSet<>();
+      for (UnitExpectation unit : coalesced) {
+         scenarios.addAll(unit.scenarioStableIds());
+         assertions.addAll(unit.assertionIds());
+         sources.add(unit.sourceDigest());
+         scripts.add(unit.scriptRef());
+      }
+      String sourceDigest = sources.size() == 1 ? sources.iterator().next() : "";
+      String scriptRef = scripts.size() == 1 ? scripts.iterator().next() : "";
+      String eligibilityValue = !eligibility.isBlank() ? eligibility : fallbackEligibility;
+      return new CaseExpectation(caseId,
+         canonical == null ? "" : AutomationManifest.caseDigest(canonical), sourceDigest,
+         List.copyOf(scenarios), List.copyOf(assertions), scriptRef, eligibilityValue,
+         coalesced, coalesced.size() > 0 && gaps.isEmpty(), List.copyOf(gaps));
+   }
+
+   private static List<UnitExpectation> coalesce(List<UnitExpectation> units) {
+      Map<String, UnitExpectation> merged = new LinkedHashMap<>();
+      for (UnitExpectation unit : units) {
+         String key = unit.scriptRef() + "\n" + unit.sourceDigest();
+         UnitExpectation existing = merged.get(key);
+         if (existing == null) {
+            merged.put(key, unit);
+            continue;
+         }
+         LinkedHashSet<String> scenarios = new LinkedHashSet<>(existing.scenarioStableIds());
+         scenarios.addAll(unit.scenarioStableIds());
+         LinkedHashSet<String> assertions = new LinkedHashSet<>(existing.assertionIds());
+         assertions.addAll(unit.assertionIds());
+         merged.put(key, new UnitExpectation(unit.scriptRef(), unit.sourceDigest(),
+            List.copyOf(scenarios), List.copyOf(assertions), unit.technicalValidation()));
+      }
+      return List.copyOf(merged.values());
+   }
+
    private static RunEvidence readDryRun(Workspace workspace, String caseId, String runId,
-                                         String expectedSourceDigest, List<String> gaps,
-                                         List<String> issues) {
+                                         String expectedSourceDigest, String approvedCaseDigest,
+                                         List<String> gaps, List<String> issues) {
       String safeCase = safe(caseId);
       String safeRun = safe(runId);
       Path path = workspace.resolve(DRY_RUN_DIRECTORY + "/" + safeCase + "-" + safeRun + ".json");
@@ -277,6 +375,7 @@ public final class ApprovedEvidenceIndex {
          RunEvidence evidence = MAPPER.readValue(bytes, RunEvidence.class);
          if (!SuiteRequest.ORIGIN_DRY_RUN.equals(evidence.origin())
             || !evidence.runId().equals(runId)
+            || !approvedCaseDigest.equals(evidence.approvedCaseDigest())
             || (!expectedSourceDigest.isBlank()
                && !expectedSourceDigest.equals(evidence.sourceDigest()))) {
             gaps.add("approved-dry-run.mismatch");
@@ -290,14 +389,18 @@ public final class ApprovedEvidenceIndex {
    }
 
    private static AutomationManifest readManifest(Map<?, ?> map) {
+      String automationStatus = string(map.get("automationStatus"));
+      String technicalValidation = string(map.get("technicalValidation"));
+      if (!AutomationManifest.AUTOMATION_STATUSES.contains(automationStatus)
+         || !AutomationManifest.TECHNICAL_VALIDATIONS.contains(technicalValidation)) {
+         throw new IllegalArgumentException("manifest status is not approved");
+      }
       return new AutomationManifest(string(map.get("caseId")),
          string(map.get("approvedCaseDigest")), string(map.get("scriptRef")),
          strings(map.get("scenarioStableIds")), strings(map.get("requirementCriteria")),
-         strings(map.get("assertionIds")), string(map.get("sourceDigest")),
-         stringOr(map.get("automationStatus"), AutomationManifest.IMPLEMENTED),
-         stringOr(map.get("technicalValidation"), AutomationManifest.NOT_VALIDATED),
-         string(map.get("evidenceRef")), strings(map.get("authoringRunIds")),
-         strings(map.get("limitations")),
+         strings(map.get("assertionIds")), string(map.get("sourceDigest")), automationStatus,
+         technicalValidation, string(map.get("evidenceRef")),
+         strings(map.get("authoringRunIds")), strings(map.get("limitations")),
          AutomationManifest.RunProjection.empty());
    }
 
@@ -336,9 +439,8 @@ public final class ApprovedEvidenceIndex {
       return value instanceof String text ? text : "";
    }
 
-   private static String stringOr(Object value, String fallback) {
-      String text = string(value);
-      return text.isBlank() ? fallback : text;
+   private static String text(String value) {
+      return value == null ? "" : value;
    }
 
    public static String safe(String value) {

@@ -234,7 +234,7 @@ public final class BugDraftService {
       }
       boolean current;
       try {
-         current = approvals.isCurrentCases(approval);
+         current = approvals.isCurrentCasesReadOnly(approval);
       } catch (RuntimeException e) {
          current = false;
       }
@@ -272,40 +272,76 @@ public final class BugDraftService {
          issues.add(ValidationIssue.of("bug.approved-expectation",
             "no complete persisted approved manifest/static expectation is available"));
       } else {
-         if (!expectation.approvedCaseDigest().equals(draft.approvedCaseDigest())) {
-            issues.add(ValidationIssue.of("bug.approved-case-digest",
-               "the Bug does not bind the current approved case digest"));
-         }
-         if (!expectation.sourceDigest().equals(draft.sourceDigest())) {
-            issues.add(ValidationIssue.of("bug.source-digest",
-               "the Bug does not bind the current approved source digest"));
-         }
-         if (!expectation.scenarioStableIds().contains(draft.scenarioStableId())) {
-            issues.add(ValidationIssue.of("bug.scenario.not-approved",
-               "the Bug scenario is not in the approved mapping"));
-         }
-         if (!expectation.assertionIds().contains(draft.assertionId())) {
-            issues.add(ValidationIssue.of("bug.assertion.not-approved",
-               "the Bug assertion is not in the approved mapping"));
+         ApprovedEvidenceIndex.UnitExpectation unit =
+            expectation.unitFor(draft.scriptRef(), draft.sourceDigest());
+         if (unit == null) {
+            issues.add(ValidationIssue.of("bug.script.not-approved",
+               "the Bug script/source is not an approved automation unit"));
+         } else {
+            if (!unit.scriptRef().equals(draft.scriptRef())) {
+               issues.add(ValidationIssue.of("bug.script.not-approved",
+                  "the Bug script is not the approved script reference"));
+            }
+            if (!unit.sourceDigest().equals(draft.sourceDigest())) {
+               issues.add(ValidationIssue.of("bug.source-digest",
+                  "the Bug does not bind the approved unit source digest"));
+            }
+            if (!unit.scenarioStableIds().contains(draft.scenarioStableId())) {
+               issues.add(ValidationIssue.of("bug.scenario.not-approved",
+                  "the Bug scenario is not in the approved unit mapping"));
+            }
+            if (!unit.assertionIds().contains(draft.assertionId())) {
+               issues.add(ValidationIssue.of("bug.assertion.not-approved",
+                  "the Bug assertion is not in the approved unit mapping"));
+            }
          }
       }
       RunEvidence evidence = persistedRun(workspace, draft.runId(), issues);
       if (evidence != null) {
          if (!RunEvidence.ORIGIN_FORMAL.equals(evidence.origin())
             || !RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus())
-            || !evidence.settled()
+            || !evidence.settled() || evidence.dryRun() || evidence.simulated()
+            || evidence.modelInvoked() || !evidence.realRun()
             || !draft.sourceDigest().equals(evidence.sourceDigest())
             || !draft.approvedCaseDigest().equals(evidence.approvedCaseDigest())) {
             issues.add(ValidationIssue.of("bug.run.binding",
-               "the saved run evidence does not match the Bug case/source/terminal state"));
+               "the saved run evidence is not the exact settled real failed formal run"));
+         }
+         if (!realProvider(evidence) || !qualifier(evidence).isEmpty()) {
+            issues.add(ValidationIssue.of("bug.run.real-provider",
+               "the saved run is not a real non-mock/model/oracle SUT/provider run"));
+         }
+         RunEvidence.TargetEvidence target = evidence.target();
+         if (target.environment().isBlank() || target.provider().isBlank()
+            || !target.navigationReached() || target.url().isBlank()
+            || !target.url().equals(target.reachedUrl())) {
+            issues.add(ValidationIssue.of("bug.run.target",
+               "the saved run did not reach the exact real target"));
          }
          RunEvidence.AssertionOutcome outcome = failedOutcome(evidence, draft.assertionId());
-         if (outcome == null || !draft.scenarioStableId().equals(outcome.scenarioStableId())
-            || !draft.expected().equals(outcome.expected())
-            || !draft.actual().equals(outcome.actual())
-            || !draft.failedStep().equals(outcome.failedStep())) {
+         if (outcome == null
+            || outcome.expected().isBlank() || outcome.actual().isBlank()
+            || outcome.expected().equals(outcome.actual())
+            || outcome.failedStep().isBlank()
+            || !draft.scenarioStableId().equals(outcome.scenarioStableId())) {
             issues.add(ValidationIssue.of("bug.run.outcome",
-               "the Bug expected/actual/failed step is not the exact saved failed outcome"));
+               "the Bug is not the exact failed approved assertion outcome"));
+         } else {
+            String fingerprint = fingerprint(draft.caseId(), outcome.scenarioStableId(),
+               outcome.assertionId(), outcome.failedStep(), outcome.expected(),
+               outcome.actual());
+            if (!fingerprint.equals(draft.fingerprint())
+               || !("BUG-" + fingerprint.substring(0, FINGERPRINT_PREFIX)
+                  .toUpperCase(Locale.ROOT)).equals(draft.bugId())) {
+               issues.add(ValidationIssue.of("bug.fingerprint",
+                  "the Bug id/fingerprint is not derived from the exact failure signature"));
+            }
+            if (!redact(outcome.expected()).equals(draft.expected())
+               || !redact(outcome.actual()).equals(draft.actual())
+               || !redact(outcome.failedStep()).equals(draft.failedStep())) {
+               issues.add(ValidationIssue.of("bug.run.redacted-outcome",
+                  "the redacted Bug outcome does not match the persisted raw outcome"));
+            }
          }
       }
       boolean runArtifactTraced = false;
@@ -323,9 +359,12 @@ public final class BugDraftService {
             continue;
          }
          if (item.relativePath().isBlank()
-            || !item.sha256().matches("[0-9a-f]{64}")) {
+            || !item.sha256().matches("[0-9a-f]{64}")
+            || !BugEvidence.ORIGIN_FORMAL_RUN.equals(item.origin())
+            || !draft.runId().equals(item.runId())
+            || !item.relativePath().startsWith("runs/" + draft.runId() + "/")) {
             issues.add(ValidationIssue.of("bug.evidence.path:" + type,
-               "the required " + type + " evidence needs a path and SHA-256"));
+               "the required " + type + " evidence must be an artifact of the exact run"));
             continue;
          }
          if (!verifyArtifact(workspace, item.relativePath(), item.sha256())) {
@@ -419,6 +458,40 @@ public final class BugDraftService {
          }
       }
       return null;
+   }
+
+   private static boolean realProvider(RunEvidence evidence) {
+      if (!RunEvidence.ORIGIN_FORMAL.equals(evidence.origin()) || !evidence.realRun()
+         || evidence.dryRun() || evidence.simulated() || evidence.modelInvoked()) {
+         return false;
+      }
+      RunEvidence.TargetEvidence target = evidence.target();
+      if (target.environment().isBlank() || target.provider().isBlank()
+         || !target.navigationReached() || target.url().isBlank()
+         || !target.url().equals(target.reachedUrl())) {
+         return false;
+      }
+      return qualifier(evidence).isEmpty();
+   }
+
+   private static String qualifier(RunEvidence evidence) {
+      for (String key : List.of("mockOnly", "oracleOnly", "modelOnly")) {
+         Object value = evidence.attributes().get(key);
+         if (Boolean.TRUE.equals(value)
+            || (value instanceof String text && "true".equalsIgnoreCase(text.trim()))) {
+            return key;
+         }
+      }
+      Object declared = evidence.attributes().get("evidenceQualifier");
+      if (declared instanceof String text && !text.isBlank()) {
+         return text.toLowerCase(Locale.ROOT);
+      }
+      String provider = evidence.target().provider().toLowerCase(Locale.ROOT);
+      if (provider.contains("mock") || provider.contains("oracle")
+         || provider.contains("model")) {
+         return provider;
+      }
+      return "";
    }
 
    private static boolean verifyArtifact(Workspace workspace, String relative, String sha) {
@@ -544,9 +617,14 @@ public final class BugDraftService {
     */
    static String fingerprint(BugEvidence evidence,
                              RunEvidence.AssertionOutcome outcome) {
-      String signature = evidence.approvedCase().caseId() + "\n"
-         + outcome.scenarioStableId() + "\n" + outcome.assertionId() + "\n"
-         + normalize(outcome.failedStep() + "|" + outcome.expected() + "|" + outcome.actual());
+      return fingerprint(evidence.approvedCase().caseId(), outcome.scenarioStableId(),
+         outcome.assertionId(), outcome.failedStep(), outcome.expected(), outcome.actual());
+   }
+
+   static String fingerprint(String caseId, String scenario, String assertion, String failedStep,
+                             String expected, String actual) {
+      String signature = caseId + "\n" + scenario + "\n" + assertion + "\n"
+         + normalize(failedStep + "|" + expected + "|" + actual);
       return io.karatelabs.ext.common.Sha256.a(signature.getBytes(StandardCharsets.UTF_8));
    }
 

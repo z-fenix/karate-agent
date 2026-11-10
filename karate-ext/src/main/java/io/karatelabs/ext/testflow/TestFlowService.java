@@ -146,8 +146,9 @@ public final class TestFlowService {
             ReportRequest request = reportService.load(workspace, outputDir);
             ExecutionReportService.Exported exported = reportService.exportWithReport(request);
             TestReport report = exported.report();
-            return new ExportResult(flowId, request.outputDir(), report.testVerdict(),
-               report.integrityIssues(), exported.artifacts());
+            return new ExportResult(flowId,
+               ExecutionReportService.normalizeOutputDir(request.outputDir()),
+               report.testVerdict(), report.integrityIssues(), exported.artifacts());
          });
       } catch (ApprovalRequiredException e) {
          throw e;

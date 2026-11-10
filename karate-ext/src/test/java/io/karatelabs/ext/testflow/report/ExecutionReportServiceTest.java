@@ -115,15 +115,12 @@ public class ExecutionReportServiceTest {
    }
 
    @Test
-   public void productRedCarriesBugDraftAndTraceabilityToTheFormalRun() {
+   public void directBuildDoesNotPublishAnUnverifiedBugAsTrusted() {
       TestReport report = reports.build(ReportFixtures.oneProductRedWithBug());
       assertEquals(1, report.failedCount());
-      assertEquals(1, report.bugs().size());
-      assertEquals(report.bugs().get(0).bugId(), report.cases().get(0).bugId());
-      assertEquals("run-red-1", report.cases().get(0).runId());
-      assertEquals("formal", report.cases().get(0).runType());
-      assertNotNull(report.cases().get(0).scriptRef());
-      assertTrue(report.sections().containsKey("11-bugs"));
+      assertEquals(0, report.bugs().size());
+      assertTrue(report.notCreatedBugs().toString().contains("untrusted"));
+      assertTrue(report.integrityIssues().toString().contains("integrity.bug.untrusted"));
    }
 
    @Test
@@ -164,7 +161,7 @@ public class ExecutionReportServiceTest {
             "reports/test-report.xlsx",
             "reports/karate/junit.xml",
             "reports/karate/flow-summary.json",
-            "reports/karate/native/run-green-1/karate-events.jsonl",
+            "reports/karate/native/run-green-1/karate-summary.html",
             "reports/coverage/coverage.json",
             "reports/traceability/traceability.json",
             "reports/traceability/traceability.csv")) {

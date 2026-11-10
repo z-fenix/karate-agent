@@ -508,6 +508,7 @@ public final class FormalExecutionService {
       document.put("schema", FormalRunBatch.SCHEMA);
       document.put("batchId", batch.batchId());
       document.put("runType", batch.runType());
+      document.put("recordedAt", java.time.Instant.now().toString());
       document.put("approvedCases", batch.approvedCases());
       document.put("executed", batch.executed());
       document.put("blocked", batch.blocked());

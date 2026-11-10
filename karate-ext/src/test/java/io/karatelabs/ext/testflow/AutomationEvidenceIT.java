@@ -63,6 +63,7 @@ public class AutomationEvidenceIT {
    private Workspace workspace;
    private TestFlowService service;
    private final Map<String, Map<String, Object>> manifests = new LinkedHashMap<>();
+   private final Map<String, String> eligibilityByCase = new LinkedHashMap<>();
 
    @Before
    public void setUp() throws Exception {
@@ -71,6 +72,7 @@ public class AutomationEvidenceIT {
       workspace = DesignFixtures.workspace();
       service = new TestFlowService(projectRoot);
       manifests.clear();
+      eligibilityByCase.clear();
    }
 
    @Test
@@ -120,6 +122,13 @@ public class AutomationEvidenceIT {
       assertTrue(report.contains("cfg-it"));
       assertTrue(report.contains("order creation"));
       assertTrue(report.contains("API-001"));
+      tools.jackson.databind.JsonNode counts = MAPPER.readTree(
+         workspace.resolve("reports/test-report.json")).get("counts");
+      assertEquals(0, counts.get("steps").asInt());
+      assertEquals(selected.size(), counts.get("assertions").asInt());
+      assertEquals(selected.size(), counts.get("executedUniqueCases").asInt());
+      assertTrue(report.contains("report.gap.readiness.not-evaluated"));
+      assertFalse(report.contains("not_called_before_execution"));
       assertEquals(before, service.approvals().casesApproval(FLOW_ID));
       assertEquals("export adds no human approval", approvalFilesBefore, countApprovalFiles());
       assertEquals(runsBefore, runFiles());
@@ -326,6 +335,312 @@ public class AutomationEvidenceIT {
       assertEquals("automation-defect",
          cases.get(caseId).get("failureClassification").asText());
       assertEquals("", cases.get(caseId).get("bugId").asText());
+   }
+
+   @Test
+   public void trustedBugLinksToTheExactCurrentRun() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      BugDraft bug = saveBugFor(caseId, "bug-link-run");
+      Map<String, Object> run = installFailedRun(caseId, "bug-link-run", "expected-value",
+         "actual-value", "match response.code == 0", true);
+      writeDiagnosis(caseId, "bug-link-run", "product-defect-candidate");
+      writeBatch(1, 1, 0, 0, List.of(run));
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("FAIL", result.testVerdict());
+      Map<String, tools.jackson.databind.JsonNode> cases = reportCases();
+      assertEquals("不通过", cases.get(caseId).get("executionResult").asText());
+      assertEquals(bug.bugId(), cases.get(caseId).get("bugId").asText());
+      assertEquals(1, MAPPER.readTree(workspace.resolve("reports/test-report.json"))
+         .get("bugs").size());
+   }
+
+   @Test
+   public void completedFlowCanReexportUnchangedEvidence() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      installGreenFormalEvidence(List.of(caseId));
+      completeFlow();
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("PASS", result.testVerdict());
+   }
+
+   @Test
+   public void completedFlowRejectsAChangedDefinition() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      installGreenFormalEvidence(List.of(caseId));
+      completeFlow();
+      Path canonical = workspace.resolve("design/canonical-cases.json");
+      tools.jackson.databind.JsonNode tree = MAPPER.readTree(Files.readAllBytes(canonical));
+      ((tools.jackson.databind.node.ObjectNode) tree.get("cases").get(0))
+         .put("title", "post-completion revision");
+      Files.write(canonical, MAPPER.writeValueAsBytes(tree));
+      org.junit.Assert.assertThrows(
+         io.karatelabs.ext.testflow.core.ApprovalRequiredException.class,
+         () -> service.export(FLOW_ID, "reports"));
+   }
+
+   private void completeFlow() {
+      io.karatelabs.ext.testflow.core.FlowStore store =
+         new io.karatelabs.ext.testflow.core.FlowStore(workspace);
+      io.karatelabs.ext.testflow.core.TestFlowStateMachine machine =
+         new io.karatelabs.ext.testflow.core.TestFlowStateMachine();
+      for (io.karatelabs.ext.testflow.core.TestFlowState target : List.of(
+            io.karatelabs.ext.testflow.core.TestFlowState.AUTHORING,
+            io.karatelabs.ext.testflow.core.TestFlowState.VALIDATING_AUTHORING,
+            io.karatelabs.ext.testflow.core.TestFlowState.STATIC_VERIFYING,
+            io.karatelabs.ext.testflow.core.TestFlowState.EXECUTING,
+            io.karatelabs.ext.testflow.core.TestFlowState.REPORTING,
+            io.karatelabs.ext.testflow.core.TestFlowState.COMPLETED)) {
+         store.update(flow -> machine.transition(flow, target));
+      }
+   }
+
+   @Test
+   public void staleChecklistDryRunCaseDigestCannotSupplyExpectations() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      installGreenFormalEvidence(List.of(caseId));
+      Files.deleteIfExists(workspace.resolve(
+         io.karatelabs.ext.testflow.execution.ApprovedEvidenceIndex.MANIFEST_FILE));
+      String script = "automation/features/" + caseId + ".feature";
+      String sourceDigest = Sha256.a(Files.readAllBytes(workspace.resolve(script)));
+      String dryRunId = "dry-stale-" + caseId;
+      RunEvidence dryRun = new RunEvidence(RunEvidence.SCHEMA, dryRunId,
+         io.karatelabs.ext.testflow.execution.SuiteRequest.ORIGIN_DRY_RUN,
+         io.karatelabs.ext.testflow.execution.SuiteRequest.MODE_STATIC,
+         RunEvidence.STATUS_PASSED, true, true, false, false, false, sourceDigest,
+         "f".repeat(64),
+         new RunEvidence.TargetEvidence("", "", "", false, "", ""),
+         List.of(new RunEvidence.Unit(caseId, caseId + "-main", true, false,
+            List.of(caseId + "-A1"), "skipped")),
+         List.of(), List.of(), List.of(), Map.of("dryRun", true));
+      workspace.replaceAtomic("automation/validation/dry-runs/"
+         + io.karatelabs.ext.testflow.execution.ApprovedEvidenceIndex.safe(caseId) + "-"
+         + io.karatelabs.ext.testflow.execution.ApprovedEvidenceIndex.safe(dryRunId) + ".json",
+         RunFixtures.evidenceBytes(dryRun));
+      Map<String, Object> checklistCase = new LinkedHashMap<>();
+      checklistCase.put("caseId", caseId);
+      checklistCase.put("eligibility", "formal-eligible-green");
+      checklistCase.put("issues", List.of());
+      checklistCase.put("units", List.of(Map.of(
+         "scriptRef", script,
+         "eligibility", "formal-eligible-green",
+         "technicalStatus", "verified-green",
+         "sourceDigest", sourceDigest,
+         "dryRunRunId", dryRunId)));
+      Map<String, Object> checklist = new LinkedHashMap<>();
+      checklist.put("schema",
+         io.karatelabs.ext.testflow.execution.StaticEligibility.SCHEMA);
+      checklist.put("approvedCases", 1);
+      checklist.put("formalEligibleGreen", 1);
+      checklist.put("formalEligibleProductRed", 0);
+      checklist.put("formalEligible", 1);
+      checklist.put("blocked", 0);
+      checklist.put("unimplemented", 0);
+      checklist.put("cases", List.of(checklistCase));
+      workspace.replaceAtomic("automation/validation/static-checklist.json",
+         (io.karatelabs.common.Json.of(checklist).toStringPretty() + "\n")
+            .getBytes(StandardCharsets.UTF_8));
+
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", result.testVerdict());
+      assertEquals("待定", reportCases().get(caseId).get("executionResult").asText());
+      assertTrue(MAPPER.readTree(workspace.resolve("reports/test-report.json")).toString()
+         .contains("approved-dry-run.mismatch"));
+   }
+
+   @Test
+   public void multipleApprovedUnitsForOneCaseAreMergedNotOverwritten() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      installGreenFormalEvidence(List.of(caseId));
+      Path manifestFile = workspace.resolve(
+         io.karatelabs.ext.testflow.execution.ApprovedEvidenceIndex.MANIFEST_FILE);
+      Map<String, Object> document = readObject(manifestFile);
+      @SuppressWarnings("unchecked")
+      List<Map<String, Object>> list = new ArrayList<>(
+         (List<Map<String, Object>>) (List<?>) document.get("manifests"));
+      Map<String, Object> second = new LinkedHashMap<>(list.get(0));
+      second.put("assertionIds", List.of(caseId + "-A2"));
+      list.add(second);
+      document.put("manifests", list);
+      workspace.replaceAtomic(
+         io.karatelabs.ext.testflow.execution.ApprovedEvidenceIndex.MANIFEST_FILE,
+         (io.karatelabs.common.Json.of(document).toStringPretty() + "\n")
+            .getBytes(StandardCharsets.UTF_8));
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", result.testVerdict());
+      assertEquals("待定", reportCases().get(caseId).get("executionResult").asText());
+      assertTrue(MAPPER.readTree(workspace.resolve("reports/test-report.json")).toString()
+         .contains("assertion.missing"));
+   }
+
+   @Test
+   public void modifiedSavedScriptBytesCannotPass() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      installGreenFormalEvidence(List.of(caseId));
+      Files.writeString(workspace.resolve("automation/features/" + caseId + ".feature"),
+         "Feature: changed after approval\n", StandardCharsets.UTF_8);
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", result.testVerdict());
+      assertTrue(result.integrityIssues().toString().contains("integrity.approved-source"));
+   }
+
+   @Test
+   public void blockedCurrentEligibilityContradictsAnOldGreenLink() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      installGreenFormalEvidence(List.of(caseId));
+      recordEligibility(caseId, "blocked");
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", result.testVerdict());
+      assertEquals("待定", reportCases().get(caseId).get("executionResult").asText());
+      assertTrue(MAPPER.readTree(workspace.resolve("reports/test-report.json")).toString()
+         .contains("eligibility.contradiction"));
+   }
+
+   @Test
+   public void multipleBugsForOneCaseLinkTheExactCurrentRun() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      BugDraft first = saveBugFor(caseId, "bug-old-run", "expected-0", "actual-0",
+         "match response.body == welcome");
+      BugDraft second = saveBugFor(caseId, "bug-current-run", "expected-1", "actual-1",
+         "match response.body == failure");
+      Map<String, Object> run = installFailedRun(caseId, "bug-current-run", "expected-1",
+         "actual-1", "match response.body == failure", true);
+      writeDiagnosis(caseId, "bug-current-run", "product-defect-candidate", "expected-1",
+         "actual-1");
+      writeBatch(1, 1, 0, 0, List.of(run));
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("FAIL", result.testVerdict());
+      assertEquals(second.bugId(), reportCases().get(caseId).get("bugId").asText());
+      assertFalse(first.bugId().equals(reportCases().get(caseId).get("bugId").asText()));
+   }
+
+   @Test
+   public void debugHtmlAloneIsNotANativeKarateReport() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      installGreenFormalEvidence(List.of(caseId));
+      byte[] bytes = "<html>debug</html>\n".getBytes(StandardCharsets.UTF_8);
+      workspace.replaceAtomic("runs/run-debug/debug.html", bytes);
+      ArtifactRef debug = new ArtifactRef("runs/run-debug/debug.html",
+         Sha256.a(bytes), bytes.length);
+      Path link = workspace.resolve("execution/formal/formal-it-1.json");
+      Map<String, Object> value = readObject(link);
+      value.put("artifacts", List.of(Map.of("path", debug.path(), "sha256", debug.sha256(),
+         "size", debug.size())));
+      workspace.replaceAtomic("execution/formal/formal-it-1.json",
+         (io.karatelabs.common.Json.of(value).toStringPretty() + "\n")
+            .getBytes(StandardCharsets.UTF_8));
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", result.testVerdict());
+      assertTrue(result.integrityIssues().contains("native.karate.artifact.missing"));
+   }
+
+   @Test
+   public void linkWithoutProductionRecordedOrderIsDisclosed() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      installGreenFormalEvidence(List.of(caseId));
+      Path link = workspace.resolve("execution/formal/formal-it-1.json");
+      Map<String, Object> value = readObject(link);
+      value.remove("recordedAt");
+      workspace.replaceAtomic("execution/formal/formal-it-1.json",
+         (io.karatelabs.common.Json.of(value).toStringPretty() + "\n")
+            .getBytes(StandardCharsets.UTF_8));
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", result.testVerdict());
+      assertTrue(result.integrityIssues().toString().contains("integrity.order.missing"));
+   }
+
+   @Test
+   public void secretBearingBugOutcomeRemainsTrustedAndRedacted() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      BugDraft bug = saveBugFor(caseId, "bug-secret-outcome", "expected-ok",
+         "Authorization: Bearer " + BugFixtures.SECRET_VALUE, "match response.body");
+      service.export(FLOW_ID, "reports");
+      String json = Files.readString(workspace.resolve("reports/test-report.json"));
+      assertFalse(json.contains(BugFixtures.SECRET_VALUE));
+      assertEquals(1, MAPPER.readTree(workspace.resolve("reports/test-report.json"))
+         .get("bugs").size());
+   }
+
+   @Test
+   public void concurrentExportsSerializeIntoOneCompleteReportSet() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      installGreenFormalEvidence(List.of(caseId));
+      java.util.concurrent.ExecutorService pool =
+         java.util.concurrent.Executors.newFixedThreadPool(2);
+      try {
+         java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+         List<java.util.concurrent.Future<TestFlowService.ExportResult>> futures =
+            new ArrayList<>();
+         for (int index = 0; index < 2; index++) {
+            futures.add(pool.submit(() -> {
+               start.await();
+               return service.export(FLOW_ID, "reports");
+            }));
+         }
+         start.countDown();
+         for (java.util.concurrent.Future<TestFlowService.ExportResult> future : futures) {
+            assertEquals("PASS", future.get(30, java.util.concurrent.TimeUnit.SECONDS)
+               .testVerdict());
+         }
+      } finally {
+         pool.shutdownNow();
+      }
+      assertEquals("PASS", MAPPER.readTree(workspace.resolve("reports/test-report.json"))
+         .get("testVerdict").asText());
+   }
+
+   @Test
+   public void exportResultReportsTheNormalizedOutputDirectory() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      installGreenFormalEvidence(List.of(caseId));
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports\\sub");
+      assertEquals("reports/sub", result.outputDir());
+      assertTrue(result.artifacts().stream()
+         .allMatch(ref -> ref.path().startsWith("reports/sub/")));
+   }
+
+   @Test
+   public void multiScriptCaseWithoutAggregatedEvidenceStaysPending() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      installGreenFormalEvidence(List.of(caseId));
+      String secondScript = "automation/features/" + caseId + "-b.feature";
+      byte[] secondBytes = ("Feature: " + caseId + " b\n").getBytes(StandardCharsets.UTF_8);
+      workspace.replaceAtomic(secondScript, secondBytes);
+      Path manifestFile = workspace.resolve(
+         io.karatelabs.ext.testflow.execution.ApprovedEvidenceIndex.MANIFEST_FILE);
+      Map<String, Object> document = readObject(manifestFile);
+      @SuppressWarnings("unchecked")
+      List<Map<String, Object>> list = new ArrayList<>(
+         (List<Map<String, Object>>) (List<?>) document.get("manifests"));
+      Map<String, Object> second = new LinkedHashMap<>(list.get(0));
+      second.put("scriptRef", secondScript);
+      second.put("sourceDigest", Sha256.a(secondBytes));
+      second.put("scenarioStableIds", List.of(caseId + "-b-main"));
+      second.put("assertionIds", List.of(caseId + "-B1"));
+      list.add(second);
+      document.put("manifests", list);
+      workspace.replaceAtomic(
+         io.karatelabs.ext.testflow.execution.ApprovedEvidenceIndex.MANIFEST_FILE,
+         (io.karatelabs.common.Json.of(document).toStringPretty() + "\n")
+            .getBytes(StandardCharsets.UTF_8));
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", result.testVerdict());
+      assertEquals("待定", reportCases().get(caseId).get("executionResult").asText());
+      assertTrue(MAPPER.readTree(workspace.resolve("reports/test-report.json")).toString()
+         .contains("multi-unit.aggregation.required"));
    }
 
    @Test
@@ -568,6 +883,7 @@ public class AutomationEvidenceIT {
          String scenario = caseId + "-main";
          List<String> assertions = List.of(caseId + "-A1");
          writeManifest(caseId, sourceDigest, List.of(scenario), assertions);
+         recordEligibility(caseId, "formal-eligible-green");
          String url = "https://api.example.test/" + caseId;
          String runId = "formal-it-" + index;
          ArtifactRef nativeArtifact = writeNativeArtifact(runId);
@@ -587,7 +903,7 @@ public class AutomationEvidenceIT {
          RunRecord record = new RunRecord(runId, RunRecord.TYPE_SUITE,
             io.karatelabs.ext.testflow.execution.SuiteRequest.ORIGIN_FORMAL,
             io.karatelabs.ext.testflow.execution.SuiteRequest.MODE_FORMAL, "staging", "rest",
-            "staging", "cfg-1", "none", "", "rest", sourceDigest, true,
+            "staging", "cfg-it", "none", "chrome-120", "rest", sourceDigest, true,
             RunEvidence.STATUS_PASSED, false, 1, 0, 1, List.of(nativeArtifact),
             Map.of("formal", true));
          ExecutionEvidenceLinker.Linked linked = new ExecutionEvidenceLinker().link(workspace,
@@ -610,6 +926,7 @@ public class AutomationEvidenceIT {
       Map<String, Object> batch = new LinkedHashMap<>();
       batch.put("schema", "karate-test-flow-formal-run-batch/v1");
       batch.put("batchId", "formal-batch-it-1");
+      batch.put("recordedAt", "2026-11-11T00:00:01Z");
       batch.put("runType", "formal");
       batch.put("approvedCases", selected.size());
       batch.put("executed", selected.size());
@@ -648,6 +965,7 @@ public class AutomationEvidenceIT {
       String scenario = caseId + "-main";
       String assertion = caseId + "-A1";
       writeManifest(caseId, sourceDigest, List.of(scenario), List.of(assertion));
+      recordEligibility(caseId, "formal-eligible-product-red");
       RunEvidence evidence = failedEvidence(caseId, runId, sourceDigest, approvedCaseDigest,
          expected, actual, failedStep, navigationReached);
       workspace.replaceAtomic("runs/" + runId + "/testflow-run-evidence.json",
@@ -656,7 +974,7 @@ public class AutomationEvidenceIT {
       RunRecord record = new RunRecord(runId, RunRecord.TYPE_SUITE,
          io.karatelabs.ext.testflow.execution.SuiteRequest.ORIGIN_FORMAL,
          io.karatelabs.ext.testflow.execution.SuiteRequest.MODE_FORMAL, "staging", "rest",
-         "staging", "cfg-1", "none", "", "rest", sourceDigest, true,
+         "staging", "cfg-it", "none", "chrome-120", "rest", sourceDigest, true,
          RunEvidence.STATUS_FAILED, false, 0, 1, 1, List.of(nativeArtifact),
          Map.of("formal", true));
       ExecutionEvidenceLinker.Linked linked = new ExecutionEvidenceLinker().link(workspace,
@@ -698,6 +1016,27 @@ public class AutomationEvidenceIT {
          List.of(), Map.of("channel", "integration-fixture"));
    }
 
+   private void recordEligibility(String caseId, String eligibility) {
+      eligibilityByCase.put(caseId, eligibility);
+      int green = 0;
+      int red = 0;
+      int blocked = 0;
+      int unimplemented = 0;
+      for (String value : eligibilityByCase.values()) {
+         if ("formal-eligible-green".equals(value)) {
+            green++;
+         } else if ("formal-eligible-product-red".equals(value)) {
+            red++;
+         } else if ("blocked".equals(value)) {
+            blocked++;
+         } else if ("unimplemented".equals(value)) {
+            unimplemented++;
+         }
+      }
+      writeChecklist(new LinkedHashMap<>(eligibilityByCase), green, red, blocked, unimplemented,
+         eligibilityByCase.size());
+   }
+
    private void writeManifest(String caseId, String sourceDigest, List<String> scenarios,
                               List<String> assertions) throws Exception {
       CanonicalCase approved = canonicalCase(caseId);
@@ -725,9 +1064,9 @@ public class AutomationEvidenceIT {
    }
 
    private ArtifactRef writeNativeArtifact(String runId) {
-      byte[] bytes = ("{\"runId\":\"" + runId + "\",\"events\":[]}\n")
+      byte[] bytes = "<!DOCTYPE html><html><body>karate native</body></html>\n"
          .getBytes(StandardCharsets.UTF_8);
-      String relative = "runs/" + runId + "/karate-json/karate-events.jsonl";
+      String relative = "runs/" + runId + "/karate-summary.html";
       workspace.replaceAtomic(relative, bytes);
       return new ArtifactRef(relative, Sha256.a(bytes), bytes.length);
    }
@@ -762,6 +1101,7 @@ public class AutomationEvidenceIT {
       Map<String, Object> batch = new LinkedHashMap<>();
       batch.put("schema", "karate-test-flow-formal-run-batch/v1");
       batch.put("batchId", "formal-batch-it-exact");
+      batch.put("recordedAt", "2026-11-11T00:00:02Z");
       batch.put("runType", "formal");
       batch.put("approvedCases", approved);
       batch.put("executed", executed);
@@ -779,6 +1119,11 @@ public class AutomationEvidenceIT {
    }
 
    private void writeDiagnosis(String caseId, String runId, String classification) throws Exception {
+      writeDiagnosis(caseId, runId, classification, "expected-value", "actual-value");
+   }
+
+   private void writeDiagnosis(String caseId, String runId, String classification,
+                               String expected, String actual) throws Exception {
       CanonicalCase approved = canonicalCase(caseId);
       Path script = workspace.resolve("automation/features/" + caseId + ".feature");
       String sourceDigest = Files.isRegularFile(script) ? Sha256.a(Files.readAllBytes(script)) : "";
@@ -789,8 +1134,8 @@ public class AutomationEvidenceIT {
       diagnosis.put("phase", DiagnosisRequest.PHASE_FORMAL);
       diagnosis.put("classification", classification);
       diagnosis.put("rationale", "durable exact-run diagnosis fixture");
-      diagnosis.put("expected", "expected-value");
-      diagnosis.put("actual", "actual-value");
+      diagnosis.put("expected", expected);
+      diagnosis.put("actual", actual);
       diagnosis.put("failedAssertionId", caseId + "-A1");
       diagnosis.put("approvedCaseDigest", AutomationManifest.caseDigest(approved));
       diagnosis.put("sourceDigest", sourceDigest);
@@ -805,7 +1150,8 @@ public class AutomationEvidenceIT {
             .getBytes(StandardCharsets.UTF_8));
    }
 
-   private void writeRepairAttempt(String caseId, String runId, String classification) {
+   private void writeRepairAttempt(String caseId, String runId, String classification)
+      throws Exception {
       Map<String, Object> attempt = new LinkedHashMap<>();
       attempt.put("schema", "karate-test-flow-repair-attempt/v1");
       attempt.put("attemptId", "attempt-it-1");
@@ -818,6 +1164,11 @@ public class AutomationEvidenceIT {
       attempt.put("complete", false);
       attempt.put("budgetConsumed", true);
       attempt.put("diagnosisRunId", runId);
+      Path script = workspace.resolve("automation/features/" + caseId + ".feature");
+      String sourceDigest = Files.isRegularFile(script)
+         ? Sha256.a(Files.readAllBytes(script)) : "";
+      attempt.put("beforeSourceDigest", sourceDigest);
+      attempt.put("afterSourceDigest", sourceDigest);
       attempt.put("issues", List.of());
       attempt.put("followUps", List.of());
       attempt.put("disclosures", List.of());
@@ -827,6 +1178,12 @@ public class AutomationEvidenceIT {
    }
 
    private BugDraft saveBugFor(String caseId, String runId) throws Exception {
+      return saveBugFor(caseId, runId, "expected-value", "actual-value",
+         "match response.code == 0");
+   }
+
+   private BugDraft saveBugFor(String caseId, String runId, String expected, String actual,
+                               String failedStep) throws Exception {
       CanonicalCase approved = canonicalCase(caseId);
       String scriptRef = "automation/features/" + caseId + ".feature";
       byte[] source = ("Feature: " + caseId + "\n").getBytes(StandardCharsets.UTF_8);
@@ -837,10 +1194,11 @@ public class AutomationEvidenceIT {
       String assertion = caseId + "-A1";
       String evidenceRef = "runs/" + runId + "/testflow-run-evidence.json";
       RunEvidence evidence = failedEvidence(caseId, runId, sourceDigest, approvedCaseDigest,
-         "expected-value", "actual-value", "match response.code == 0", true);
+         expected, actual, failedStep, true);
       byte[] evidenceBytes = RunFixtures.evidenceBytes(evidence);
       workspace.replaceAtomic(evidenceRef, evidenceBytes);
       writeManifest(caseId, sourceDigest, List.of(scenario), List.of(assertion));
+      recordEligibility(caseId, "formal-eligible-product-red");
       AutomationManifest manifest = new AutomationManifest(caseId, approvedCaseDigest,
          scriptRef, List.of(scenario), approved.metadataStrings("requirementCriteria"),
          List.of(assertion), sourceDigest, AutomationManifest.IMPLEMENTED,
@@ -848,8 +1206,8 @@ public class AutomationEvidenceIT {
          AutomationManifest.RunProjection.empty());
       DiagnosisRequest request = new DiagnosisRequest(caseId,
          DiagnosisRequest.PHASE_FORMAL, runId, evidence, DiagnosisRequest.VERDICT_SUT_BUG,
-         List.of("assertion-failure"), new DiagnosisRequest.Corroboration("expected-value",
-            "actual-value", assertion, List.of(assertion), true, true, false, false, false,
+         List.of("assertion-failure"), new DiagnosisRequest.Corroboration(expected,
+            actual, assertion, List.of(assertion), true, true, false, false, false,
             false, false, false), List.of(evidenceRef));
       FailureAnalysis diagnosis = new FailureDiagnosisService().diagnose(request);
       assertEquals(FailureClassification.PRODUCT_DEFECT_CANDIDATE, diagnosis.classification());

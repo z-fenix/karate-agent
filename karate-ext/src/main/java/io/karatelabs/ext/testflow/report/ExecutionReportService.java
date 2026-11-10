@@ -162,6 +162,35 @@ public final class ExecutionReportService {
          cases.add(caseReport(input, execution));
       }
       Set<String> issues = new LinkedHashSet<>(redactAll(request.integrityIssues()));
+      List<BugDraft> bugs = new ArrayList<>();
+      List<ReportRequest.BugRejection> rejections = new ArrayList<>();
+      for (ReportRequest.BugRejection rejection : request.notCreatedBugs()) {
+         rejections.add(new ReportRequest.BugRejection(BugDraftService.redact(rejection.caseId()),
+            BugDraftService.redact(rejection.runId()),
+            BugDraftService.redact(rejection.classification()),
+            BugDraftService.redact(rejection.reason())));
+      }
+      for (BugDraft bug : request.bugs()) {
+         List<io.karatelabs.ext.testflow.core.ValidationIssue> verified;
+         if (request.workspace() == null) {
+            verified = List.of(io.karatelabs.ext.testflow.core.ValidationIssue.of(
+               "bug.workspace", "a Bug cannot be trusted without the flow workspace"));
+         } else {
+            try {
+               verified = new BugDraftService().verifySaved(request.workspace(), bug);
+            } catch (io.karatelabs.ext.testflow.core.ApprovalRequiredException e) {
+               verified = List.of(io.karatelabs.ext.testflow.core.ValidationIssue.of(
+                  "bug.approval", "a current T approval is required"));
+            }
+         }
+         if (verified.isEmpty()) {
+            bugs.add(redactBugDraft(bug));
+         } else {
+            issues.add("integrity.bug.untrusted:" + BugDraftService.redact(bug.bugId()));
+            rejections.add(new ReportRequest.BugRejection(bug.caseId(), bug.runId(),
+               bug.classification(), "untrusted Bug sidecar: " + verified.get(0).code()));
+         }
+      }
       String verdict;
       if (!issues.isEmpty()) {
          verdict = TestReport.INCOMPLETE;
@@ -173,18 +202,10 @@ public final class ExecutionReportService {
       } else {
          verdict = TestReport.INCOMPLETE;
       }
-      List<BugDraft> bugs = new ArrayList<>();
-      for (BugDraft bug : request.bugs()) {
-         bugs.add(redactBugDraft(bug));
-      }
-      List<ReportRequest.BugRejection> rejections = new ArrayList<>();
-      for (ReportRequest.BugRejection rejection : request.notCreatedBugs()) {
-         rejections.add(new ReportRequest.BugRejection(BugDraftService.redact(rejection.caseId()),
-            BugDraftService.redact(rejection.runId()),
-            BugDraftService.redact(rejection.classification()),
-            BugDraftService.redact(rejection.reason())));
-      }
-      Map<String, Object> sections = sections(request, cases, passed, failed, pending, notRun,
+      ReportRequest sanitized = new ReportRequest(request.flowId(), request.workspace(),
+         request.outputDir(), request.cases(), bugs, rejections, request.summary(),
+         request.repairs(), request.analyses(), List.of());
+      Map<String, Object> sections = sections(sanitized, cases, passed, failed, pending, notRun,
          blocked, unimplemented, scenarios, steps, assertions, runIds.size(), mockOnly,
          executedUnique);
       return new TestReport(TestReport.SCHEMA, request.flowId(), verdict, cases.size(),
@@ -356,7 +377,7 @@ public final class ExecutionReportService {
          throw new ApprovalRequiredException(
             "a current T approval is required before a report can be exported");
       }
-      if (!approvals.isCurrentCases(approval)) {
+      if (!approvals.isCurrentCasesReadOnly(approval)) {
          throw new ApprovalRequiredException(
             "the T approval is stale; return to AUDITING before exporting a report");
       }
@@ -371,15 +392,23 @@ public final class ExecutionReportService {
       ApprovedEvidenceIndex approvedIndex = ApprovedEvidenceIndex.load(workspace, canonical,
          new LinkedHashSet<>(selected));
       issues.addAll(approvedIndex.issues());
+      for (String caseId : selected) {
+         ApprovedEvidenceIndex.CaseExpectation expectation = approvedIndex.forCase(caseId);
+         if (expectation != null) {
+            for (String issue : expectation.issues()) {
+               issues.add("approved-expectation." + issue + ":" + caseId);
+            }
+         }
+      }
+      Set<String> invalidSources = verifyApprovedScripts(workspace, approvedIndex, selected,
+         issues);
       Map<String, CanonicalCase> byId = new LinkedHashMap<>();
       for (CanonicalCase value : canonical) {
          byId.put(value.caseId(), value);
       }
       Map<String, BugDraft> bugs = readBugs(workspace, issues);
-      Map<String, BugDraft> bugByCase = new LinkedHashMap<>();
-      for (BugDraft bug : bugs.values()) {
-         bugByCase.putIfAbsent(bug.caseId(), bug);
-      }
+      List<BugDraft> bugList = new ArrayList<>(bugs.values());
+      bugList.sort(Comparator.comparing(BugDraft::bugId));
       BatchInfo batch = latestBatch(workspace, issues);
       if (batch != null && (batch.incomplete() || !batch.issues().isEmpty())) {
          issues.add("integrity.batch.incomplete");
@@ -388,14 +417,10 @@ public final class ExecutionReportService {
          }
       }
       Map<String, LinkInfo> links = latestLinks(workspace, issues);
-      boolean needsEligibility = batch != null
-         && (batch.blocked() + batch.unimplemented() > 0
-            || selected.stream().anyMatch(caseId -> !links.containsKey(caseId)));
-      Map<String, String> eligibility = readEligibility(workspace, selected, needsEligibility,
-         issues);
+      Map<String, String> eligibility = readEligibility(workspace, selected, true, issues);
       List<ReportRequest.RepairSummary> repairs = readRepairs(workspace, issues);
       Map<String, List<DurableClassification>> durableClassifications =
-         readDurableClassifications(workspace, bugs, repairs, issues);
+         readDurableClassifications(workspace, bugs, repairs, approvedIndex, issues);
       Map<String, Map<String, Object>> runsByCase = batch == null
          ? Map.of() : batch.runs();
       List<ReportRequest.CaseInput> caseInputs = new ArrayList<>();
@@ -414,10 +439,10 @@ public final class ExecutionReportService {
          }
          String durableClassification = link == null ? ""
             : exactRunClassification(durableClassifications, caseId, link.runId(),
-               approvedIndex.forCase(caseId), issues);
-         ReportRequest.CaseInput input = caseInput(approved, link, run, bugByCase.get(caseId),
+               approvedIndex.forCase(caseId), link, issues);
+         ReportRequest.CaseInput input = caseInput(approved, link, run, bugList,
             eligibility.get(caseId), durableClassification, approvedIndex.forCase(caseId),
-            issues, rejections);
+            invalidSources, issues, rejections);
          caseInputs.add(input);
       }
       ReportRequest.FlowSummary summary = flowSummary(workspace, canonical, caseInputs, issues,
@@ -425,6 +450,39 @@ public final class ExecutionReportService {
       return new ReportRequest(workspace.flowId(), workspace, outputDir, caseInputs,
          new ArrayList<>(bugs.values()), rejections, summary, repairs,
          readAnalyses(workspace, issues), issues);
+   }
+
+   private static Set<String> verifyApprovedScripts(Workspace workspace,
+                                                    ApprovedEvidenceIndex index,
+                                                    List<String> selected,
+                                                    List<String> issues) {
+      Set<String> invalid = new LinkedHashSet<>();
+      for (String caseId : selected) {
+         ApprovedEvidenceIndex.CaseExpectation expectation = index.forCase(caseId);
+         if (expectation == null) {
+            continue;
+         }
+         for (ApprovedEvidenceIndex.UnitExpectation unit : expectation.units()) {
+            if (unit.scriptRef().isBlank() || unit.sourceDigest().isBlank()
+               || !verifyScript(workspace, unit.scriptRef(), unit.sourceDigest())) {
+               invalid.add(caseId + "\n" + unit.scriptRef());
+               issues.add("integrity.approved-source:" + caseId);
+            }
+         }
+      }
+      return invalid;
+   }
+
+   private static boolean verifyScript(Workspace workspace, String scriptRef, String sha) {
+      try {
+         Path path = workspace.resolve(scriptRef);
+         if (!safeRegular(path)) {
+            return false;
+         }
+         return Sha256.a(Files.readAllBytes(path)).equals(sha);
+      } catch (IOException | RuntimeException e) {
+         return false;
+      }
    }
 
    private static ReportRequest.CaseInput missingCanonicalCase(String caseId) {
@@ -439,9 +497,10 @@ public final class ExecutionReportService {
    }
 
    private ReportRequest.CaseInput caseInput(CanonicalCase approved, LinkInfo link,
-                                             Map<String, Object> run, BugDraft bug,
+                                             Map<String, Object> run, List<BugDraft> bugs,
                                              String eligibility, String durableClassification,
                                              ApprovedEvidenceIndex.CaseExpectation expectation,
+                                             Set<String> invalidSources,
                                              List<String> issues,
                                              List<ReportRequest.BugRejection> rejections) {
       String automationStatus = string(approved.metadataMap("automation").get("status"));
@@ -478,20 +537,35 @@ public final class ExecutionReportService {
             link.asArtifacts(), automationStatus, technicalValidation, false, false, false, "",
             runIssues);
       }
-      boolean expectationAvailable = expectation != null && expectation.available();
+      boolean eligibilityContradiction = blocked || unimplemented;
+      ApprovedEvidenceIndex.UnitExpectation unit = expectation == null ? null
+         : expectation.unitFor(scriptRef, evidence.sourceDigest());
+      boolean expectationAvailable = expectation != null && expectation.available()
+         && unit != null && !invalidSources.contains(approved.caseId() + "\n"
+            + (unit == null ? "" : unit.scriptRef()));
       if (!expectationAvailable) {
          String issue = "approved-expectation.unavailable:" + approved.caseId();
          issues.add(issue);
          runIssues.add(issue);
       }
+      if (eligibilityContradiction) {
+         runIssues.add("eligibility.contradiction:" + approved.caseId());
+      }
+      boolean multiUnitUnaggregated = expectation != null && expectation.available()
+         && expectation.units().stream().map(ApprovedEvidenceIndex.UnitExpectation::scriptRef)
+            .distinct().count() > 1;
+      if (multiUnitUnaggregated) {
+         runIssues.add("multi-unit.aggregation.required:" + approved.caseId());
+      }
+      expectationAvailable = expectationAvailable && !multiUnitUnaggregated;
       String expectedCaseDigest = expectationAvailable
          ? expectation.approvedCaseDigest() : "";
       String expectedSourceDigest = expectationAvailable
-         ? expectation.sourceDigest() : "";
+         ? unit.sourceDigest() : "";
       List<String> requiredScenarios = expectationAvailable
-         ? expectation.scenarioStableIds() : List.of();
+         ? unit.scenarioStableIds() : List.of();
       List<String> requiredAssertions = expectationAvailable
-         ? expectation.assertionIds() : List.of();
+         ? unit.assertionIds() : List.of();
       boolean failed = RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus());
       FailureAnalysis diagnosis = null;
       String classification = "";
@@ -524,10 +598,25 @@ public final class ExecutionReportService {
          evidence.executedScenarioStableIds().size(), 0, 1);
       CaseExecutionResult joined = new ExecutionResultJoiner().join(history);
       String execution = joined.executionResult();
+      if (eligibilityContradiction && !CaseExecutionResult.FAIL.equals(execution)) {
+         execution = CaseExecutionResult.PENDING;
+      }
+      int executedScenarios = evidence.executedScenarioStableIds().size();
+      int executedAssertions = evidence.executedAssertionIds().size();
+      boolean executedTerminal = evidence.settled()
+         && (RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus())
+            || RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus()));
+      int executedUnique = executedTerminal ? 1 : 0;
+      List<String> executedScenarioIds = List.copyOf(evidence.executedScenarioStableIds());
+      List<String> executedAssertionIds = List.copyOf(evidence.executedAssertionIds());
+      List<String> countGaps = new ArrayList<>();
+      countGaps.add("count.gap.steps");
       String bugId = "";
+      BugDraft exactBug = selectBug(bugs, approved.caseId(), link.runId(),
+         failedAssertionIds(evidence), issues);
       if (CaseExecutionResult.FAIL.equals(execution)) {
-         if (bug != null && (bug.runId().isBlank() || bug.runId().equals(link.runId()))) {
-            bugId = bug.bugId();
+         if (exactBug != null) {
+            bugId = exactBug.bugId();
          } else {
             rejections.add(new ReportRequest.BugRejection(approved.caseId(), link.runId(),
                classification, "diagnosed formal product red without a saved local Bug draft; "
@@ -552,12 +641,13 @@ public final class ExecutionReportService {
       for (String issue : joined.issues()) {
          disclosures.add(issue);
       }
+      disclosures.addAll(countGaps);
       CaseExecutionResult result = new CaseExecutionResult(approved.caseId(), execution,
          joined.rawStatus(), joined.evidenceQualifier(), link.runId(), "formal",
          link.sourceDigest(), classification, joined.diagnosisRequired(),
-         joined.scenarioCount(), joined.stepCount(), joined.uniqueCaseCount(), joined.issues());
-      return new ReportRequest.CaseInput(approved, result, scriptRef, requiredScenarios,
-         requiredAssertions, link.asArtifacts(), automationStatus, technicalValidation, false,
+         executedScenarios, 0, executedUnique, joined.issues());
+      return new ReportRequest.CaseInput(approved, result, scriptRef, executedScenarioIds,
+         executedAssertionIds, link.asArtifacts(), automationStatus, technicalValidation, false,
          false, !joined.evidenceQualifier().isBlank(), bugId, disclosures);
    }
 
@@ -612,6 +702,37 @@ public final class ExecutionReportService {
          }
       }
       return List.copyOf(values);
+   }
+
+   private static List<String> failedAssertionIds(RunEvidence evidence) {
+      List<String> ids = new ArrayList<>();
+      for (RunEvidence.AssertionOutcome outcome : evidence.assertions()) {
+         if (outcome.actualAssertion()
+            && RunEvidence.STATUS_FAILED.equals(outcome.status())
+            && !ids.contains(outcome.assertionId())) {
+            ids.add(outcome.assertionId());
+         }
+      }
+      return List.copyOf(ids);
+   }
+
+   private static BugDraft selectBug(List<BugDraft> bugs, String caseId, String runId,
+                                     List<String> failedAssertionIds, List<String> issues) {
+      List<BugDraft> candidates = new ArrayList<>();
+      for (BugDraft bug : bugs) {
+         if (!bug.caseId().equals(caseId) || !bug.runId().equals(runId)) {
+            continue;
+         }
+         if (!failedAssertionIds.isEmpty()
+            && !failedAssertionIds.contains(bug.assertionId())) {
+            continue;
+         }
+         candidates.add(bug);
+      }
+      if (candidates.size() > 1) {
+         issues.add("bug.exact-run.conflict:" + runId);
+      }
+      return candidates.isEmpty() ? null : candidates.get(0);
    }
 
    private static RunEvidence.AssertionOutcome failedOutcome(RunEvidence evidence,
@@ -693,7 +814,7 @@ public final class ExecutionReportService {
             qualifiers.add(qualifier);
          }
       }
-      String admission = readAuditAdmission(workspace);
+      String admission = readAuditAdmission(workspace, issues);
       List<String> acceptedRisks = new ArrayList<>();
       List<String> exclusions = new ArrayList<>();
       readAcceptance(workspace, requirements, acceptedRisks, exclusions, issues);
@@ -708,10 +829,9 @@ public final class ExecutionReportService {
          targetEnvironment = any.evidence().target().environment();
          target = any.evidence().target().url();
          provider = any.evidence().target().provider();
-         RunEvidence evidence = any.evidence();
-         browser = string(evidence.attributes().get("browser"));
-         protocol = string(evidence.attributes().get("protocol"));
-         configVersion = string(evidence.attributes().get("configVersion"));
+         browser = any.browser();
+         protocol = any.protocol();
+         configVersion = any.configVersion();
       }
       List<String> disclosures = new ArrayList<>();
       Map<String, Object> regression = readRegressionScope(workspace, disclosures);
@@ -795,18 +915,25 @@ public final class ExecutionReportService {
    }
 
    private static String readReadiness(Workspace workspace, List<String> disclosures) {
-      Path path = workspace.resolve("requirements/semantic-review.json");
-      if (safeRegular(path)) {
-         try {
-            String readiness = string(readObject(path).get("readiness"));
-            if (!readiness.isBlank()) {
-               return readiness;
+      for (String relative : List.of("requirements/readiness.json",
+            "reports/requirements/readiness.json")) {
+         Path path = workspace.resolve(relative);
+         if (safeRegular(path)) {
+            try {
+               Map<String, Object> value = readObject(path);
+               String readiness = string(value.get("readiness"));
+               if (readiness.isBlank()) {
+                  readiness = string(value.get("verdict"));
+               }
+               if (!readiness.isBlank() && !"not_called_before_execution".equals(readiness)) {
+                  return readiness;
+               }
+            } catch (RuntimeException ignored) {
+               // Explicit gap below.
             }
-         } catch (RuntimeException ignored) {
-            // Explicit gap below.
          }
       }
-      disclosures.add("report.gap.readiness");
+      disclosures.add("report.gap.readiness.not-evaluated");
       return "";
    }
 
@@ -846,9 +973,9 @@ public final class ExecutionReportService {
 
    private static Map<String, BugDraft> readBugs(Workspace workspace, List<String> issues)
       throws ApprovalRequiredException {
-      Path path = workspace.resolve(BugDraftService.BUGS_FILE);
+      Path path = sidecarPath(workspace, BugDraftService.BUGS_FILE, issues);
       Map<String, BugDraft> bugs = new LinkedHashMap<>();
-      if (!safeRegular(path)) {
+      if (path == null || !safeRegular(path)) {
          return bugs;
       }
       try {
@@ -897,14 +1024,29 @@ public final class ExecutionReportService {
          return null;
       }
       Path latest = null;
-      long latestTime = Long.MIN_VALUE;
+      long latestOrder = Long.MIN_VALUE;
+      boolean latestOrderKnown = false;
       try (Stream<Path> files = Files.list(directory)) {
          for (Path file : files.filter(path -> path.getFileName().toString().endsWith(".json"))
                .filter(ExecutionReportService::safeRegular).toList()) {
-            long time = Files.getLastModifiedTime(file).toMillis();
-            if (latest == null || time > latestTime) {
+            Map<String, Object> value;
+            try {
+               value = readObject(file);
+            } catch (RuntimeException e) {
+               issues.add("integrity.batch.unreadable:" + relative(workspace, file));
+               continue;
+            }
+            boolean known = value.get("recordedAt") != null
+               || value.get("completedAt") != null;
+            if (!known) {
+               issues.add("integrity.batch.order-missing:" + relative(workspace, file));
+            }
+            long order = recordedOrder(value, file);
+            if (latest == null || order > latestOrder
+               || (order == latestOrder && known && !latestOrderKnown)) {
                latest = file;
-               latestTime = time;
+               latestOrder = order;
+               latestOrderKnown = known;
             }
          }
       } catch (IOException e) {
@@ -1107,10 +1249,19 @@ public final class ExecutionReportService {
       if (evidenceArtifact != null) {
          artifacts.add(evidenceArtifact);
       }
+      Map<String, Object> configuration = mapFrom(map.get("configuration"));
+      String browser = string(configuration.get("browser"));
+      String protocol = string(configuration.get("protocol"));
+      String configVersion = string(configuration.get("configVersion"));
+      boolean orderKnown = map.get("recordedAt") != null || map.get("completedAt") != null;
+      if (!orderKnown) {
+         issues.add("integrity.order.missing:" + runId);
+      }
       return new LinkInfo(caseId, runId, terminalStatus,
          Boolean.TRUE.equals(map.get("observed")), string(map.get("sourceDigest")),
          string(map.get("approvedCaseDigest")), evidenceRef, List.copyOf(artifacts),
-         strings(map.get("issues")), evidence, recordedOrder(map, file));
+         strings(map.get("issues")), evidence, recordedOrder(map, file), browser, protocol,
+         configVersion);
    }
 
    private static long recordedOrder(Map<String, Object> map, Path file) {
@@ -1148,8 +1299,10 @@ public final class ExecutionReportService {
 
    private static void readSourceInputs(Workspace workspace, List<ReportRequest.InputRecord> inputs,
                                         List<String> issues) {
-      Path source = workspace.resolve("source/source-manifest.json");
-      if (safeRegular(source)) {
+      Path source = sidecarPath(workspace, "source/source-manifest.json", issues);
+      if (source == null || !safeRegular(source)) {
+         issues.add("integrity.source-manifest.missing");
+      } else {
          try {
             Map<String, Object> manifest = readObject(source);
             if (manifest.get("documents") instanceof List<?> list) {
@@ -1158,10 +1311,12 @@ public final class ExecutionReportService {
                      String path = string(map.get("path"));
                      String sha = string(map.get("sha256"));
                      long size = numberLong(map.get("size"));
-                     if (!path.isBlank()) {
-                        inputs.add(new ReportRequest.InputRecord(path, sha, size, "document",
-                           string(map.get("title"))));
+                     if (path.isBlank() || !sha.matches("[0-9a-f]{64}")) {
+                        issues.add("integrity.source-document.digest:" + path);
+                        continue;
                      }
+                     inputs.add(new ReportRequest.InputRecord(path, sha, size, "document",
+                        string(map.get("title"))));
                   }
                }
             }
@@ -1169,8 +1324,10 @@ public final class ExecutionReportService {
             issues.add("integrity.source-manifest.unreadable");
          }
       }
-      Path evidence = workspace.resolve("source/evidence-manifest.json");
-      if (safeRegular(evidence)) {
+      Path evidence = sidecarPath(workspace, "source/evidence-manifest.json", issues);
+      if (evidence == null || !safeRegular(evidence)) {
+         issues.add("integrity.evidence-manifest.missing");
+      } else {
          try {
             Map<String, Object> manifest = readObject(evidence);
             if (manifest.get("evidence") instanceof List<?> list) {
@@ -1181,11 +1338,17 @@ public final class ExecutionReportService {
                         path = string(map.get("sourceDocument"));
                      }
                      String sha = string(map.get("sha256"));
-                     if (!path.isBlank() && !sha.isBlank()) {
-                        inputs.add(new ReportRequest.InputRecord(path, sha,
-                           numberLong(map.get("size")), "image",
-                           string(map.get("evidenceId"))));
+                     String evidenceId = string(map.get("evidenceId"));
+                     if (path.isBlank()) {
+                        issues.add("integrity.evidence.path:" + evidenceId);
+                        continue;
                      }
+                     if (!sha.matches("[0-9a-f]{64}")) {
+                        issues.add("integrity.evidence.digest:" + evidenceId);
+                        continue;
+                     }
+                     inputs.add(new ReportRequest.InputRecord(path, sha,
+                        numberLong(map.get("size")), "image", evidenceId));
                   }
                }
             }
@@ -1205,14 +1368,20 @@ public final class ExecutionReportService {
          description + " " + approval.approvalId()));
    }
 
-   private static String readAuditAdmission(Workspace workspace) {
+   private static String readAuditAdmission(Workspace workspace, List<String> issues) {
       Path path = workspace.resolve("design/case-audit.json");
+      if (Files.isSymbolicLink(path)) {
+         issues.add("integrity.symlink:design/case-audit.json");
+         return "";
+      }
       if (!safeRegular(path)) {
+         issues.add("integrity.case-audit.missing");
          return "";
       }
       try {
          return string(readObject(path).get("admission"));
       } catch (RuntimeException e) {
+         issues.add("integrity.case-audit.unreadable");
          return "";
       }
    }
@@ -1259,14 +1428,22 @@ public final class ExecutionReportService {
     */
    private static Map<String, List<DurableClassification>> readDurableClassifications(
       Workspace workspace, Map<String, BugDraft> bugs,
-      List<ReportRequest.RepairSummary> repairs, List<String> issues) {
+      List<ReportRequest.RepairSummary> repairs, ApprovedEvidenceIndex approvedIndex,
+      List<String> issues) {
       Map<String, List<DurableClassification>> values = new LinkedHashMap<>();
       for (BugDraft bug : bugs.values()) {
          if (!bug.caseId().isBlank() && !bug.runId().isBlank()
             && !bug.classification().isBlank()) {
+            List<String> refs = new ArrayList<>();
+            for (BugEvidence.Evidence evidence : bug.evidence()) {
+               if (!evidence.relativePath().isBlank()) {
+                  refs.add(evidence.relativePath());
+               }
+            }
             addClassification(values, bug.caseId(), bug.runId(),
                new DurableClassification(bug.classification(), bug.sourceDigest(),
-                  bug.approvedCaseDigest()));
+                  bug.approvedCaseDigest(), bug.assertionId(), bug.expected(), bug.actual(),
+                  List.copyOf(refs)));
          }
       }
       for (ReportRequest.RepairSummary repair : repairs) {
@@ -1280,8 +1457,15 @@ public final class ExecutionReportService {
          }
          String source = !repair.afterSourceDigest().isBlank()
             ? repair.afterSourceDigest() : repair.beforeSourceDigest();
+         ApprovedEvidenceIndex.CaseExpectation expectation =
+            approvedIndex.forCase(repair.caseId());
+         if (source.isBlank() || expectation == null || !expectation.available()) {
+            issues.add("diagnosis.binding.repair:" + repair.diagnosisRunId());
+            continue;
+         }
          addClassification(values, repair.caseId(), repair.diagnosisRunId(),
-            new DurableClassification(repair.classification(), source, ""));
+            new DurableClassification(repair.classification(), source,
+               expectation.approvedCaseDigest(), "", "", "", List.of()));
       }
       Path directory = sidecarPath(workspace, "failures", issues);
       if (directory == null || !safeDirectory(directory, "failures", issues)) {
@@ -1311,22 +1495,26 @@ public final class ExecutionReportService {
                }
                String approvedCaseDigest = string(value.get("approvedCaseDigest"));
                String sourceDigest = string(value.get("sourceDigest"));
-               if (parsed == FailureClassification.PRODUCT_DEFECT_CANDIDATE) {
-                  if (!"formal".equals(string(value.get("origin")))
+               if (approvedCaseDigest.isBlank() || sourceDigest.isBlank()) {
+                  issues.add("diagnosis.persistence.binding:" + runId);
+                  continue;
+               }
+               if (parsed == FailureClassification.PRODUCT_DEFECT_CANDIDATE
+                  && (!"formal".equals(string(value.get("origin")))
                      || !(value.get("missingEvidence") instanceof List<?> missing)
                      || !missing.isEmpty()
-                     || approvedCaseDigest.isBlank() || sourceDigest.isBlank()
                      || !strings(value.get("corroboratingEvidence"))
                         .contains("approved-expected-vs-real-actual")
                      || !strings(value.get("corroboratingEvidence"))
-                        .contains("target-provider.provenance")) {
-                     issues.add("diagnosis.persistence.incomplete:" + runId);
-                     continue;
-                  }
+                        .contains("target-provider.provenance"))) {
+                  issues.add("diagnosis.persistence.incomplete:" + runId);
+                  continue;
                }
                addClassification(values, caseId, runId,
                   new DurableClassification(classification, sourceDigest,
-                     approvedCaseDigest));
+                     approvedCaseDigest, string(value.get("failedAssertionId")),
+                     string(value.get("expected")), string(value.get("actual")),
+                     strings(value.get("evidenceRefs"))));
             } catch (RuntimeException e) {
                issues.add("diagnosis.persistence.unreadable:"
                   + BugDraftService.redact(file.getFileName().toString()));
@@ -1352,32 +1540,31 @@ public final class ExecutionReportService {
     */
    private static String exactRunClassification(
       Map<String, List<DurableClassification>> values, String caseId, String runId,
-      ApprovedEvidenceIndex.CaseExpectation expectation, List<String> issues) {
+      ApprovedEvidenceIndex.CaseExpectation expectation, LinkInfo link, List<String> issues) {
       List<DurableClassification> classifications = values.get(caseId + "\n" + runId);
       if (classifications == null || classifications.isEmpty()) {
          return "";
       }
       Set<String> distinct = new LinkedHashSet<>();
       for (DurableClassification value : classifications) {
-         boolean product = FailureClassification.PRODUCT_DEFECT_CANDIDATE.wire()
-            .equals(value.classification());
          if (expectation == null || !expectation.available()) {
             issues.add("diagnosis.binding.unavailable:" + runId);
             continue;
          }
-         if (product && (value.sourceDigest().isBlank()
-            || value.approvedCaseDigest().isBlank())) {
+         if (value.sourceDigest().isBlank() || value.approvedCaseDigest().isBlank()) {
             issues.add("diagnosis.binding.missing:" + runId);
             continue;
          }
-         if (!value.approvedCaseDigest().isBlank()
-            && !value.approvedCaseDigest().equals(expectation.approvedCaseDigest())) {
+         if (!value.approvedCaseDigest().equals(expectation.approvedCaseDigest())) {
             issues.add("diagnosis.stale-case:" + runId);
             continue;
          }
-         if (!value.sourceDigest().isBlank()
-            && !value.sourceDigest().equals(expectation.sourceDigest())) {
+         if (!value.sourceDigest().equals(expectation.sourceDigest())) {
             issues.add("diagnosis.stale-source:" + runId);
+            continue;
+         }
+         if (!outcomeBound(value, link)) {
+            issues.add("diagnosis.outcome.binding:" + runId);
             continue;
          }
          distinct.add(value.classification());
@@ -1396,8 +1583,40 @@ public final class ExecutionReportService {
       return distinct.iterator().next();
    }
 
+   private static boolean outcomeBound(DurableClassification value, LinkInfo link) {
+      RunEvidence evidence = link.evidence();
+      if (evidence == null) {
+         return false;
+      }
+      if (value.failedAssertionId().isBlank()) {
+         return value.evidenceRefs().isEmpty()
+            || value.evidenceRefs().contains(link.evidenceRef());
+      }
+      RunEvidence.AssertionOutcome outcome = null;
+      for (RunEvidence.AssertionOutcome candidate : evidence.assertions()) {
+         if (candidate.actualAssertion()
+            && RunEvidence.STATUS_FAILED.equals(candidate.status())
+            && candidate.assertionId().equals(value.failedAssertionId())) {
+            outcome = candidate;
+            break;
+         }
+      }
+      if (outcome == null) {
+         return false;
+      }
+      boolean expectedMatches = value.expected().equals(outcome.expected())
+         || value.expected().equals(BugDraftService.redact(outcome.expected()));
+      boolean actualMatches = value.actual().equals(outcome.actual())
+         || value.actual().equals(BugDraftService.redact(outcome.actual()));
+      boolean refsMatch = value.evidenceRefs().isEmpty()
+         || value.evidenceRefs().contains(link.evidenceRef());
+      return expectedMatches && actualMatches && refsMatch;
+   }
+
    private record DurableClassification(String classification, String sourceDigest,
-                                        String approvedCaseDigest) {
+                                        String approvedCaseDigest, String failedAssertionId,
+                                        String expected, String actual,
+                                        List<String> evidenceRefs) {
    }
 
    private static List<ReportRequest.AnalysisSummary> readAnalyses(Workspace workspace,
@@ -1445,6 +1664,18 @@ public final class ExecutionReportService {
       if (workspace == null) {
          throw new IllegalArgumentException("an export requires the flow workspace");
       }
+      try {
+         return new io.karatelabs.ext.testflow.core.FlowStore(workspace)
+            .withLock(() -> exportLocked(request));
+      } catch (RuntimeException e) {
+         throw e;
+      } catch (Exception e) {
+         throw new IllegalStateException("report export failed", e);
+      }
+   }
+
+   private Exported exportLocked(ReportRequest request) {
+      Workspace workspace = request.workspace();
       String base = safeOutputDir(request.outputDir()) + "/";
       assertSafeOutputPath(workspace, base);
       List<String> issues = new ArrayList<>(request.integrityIssues());
@@ -1459,7 +1690,8 @@ public final class ExecutionReportService {
       Map<String, byte[]> planned = new LinkedHashMap<>();
       planned.put(base + JSON_FILE, bytes(report.toMap()));
       planned.put(base + MARKDOWN_FILE, report.markdown().getBytes(StandardCharsets.UTF_8));
-      planned.put(base + HTML_FILE, html(report).getBytes(StandardCharsets.UTF_8));
+      planned.put(base + HTML_FILE, html(report, nativeArtifacts)
+         .getBytes(StandardCharsets.UTF_8));
       byte[] workbookBytes = XlsxSupport.write(workbook(report));
       XlsxSupport.validatePackage(workbookBytes, limits);
       planned.put(base + XLSX_FILE, workbookBytes);
@@ -1554,7 +1786,7 @@ public final class ExecutionReportService {
                if (!seen.add(target)) {
                   continue;
                }
-               artifacts.add(new NativeArtifact(target, bytes, ref));
+               artifacts.add(new NativeArtifact(target, bytes));
             } catch (IOException | RuntimeException ignored) {
                // Missing/tampered native artifact is disclosed by verifyInputs.
             }
@@ -1564,12 +1796,15 @@ public final class ExecutionReportService {
    }
 
    private static boolean nativeArtifactPath(String path) {
-      return path.startsWith("runs/")
-         && (path.contains("karate") || path.endsWith(".html") || path.endsWith(".xml")
-            || path.endsWith(".jsonl"));
+      if (!path.startsWith("runs/")) {
+         return false;
+      }
+      String name = Path.of(path).getFileName().toString();
+      return Set.of("karate-summary.html", "karate-summary.json", "karate-results.json",
+         "karate-timeline.html", "karate-logs.html").contains(name);
    }
 
-   private record NativeArtifact(String target, byte[] bytes, ArtifactRef source) {
+   private record NativeArtifact(String target, byte[] bytes) {
    }
 
    private static void verify(Workspace workspace, String relative, String sha, long size,
@@ -1671,6 +1906,10 @@ public final class ExecutionReportService {
       }
    }
 
+   public static String normalizeOutputDir(String outputDir) {
+      return safeOutputDir(outputDir);
+   }
+
    private static String safeOutputDir(String outputDir) {
       String value = outputDir == null || outputDir.isBlank()
          ? ReportRequest.DEFAULT_OUTPUT_DIR : outputDir.replace('\\', '/');
@@ -1724,7 +1963,7 @@ public final class ExecutionReportService {
 
    // ---- native and offline renderers ----
 
-   private String html(TestReport report) {
+   private String html(TestReport report, List<NativeArtifact> nativeArtifacts) {
       String title = "测试执行报告 — " + report.flowId() + " — " + report.testVerdict();
       StringBuilder html = new StringBuilder();
       html.append("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"UTF-8\">\n");
@@ -1773,10 +2012,19 @@ public final class ExecutionReportService {
          html.append("<li><a href=\"").append(esc(link)).append("\">")
             .append(esc(link)).append("</a></li>\n");
       }
-      html.append("<li>native Karate artifacts: ").append(report.integrityIssues().stream()
-         .anyMatch(issue -> issue.startsWith("native.karate.artifact.missing"))
-            ? "MISSING (export is INCOMPLETE)" : "see karate/native/")
-         .append("</li>\n");
+      html.append("<li>native Karate artifacts: ");
+      if (nativeArtifacts.isEmpty()) {
+         html.append("MISSING (export is INCOMPLETE)");
+      } else {
+         html.append("<ul>");
+         for (NativeArtifact nativeArtifact : nativeArtifacts) {
+            String href = NATIVE_DIRECTORY + "/" + nativeArtifact.target();
+            html.append("<li><a href=\"").append(esc(href)).append("\">")
+               .append(esc(href)).append("</a></li>");
+         }
+         html.append("</ul>");
+      }
+      html.append("</li>\n");
       html.append("</ul>\n");
       html.append("</body>\n</html>\n");
       return html.toString();
@@ -2099,6 +2347,14 @@ public final class ExecutionReportService {
       return text.isBlank() ? fallback : text;
    }
 
+   private static Map<String, Object> mapFrom(Object value) {
+      Map<String, Object> result = new LinkedHashMap<>();
+      if (value instanceof Map<?, ?> map) {
+         map.forEach((key, item) -> result.put(String.valueOf(key), item));
+      }
+      return result;
+   }
+
    private static int number(Object value) {
       return value instanceof Number number ? number.intValue() : 0;
    }
@@ -2123,7 +2379,8 @@ public final class ExecutionReportService {
    private record LinkInfo(String caseId, String runId, String terminalStatus, boolean observed,
                            String sourceDigest, String approvedCaseDigest, String evidenceRef,
                            List<ArtifactRef> artifacts, List<String> issues,
-                           RunEvidence evidence, long order) {
+                           RunEvidence evidence, long order,
+                           String browser, String protocol, String configVersion) {
 
       private List<ArtifactRef> asArtifacts() {
          return artifacts;

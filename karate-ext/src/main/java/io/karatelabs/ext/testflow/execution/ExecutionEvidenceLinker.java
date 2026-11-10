@@ -134,6 +134,18 @@ public final class ExecutionEvidenceLinker {
       target.put("navigationReached", evidence.target().navigationReached());
       target.put("reachedUrl", evidence.target().reachedUrl());
       document.put("target", target);
+      Map<String, Object> configuration = new LinkedHashMap<>();
+      configuration.put("browser", record.browser());
+      configuration.put("protocol", record.protocol());
+      configuration.put("configVersion", record.configVersion());
+      configuration.put("environment", record.environment());
+      configuration.put("provider", record.provider());
+      configuration.put("target", record.target());
+      configuration.put("mockPolicy", record.mockPolicy());
+      document.put("configuration", configuration);
+      Object recordedAt = record.attributes().get("recordedAt");
+      document.put("recordedAt", recordedAt instanceof String text && !text.isBlank()
+         ? text : java.time.Instant.now().toString());
       document.put("evidenceRef", "runs/" + record.runId()
          + "/testflow-run-evidence.json");
       List<Map<String, Object>> artifacts = new ArrayList<>();
