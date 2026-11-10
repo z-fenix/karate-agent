@@ -152,6 +152,25 @@ public class TestFlowStateMachineTest {
    }
 
    @Test
+   public void tDefinitionInvalidationReturnsPostAuthoringStatesToAuditing() {
+      for (TestFlowState state : List.of(
+         TestFlowState.AWAITING_CASE_APPROVAL,
+         TestFlowState.AUTHORING,
+         TestFlowState.VALIDATING_AUTHORING,
+         TestFlowState.STATIC_VERIFYING,
+         TestFlowState.PROMPT_TESTING,
+         TestFlowState.EXECUTING,
+         TestFlowState.DIAGNOSING,
+         TestFlowState.REPAIRING,
+         TestFlowState.REPORTING)) {
+         TestFlowSnapshot next = machine.transition(FlowFixtures.mainAt(state),
+            TestFlowState.AUDITING);
+         assertEquals("case definition change must return " + state + " to AUDITING",
+            TestFlowState.AUDITING, next.state());
+      }
+   }
+
+   @Test
    public void invalidationReturnsToTheCorrectGate() {
       // requirement or evidence change invalidates R and T
       assertEquals(TestFlowState.CLARIFYING,

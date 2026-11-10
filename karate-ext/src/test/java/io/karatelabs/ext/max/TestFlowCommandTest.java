@@ -7,6 +7,8 @@ import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.CaseRevisionService;
+import io.karatelabs.ext.testflow.design.DesignFixtures;
 import io.karatelabs.ext.testflow.stage.StageContext;
 import io.karatelabs.ext.testflow.stage.StageResult;
 import io.karatelabs.ext.testflow.stage.TestFlowStageExecutor;
@@ -18,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.Before;
@@ -183,6 +186,166 @@ public class TestFlowCommandTest {
    }
 
    @Test
+   public void statusWithTSelectionReturnsTheProposalDigestAndPlainStatusStaysCompatible()
+      throws Exception {
+      DesignFixtures.installCaseReview(root);
+      io.karatelabs.ext.testflow.core.CaseApprovalRequest valid = ApprovalFixtures.validT();
+      TestFlowCommand command = command(TestFlowService.at(root));
+
+      command.operation = "status";
+      command.flowId = "flow-1";
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      Map<String, Object> plain = json(out);
+      assertEquals(null, plain.get("casesDigest"));
+      clear();
+
+      command.selectedCaseIds = valid.selectedCaseIds();
+      command.targetEnvironment = valid.executionPolicy().targetEnvironment();
+      command.allowedHosts = valid.executionPolicy().allowedHosts();
+      command.protocols = valid.executionPolicy().protocols();
+      command.accountRoles = valid.executionPolicy().accountRoles();
+      command.secretReferences = valid.executionPolicy().secretReferences();
+      command.mockPolicy = valid.executionPolicy().mockPolicy();
+      command.maxRetries = valid.executionPolicy().maxRetries();
+      command.maxRepairs = valid.executionPolicy().maxRepairs();
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      assertNotNull(json(out).get("casesDigest"));
+   }
+
+   @Test
+   public void approveDispatchesToTWithTheExactSelectionAndPolicy() throws Exception {
+      DesignFixtures.installCaseReview(root);
+      io.karatelabs.ext.testflow.core.CaseApprovalRequest valid = ApprovalFixtures.validT();
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "approve";
+      command.flowId = "flow-1";
+      command.actor = valid.actor();
+      command.origin = valid.origin();
+      command.digest = valid.expectedDigest();
+      command.acceptedAuditFindingIds = valid.acceptedAuditFindingIds();
+      command.acceptedCandidateCaseIds = valid.acceptedCandidateCaseIds();
+      command.selectedCaseIds = valid.selectedCaseIds();
+      command.targetEnvironment = valid.executionPolicy().targetEnvironment();
+      command.allowedHosts = valid.executionPolicy().allowedHosts();
+      command.protocols = valid.executionPolicy().protocols();
+      command.accountRoles = valid.executionPolicy().accountRoles();
+      command.secretReferences = valid.executionPolicy().secretReferences();
+      command.mockPolicy = valid.executionPolicy().mockPolicy();
+      command.maxRetries = valid.executionPolicy().maxRetries();
+      command.maxRepairs = valid.executionPolicy().maxRepairs();
+
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      Map<String, Object> approval = asMap(json(out).get("approval"));
+      assertEquals("cases", approval.get("kind"));
+      Map<String, Object> record = caseRecord((String) approval.get("approvalId"));
+      assertEquals(valid.selectedCaseIds(), record.get("selectedCaseIds"));
+      assertEquals(valid.executionPolicy().targetEnvironment(),
+         asMap(record.get("executionPolicy")).get("targetEnvironment"));
+   }
+
+   @Test
+   public void reviseReachesTheSameServiceAndRejectsStageOrigins() throws Exception {
+      DesignFixtures.installCaseReviewForReview(root);
+      TestFlowCommand command = command(TestFlowService.at(root));
+      Path revisionFile = revisionFile();
+      command.operation = "revise";
+      command.flowId = "flow-1";
+      command.actor = "tester";
+      command.origin = "cli";
+      command.digest = CaseRevisionService.definitionDigest(DesignFixtures.workspace());
+      command.reason = "rename through CLI";
+      command.revisionFile = revisionFile.toString();
+
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      assertEquals("AUDITING", asMap(json(out).get("status")).get("state"));
+      Map<String, Object> revisions = asMap(Json.parseStrict(Files.readString(
+         DesignFixtures.workspace().resolve("design/case-revisions.json"))));
+      assertEquals("tester", revisions.get("actor"));
+      assertEquals("cli", revisions.get("origin"));
+      assertNotNull(revisions.get("canonicalDigest"));
+
+      clear();
+      command.actor = "stage";
+      command.origin = "stage";
+      assertEquals(TestFlowCommand.EXIT_APPROVAL_REQUIRED, command.run());
+      assertEquals("APPROVAL_REQUIRED", json(err).get("code"));
+   }
+
+   private Path revisionFile() throws Exception {
+      Map<String, Object> canonical = DesignFixtures.readJson("design/canonical-cases.json");
+      Map<String, Object> original = null;
+      for (Object element : (List<?>) canonical.get("cases")) {
+         @SuppressWarnings("unchecked")
+         Map<String, Object> value = (Map<String, Object>) element;
+         if ("TC-FORMAL-001".equals(value.get("caseId"))) {
+            original = value;
+         }
+      }
+      assertNotNull(original);
+      Map<String, Object> replacement = new LinkedHashMap<>(original);
+      replacement.put("caseId", "TC-FORMAL-003");
+      Map<String, Object> revision = new LinkedHashMap<>();
+      revision.put("oldCaseId", "TC-FORMAL-001");
+      revision.put("newCaseId", "TC-FORMAL-003");
+      revision.put("changeReason", "rename through CLI");
+      revision.put("replacement", replacement);
+      Map<String, Object> document = new LinkedHashMap<>();
+      document.put("revisions", List.of(revision));
+      Path file = root.resolve("revision.json");
+      Files.writeString(file, Json.of(document).toStringPretty(), StandardCharsets.UTF_8);
+      return file;
+   }
+
+   @Test
+   public void tApprovalRejectsStaleDigestAndInternalOriginWithoutWriting() throws Exception {
+      DesignFixtures.installCaseReview(root);
+      io.karatelabs.ext.testflow.core.CaseApprovalRequest valid = ApprovalFixtures.validT();
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "approve";
+      command.flowId = "flow-1";
+      command.actor = valid.actor();
+      command.origin = valid.origin();
+      command.digest = valid.expectedDigest();
+      command.acceptedAuditFindingIds = valid.acceptedAuditFindingIds();
+      command.acceptedCandidateCaseIds = valid.acceptedCandidateCaseIds();
+      command.selectedCaseIds = valid.selectedCaseIds();
+      command.targetEnvironment = valid.executionPolicy().targetEnvironment();
+      command.allowedHosts = valid.executionPolicy().allowedHosts();
+      command.protocols = valid.executionPolicy().protocols();
+      command.accountRoles = valid.executionPolicy().accountRoles();
+      command.secretReferences = valid.executionPolicy().secretReferences();
+      command.mockPolicy = valid.executionPolicy().mockPolicy();
+      command.maxRetries = valid.executionPolicy().maxRetries();
+      command.maxRepairs = valid.executionPolicy().maxRepairs();
+
+      DesignFixtures.changeCandidateGap("TC-CAND-001", "changed after review");
+      assertEquals(TestFlowCommand.EXIT_APPROVAL_REQUIRED, command.run());
+      assertEquals("APPROVAL_REQUIRED", json(err).get("code"));
+      assertEquals(0, caseApprovalFileCount());
+
+      DesignFixtures.changeCandidateGap("TC-CAND-001", "等待产品确认金额阈值");
+      clear();
+      command.actor = "stage";
+      command.origin = "stage";
+      assertEquals(TestFlowCommand.EXIT_APPROVAL_REQUIRED, command.run());
+      assertEquals(0, caseApprovalFileCount());
+   }
+
+   private long caseApprovalFileCount() {
+      Path directory = root.resolve("test-flows/flow-1/approvals");
+      if (!Files.isDirectory(directory)) {
+         return 0;
+      }
+      try (var stream = Files.list(directory)) {
+         return stream.filter(Files::isRegularFile)
+            .filter(path -> path.getFileName().toString().startsWith("cases-"))
+            .count();
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
+   }
+
+   @Test
    public void errorsAreRedacted() throws Exception {
       ApprovalFixtures.install(root);
       TestFlowCommand command = command(TestFlowService.at(root));
@@ -245,6 +408,16 @@ public class TestFlowCommandTest {
    private Map<String, Object> record(String approvalId) {
       Workspace workspace = Workspace.open(root, "flow-1");
       Path path = workspace.resolve("approvals/requirements-" + approvalId + ".json");
+      try {
+         return asMap(Json.parseStrict(Files.readString(path)));
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
+   }
+
+   private Map<String, Object> caseRecord(String approvalId) {
+      Workspace workspace = Workspace.open(root, "flow-1");
+      Path path = workspace.resolve("approvals/cases-" + approvalId + ".json");
       try {
          return asMap(Json.parseStrict(Files.readString(path)));
       } catch (IOException e) {

@@ -1,5 +1,19 @@
 package io.karatelabs.ext.testflow.design;
 
+import io.karatelabs.common.Json;
+import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.core.ApprovalRecord;
+import io.karatelabs.ext.testflow.core.ApprovalService;
+import io.karatelabs.ext.testflow.core.FlowStore;
+import io.karatelabs.ext.testflow.core.TestFlowState;
+import io.karatelabs.ext.testflow.core.TestFlowStateMachine;
+import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.core.ApprovalFixtures;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -226,6 +240,18 @@ public final class DesignFixtures {
       value.put("caseId", caseId).put("module", module);
       ObjectNode metadata = CanonicalCaseFixtures.metadataAt(document, 0);
       metadata.put("caseType", caseType);
+      ObjectNode automation = metadata.putObject("automation");
+      automation.put("candidate", "yes");
+      automation.put("layer", switch (caseType) {
+         case "api" -> "api";
+         case "performance" -> "performance";
+         case "ui" -> "ui";
+         default -> "ui";
+      });
+      automation.put("status", "not_implemented");
+      automation.put("reason", "fixture formal case is authorized for automation");
+      automation.put("script_ref", "");
+      automation.put("evidence_ref", "");
       ArrayNode ids = metadata.putArray("testPointIds");
       for (String id : testPointIds) {
          ids.add(id);
@@ -278,5 +304,319 @@ public final class DesignFixtures {
       }
       node.set("metadata", MAPPER.valueToTree(value.metadata()));
       return node;
+   }
+
+   // ---- read-only audit, authorized revision and T gate fixtures ----
+
+   public static final String FLOW_ID = ApprovalFixtures.FLOW_ID;
+
+   private static Path projectRoot;
+   private static Workspace workspace;
+   private static ApprovalService approvals;
+
+   public static void installCaseReview(Path root) {
+      installBase(root, false);
+   }
+
+   public static void installCaseReviewForReview(Path root) {
+      installBase(root, true);
+   }
+
+   public static void installL0Auditing(Path root) {
+      ApprovalFixtures.install(root);
+      projectRoot = root.toAbsolutePath().normalize();
+      workspace = ApprovalFixtures.workspace();
+      approvals = ApprovalFixtures.approvals();
+      try {
+         approvals.approveRequirements(FLOW_ID,
+            ApprovalFixtures.validRWithDesignEvidence(l0DesignEvidence()));
+      } catch (Exception e) {
+         throw new IllegalStateException("cannot install L0 audit fixture", e);
+      }
+      FlowStore store = new FlowStore(workspace);
+      TestFlowStateMachine machine = new TestFlowStateMachine();
+      store.update(flow -> machine.transition(flow, TestFlowState.DESIGNING));
+      store.update(flow -> machine.transition(flow, TestFlowState.AUDITING));
+      writeCanonicalDocument(List.of(candidateCase("TC-CAND-001", MODULE_ORDER,
+         "L0 evidence cannot produce formal cases", "TP-GEN-MAIN")), "L0");
+   }
+
+   private static void installBase(Path root, boolean reviewOnly) {
+      ApprovalFixtures.install(root);
+      projectRoot = root.toAbsolutePath().normalize();
+      workspace = ApprovalFixtures.workspace();
+      approvals = ApprovalFixtures.approvals();
+      try {
+         approvals.approveRequirements(FLOW_ID,
+            ApprovalFixtures.validRWithDesignEvidence(generalDesignEvidence()));
+      } catch (Exception e) {
+         throw new IllegalStateException("cannot install case review fixture", e);
+      }
+      FlowStore store = new FlowStore(workspace);
+      TestFlowStateMachine machine = new TestFlowStateMachine();
+      store.update(flow -> machine.transition(flow, TestFlowState.DESIGNING));
+      store.update(flow -> machine.transition(flow, TestFlowState.AUDITING));
+      writeCanonicalDocument(generalCases(), "L2");
+      CaseAudit audit = new CaseAuditService().audit(AuditRequest.of(workspace, true));
+      if (!audit.admissible()) {
+         throw new IllegalStateException("fixture audit is not admissible: " + audit.toMap());
+      }
+      store.update(flow -> machine.transition(flow, TestFlowState.AWAITING_CASE_REVIEW));
+      if (!reviewOnly) {
+         store.update(flow -> machine.transition(flow, TestFlowState.AWAITING_CASE_APPROVAL));
+      }
+   }
+
+   public static ApprovalService approvals() {
+      return approvals;
+   }
+
+   public static Workspace workspace() {
+      return workspace;
+   }
+
+   public static Path projectRoot() {
+      return projectRoot;
+   }
+
+   public static List<CanonicalCase> generalCases() {
+      return List.of(
+         formalCase("TC-FORMAL-001", MODULE_ORDER, "functional",
+            "TP-MODULE-" + MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY"),
+         distinctFormalCase("TC-FORMAL-002", MODULE_ORDER,
+            "TP-MODULE-" + MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY"),
+         candidateCase("TC-CAND-001", MODULE_ORDER, "等待产品确认金额阈值", "TP-GEN-MAIN"));
+   }
+
+   /** A second formal case with a genuinely different action/expectation (not a duplicate). */
+   private static CanonicalCase distinctFormalCase(String caseId, String module,
+                                                   String... testPointIds) {
+      ObjectNode document = CanonicalCaseFixtures.oneFormalCase();
+      ObjectNode value = CanonicalCaseFixtures.caseAt(document, 0);
+      value.put("caseId", caseId).put("module", module)
+         .put("title", "取消待处理订单")
+         .put("preconditions", "已登录且存在一条待处理订单")
+         .put("steps", "1. 打开待处理订单\n2. 取消订单\n3. 刷新列表")
+         .put("expectedResult", "1. 订单状态变为已取消\n2. 列表中不再出现待处理操作");
+      ObjectNode metadata = CanonicalCaseFixtures.metadataAt(document, 0);
+      metadata.put("caseType", "functional");
+      ObjectNode automation = metadata.putObject("automation");
+      automation.put("candidate", "yes");
+      automation.put("layer", "ui");
+      automation.put("status", "not_implemented");
+      automation.put("reason", "fixture formal case is authorized for automation");
+      automation.put("script_ref", "");
+      automation.put("evidence_ref", "");
+      ArrayNode ids = metadata.putArray("testPointIds");
+      for (String id : testPointIds) {
+         ids.add(id);
+      }
+      return CANONICAL.read(document).get(0);
+   }
+
+   private static void writeCanonicalDocument(List<CanonicalCase> cases, String level) {
+      ObjectNode document = MAPPER.createObjectNode();
+      document.put("schema", CanonicalCaseValidator.SCHEMA);
+      document.put("evidenceLevel", level);
+      ArrayNode array = document.putArray("cases");
+      for (CanonicalCase value : cases) {
+         array.add(toNode(value));
+      }
+      workspace.replaceAtomic("design/canonical-cases.json",
+         (MAPPER.writeValueAsString(document) + "\n").getBytes(StandardCharsets.UTF_8));
+   }
+
+   /** Deterministic digest of the in-memory duplicate-intent fixture document. */
+   public static String digest() {
+      return Sha256.a(Json.of(fixtureDocument()).toString());
+   }
+
+   public static String canonicalDefinitionDigest(Workspace target) {
+      return CaseRevisionService.definitionDigest(target);
+   }
+
+   public static AuditRequest auditWithDuplicateIntent() {
+      return AuditRequest.inMemory(FLOW_ID, cases(fixtureDocument()),
+         generalDesignEvidence());
+   }
+
+   public static AuditRequest auditWithSimilarTitles() {
+      ObjectNode document = MAPPER.createObjectNode();
+      document.put("schema", CanonicalCaseValidator.SCHEMA);
+      document.put("evidenceLevel", "L2");
+      ArrayNode array = document.putArray("cases");
+      ObjectNode first = toNode(formalCase("TC-FORMAL-001", MODULE_ORDER, "functional",
+         "TP-MODULE-" + MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY"));
+      ObjectNode second = toNode(formalCase("TC-FORMAL-002", MODULE_ORDER, "functional",
+         "TP-MODULE-" + MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY"));
+      second.put("title", first.get("title").asText());
+      second.put("preconditions", "另一个独立的前置条件");
+      second.put("steps", "1. 使用不同数据提交\n2. 校验不同结果");
+      second.put("expectedResult", "1. 返回不同的可观察结果");
+      array.add(first);
+      array.add(second);
+      return AuditRequest.inMemory(FLOW_ID, cases(document), generalDesignEvidence());
+   }
+
+   public static AuditRequest auditWithClearAreaConflict() {
+      ObjectNode document = MAPPER.createObjectNode();
+      document.put("schema", CanonicalCaseValidator.SCHEMA);
+      document.put("evidenceLevel", "L1");
+      ArrayNode array = document.putArray("cases");
+      array.add(toNode(formalCase("TC-FORMAL-001", MODULE_ORDER, "functional",
+         "TP-MODULE-" + MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY",
+         "CHG-002")));
+      return AuditRequest.inMemory(FLOW_ID, cases(document),
+         conflictDesignEvidence("CHG-002"));
+   }
+
+   public static AuditRequest auditWithL0Evidence() {
+      ObjectNode document = MAPPER.createObjectNode();
+      document.put("schema", CanonicalCaseValidator.SCHEMA);
+      document.put("evidenceLevel", "L0");
+      document.putArray("cases");
+      return AuditRequest.inMemory(FLOW_ID, cases(document), l0DesignEvidence());
+   }
+
+   private static ObjectNode fixtureDocument() {
+      ObjectNode document = MAPPER.createObjectNode();
+      document.put("schema", CanonicalCaseValidator.SCHEMA);
+      document.put("evidenceLevel", "L2");
+      ArrayNode array = document.putArray("cases");
+      array.add(toNode(formalCase("TC-FORMAL-001", MODULE_ORDER, "functional",
+         "TP-MODULE-" + MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY")));
+      array.add(toNode(formalCase("TC-FORMAL-002", MODULE_ORDER, "functional",
+         "TP-MODULE-" + MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY")));
+      return document;
+   }
+
+   private static List<CanonicalCase> cases(ObjectNode document) {
+      return CANONICAL.read(document);
+   }
+
+   public static RevisionRequest renameRequest() {
+      CanonicalCase replacement = formalCase("TC-FORMAL-003", MODULE_ORDER, "functional",
+         "TP-MODULE-" + MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY");
+      return new RevisionRequest(null, "tester", "cli", DIGEST,
+         List.of(new RevisionRequest.CaseRevision("TC-FORMAL-001", "TC-FORMAL-003", replacement,
+            "rename for clarity")),
+         "rename for clarity", "authorized external revision");
+   }
+
+   public static RevisionRequest validRenameRequest() {
+      return renameAgainstWorkspace("TC-FORMAL-003", false);
+   }
+
+   public static RevisionRequest duplicateReplacementRequest() {
+      return renameAgainstWorkspace("TC-CAND-001", false);
+   }
+
+   public static RevisionRequest dropSourceLinksRequest() {
+      return renameAgainstWorkspace("TC-FORMAL-004", true);
+   }
+
+   private static RevisionRequest renameAgainstWorkspace(String newId, boolean dropSourceLinks) {
+      CanonicalCase original = readWorkspaceCases().stream()
+         .filter(value -> "TC-FORMAL-001".equals(value.caseId()))
+         .findFirst().orElseThrow();
+      Map<String, Object> metadata = new LinkedHashMap<>(original.metadata());
+      if (dropSourceLinks) {
+         metadata.put("sourceCitations", List.of());
+      }
+      CanonicalCase replacement = new CanonicalCase(newId, original.module(), original.title(),
+         original.preconditions(), original.steps(), original.expectedResult(),
+         original.priority(), original.executionResult(), original.caseSet(), original.gap(),
+         metadata);
+      return new RevisionRequest(workspace, "tester", "cli",
+         CaseRevisionService.definitionDigest(workspace),
+         List.of(new RevisionRequest.CaseRevision("TC-FORMAL-001", newId, replacement,
+            "rename for clarity")),
+         "rename for clarity", "authorized external revision");
+   }
+
+   private static List<CanonicalCase> readWorkspaceCases() {
+      return new CanonicalCaseValidator().read(readNode(workspace.resolve(
+         "design/canonical-cases.json")));
+   }
+
+   public static void changeCandidateGap(String caseId, String gap) {
+      Map<String, Object> document = readJson("design/canonical-cases.json");
+      for (Object element : (List<?>) document.get("cases")) {
+         @SuppressWarnings("unchecked")
+         Map<String, Object> value = (Map<String, Object>) element;
+         if (caseId.equals(value.get("caseId"))) {
+            value.put("gap", gap);
+            writeJson("design/canonical-cases.json", document);
+            return;
+         }
+      }
+      throw new IllegalStateException("fixture case not found: " + caseId);
+   }
+
+   public static void changeExecutionResult(String caseId, String result) {
+      Map<String, Object> document = readJson("design/canonical-cases.json");
+      caseMap(document, caseId).put("executionResult", result);
+      writeJson("design/canonical-cases.json", document);
+   }
+
+   public static void changeAutomationStatus(String caseId, String status) {
+      Map<String, Object> document = readJson("design/canonical-cases.json");
+      Map<String, Object> metadata = directMap(caseMap(document, caseId).get("metadata"));
+      Map<String, Object> automation = directMap(metadata.get("automation"));
+      automation.put("status", status);
+      automation.put("script_ref", "automation/tests/fixture.feature");
+      automation.put("evidence_ref", "runs/authoring/fixture.json");
+      metadata.put("automation", automation);
+      writeJson("design/canonical-cases.json", document);
+   }
+
+   public static Map<String, Object> readJson(String relative) {
+      try {
+         Object parsed = Json.parseStrict(Files.readString(workspace.resolve(relative),
+            StandardCharsets.UTF_8));
+         return asMap(parsed);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read fixture artifact: " + relative, e);
+      }
+   }
+
+   private static void writeJson(String relative, Map<String, Object> value) {
+      workspace.replaceAtomic(relative,
+         (Json.of(value).toStringPretty() + "\n").getBytes(StandardCharsets.UTF_8));
+   }
+
+   private static ObjectNode readNode(Path path) {
+      try {
+         return (ObjectNode) MAPPER.readTree(Files.readAllBytes(path));
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read fixture json: " + path, e);
+      }
+   }
+
+   private static Map<String, Object> caseMap(Map<String, Object> document, String caseId) {
+      for (Object element : (List<?>) document.get("cases")) {
+         Map<String, Object> value = directMap(element);
+         if (caseId.equals(value.get("caseId"))) {
+            return value;
+         }
+      }
+      throw new IllegalStateException("fixture case not found: " + caseId);
+   }
+
+   @SuppressWarnings("unchecked")
+   private static Map<String, Object> directMap(Object value) {
+      if (!(value instanceof Map<?, ?>)) {
+         throw new IllegalStateException("expected a JSON object");
+      }
+      return (Map<String, Object>) value;
+   }
+
+   private static Map<String, Object> asMap(Object value) {
+      if (!(value instanceof Map<?, ?> map)) {
+         throw new IllegalStateException("expected a JSON object");
+      }
+      Map<String, Object> copy = new LinkedHashMap<>();
+      map.forEach((key, item) -> copy.put(String.valueOf(key), item));
+      return copy;
    }
 }

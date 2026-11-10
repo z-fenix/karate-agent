@@ -4,6 +4,7 @@ import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
 import io.karatelabs.ext.testflow.clarification.ClarificationReport;
+import io.karatelabs.ext.testflow.design.CaseAudit;
 import io.karatelabs.ext.testflow.intake.EvidenceManifest;
 import io.karatelabs.ext.testflow.intake.EvidenceReference;
 import io.karatelabs.ext.testflow.intake.ImageFixtures;
@@ -143,6 +144,100 @@ public final class ApprovalFixtures {
                                                          List<String> exclusionIds) {
       return new ApprovalRequest("tester", "cli", approvals.currentRequirementsDigest(FLOW_ID),
          riskIds, exclusionIds, "");
+   }
+
+   /** Standard T execution authorization used by the case-approval tests. */
+   public static CaseApprovalRequest.ExecutionPolicy validPolicy() {
+      return new CaseApprovalRequest.ExecutionPolicy("staging",
+         List.of("api.example.test"), List.of("https"), List.of(), List.of("tester"),
+         List.of("env:TEST_TOKEN"), List.of(), List.of(), "no-external-mocks", 1, 2);
+   }
+
+   public static List<String> selectedFormalIds(Workspace target) {
+      List<String> ids = new ArrayList<>();
+      for (Map<String, Object> value : cases(target)) {
+         if ("formal".equals(value.get("caseSet"))) {
+            ids.add(String.valueOf(value.get("caseId")));
+         }
+      }
+      return List.copyOf(ids);
+   }
+
+   public static List<String> candidateIds(Workspace target) {
+      List<String> ids = new ArrayList<>();
+      for (Map<String, Object> value : cases(target)) {
+         if ("candidate".equals(value.get("caseSet"))) {
+            ids.add(String.valueOf(value.get("caseId")));
+         }
+      }
+      return List.copyOf(ids);
+   }
+
+   public static List<String> nonBlockingFindingIds(Workspace target) {
+      Map<String, Object> audit = readObject(target.resolve("design/case-audit.json"));
+      List<String> ids = new ArrayList<>();
+      Object raw = audit.get("findings");
+      if (raw instanceof List<?> list) {
+         for (Object element : list) {
+            if (element instanceof Map<?, ?> map
+               && CaseAudit.SEVERITY_NON_BLOCKING.equals(map.get("severity"))
+               && map.get("findingId") instanceof String id) {
+               ids.add(id);
+            }
+         }
+      }
+      return List.copyOf(ids);
+   }
+
+   /**
+    * Builds a complete T request from the actual canonical candidates/gaps and audit findings, so
+    * acceptance always names the actual set rather than an invented subset.
+    */
+   public static CaseApprovalRequest validT() {
+      if (workspace == null || approvals == null) {
+         throw new IllegalStateException("install the case-review fixture before validT()");
+      }
+      List<String> selected = selectedFormalIds(workspace);
+      CaseApprovalRequest.ExecutionPolicy policy = validPolicy();
+      String digest;
+      try {
+         digest = approvals.currentCasesDigest(FLOW_ID, selected, policy);
+      } catch (ApprovalRequiredException e) {
+         throw new IllegalStateException("cannot compute the fixture T digest", e);
+      }
+      return new CaseApprovalRequest("tester", "cli", digest,
+         nonBlockingFindingIds(workspace), candidateIds(workspace), selected, policy,
+         "explicit T approval of the actual candidates, audit warnings and execution policy");
+   }
+
+   private static List<Map<String, Object>> cases(Workspace target) {
+      Map<String, Object> document = readObject(target.resolve("design/canonical-cases.json"));
+      List<Map<String, Object>> cases = new ArrayList<>();
+      Object raw = document.get("cases");
+      if (raw instanceof List<?> list) {
+         for (Object element : list) {
+            if (element instanceof Map<?, ?> map) {
+               Map<String, Object> copy = new LinkedHashMap<>();
+               map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+               cases.add(copy);
+            }
+         }
+      }
+      return cases;
+   }
+
+   private static Map<String, Object> readObject(Path path) {
+      try {
+         Object parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
+         if (!(parsed instanceof Map<?, ?> map)) {
+            throw new IllegalStateException(path + " must contain a JSON object");
+         }
+         Map<String, Object> copy = new LinkedHashMap<>();
+         map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+         return copy;
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read fixture artifact: " + path, e);
+      }
    }
 
    public static Map<String, Object> readJson(String relative) {

@@ -9,8 +9,18 @@ import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalRequest;
 import io.karatelabs.ext.testflow.core.ApprovalRequiredException;
+import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.core.TestFlowState;
+import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.design.CaseRevisionService;
+import io.karatelabs.ext.testflow.design.RevisionRequest;
+import io.karatelabs.ext.testflow.design.RevisionResult;
+import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -35,7 +45,8 @@ import picocli.CommandLine.Parameters;
 @Command(
    name = "test-flow",
    mixinStandardHelpOptions = true,
-   description = {"Drive the built-in end-to-end QA test flow: start|status|resolve|approve|resume"}
+   description = {"Drive the built-in end-to-end QA test flow: "
+      + "start|status|resolve|approve|revise|resume"}
 )
 public class TestFlowCommand implements Callable<Integer> {
 
@@ -96,6 +107,66 @@ public class TestFlowCommand implements Callable<Integer> {
       description = {"Scope exclusion and evidence-gap id(s) the human explicitly accepted"})
    List<String> acceptedExclusionIds = List.of();
 
+   @Option(names = {"--accept-audit-finding"}, split = ",",
+      description = {"Non-blocking audit finding id(s) the human explicitly accepted"})
+   List<String> acceptedAuditFindingIds = List.of();
+
+   @Option(names = {"--accept-candidate"}, split = ",",
+      description = {"Actual candidate case id(s) and nonempty gaps the human explicitly accepted"})
+   List<String> acceptedCandidateCaseIds = List.of();
+
+   @Option(names = {"--select-case"}, split = ",",
+      description = {"Exact formal case id(s) authorized for authoring and execution"})
+   List<String> selectedCaseIds = List.of();
+
+   @Option(names = {"--target-environment"},
+      description = {"T execution policy: target environment"})
+   String targetEnvironment;
+
+   @Option(names = {"--allowed-host"}, split = ",",
+      description = {"T execution policy: allowed URL/host range"})
+   List<String> allowedHosts = List.of();
+
+   @Option(names = {"--protocol"}, split = ",",
+      description = {"T execution policy: allowed protocols"})
+   List<String> protocols = List.of();
+
+   @Option(names = {"--browser"}, split = ",",
+      description = {"T execution policy: allowed browsers"})
+   List<String> browsers = List.of();
+
+   @Option(names = {"--account-role"}, split = ",",
+      description = {"T execution policy: allowed account/role scope"})
+   List<String> accountRoles = List.of();
+
+   @Option(names = {"--secret-ref"}, split = ",",
+      description = {"T execution policy: secret references (never values)"})
+   List<String> secretReferences = List.of();
+
+   @Option(names = {"--allowed-write-case"}, split = ",",
+      description = {"T execution policy: case id(s) authorized to write real data"})
+   List<String> allowedWriteCaseIds = List.of();
+
+   @Option(names = {"--allowed-cleanup-case"}, split = ",",
+      description = {"T execution policy: case id(s) authorized to clean up data"})
+   List<String> allowedCleanupCaseIds = List.of();
+
+   @Option(names = {"--mock-policy"}, description = {"T execution policy: mock policy"})
+   String mockPolicy;
+
+   @Option(names = {"--max-retries"}, description = {"T execution policy: retry ceiling"})
+   Integer maxRetries;
+
+   @Option(names = {"--max-repairs"}, description = {"T execution policy: repair ceiling"})
+   Integer maxRepairs;
+
+   @Option(names = {"--revision-file"},
+      description = {"Path to the explicit revision JSON (old->new case mappings)"})
+   String revisionFile;
+
+   @Option(names = {"--reason"}, description = {"Human reason for an authorized revision"})
+   String reason;
+
    @Option(names = {"--comments"}, description = {"Audit comments for the approval record"})
    String comments;
 
@@ -142,9 +213,10 @@ public class TestFlowCommand implements Callable<Integer> {
             case "status" -> status(service);
             case "resolve" -> resolve(service);
             case "approve" -> approve(service);
+            case "revise" -> revise(service);
             case "resume" -> resume(service);
             default -> usage("unknown test-flow operation '" + operation
-               + "'; expected start, status, resolve, approve or resume");
+               + "'; expected start, status, resolve, approve, revise or resume");
          };
       } catch (ApprovalRequiredException e) {
          return failure(EXIT_APPROVAL_REQUIRED, 409, "APPROVAL_REQUIRED", e);
@@ -165,7 +237,10 @@ public class TestFlowCommand implements Callable<Integer> {
 
    private int status(TestFlowService service) {
       requireFlowId("status");
-      return emit(service.status(flowId));
+      if (safe(selectedCaseIds).isEmpty()) {
+         return emit(service.status(flowId));
+      }
+      return emit(service.status(flowId, safe(selectedCaseIds), executionPolicy()));
    }
 
    private int resolve(TestFlowService service) throws ApprovalRequiredException {
@@ -175,17 +250,58 @@ public class TestFlowCommand implements Callable<Integer> {
 
    private int approve(TestFlowService service) throws ApprovalRequiredException {
       requireFlowId("approve");
-      String actorValue = required("actor", actor);
-      String originValue = required("origin", origin);
-      String digestValue = required("expectedDigest", digest);
-      ApprovalRequest request = new ApprovalRequest(actorValue, originValue, digestValue,
-         safe(acceptedRiskIds), safe(acceptedExclusionIds), comments);
-      ApprovalRecord approval = service.approvals().approveRequirements(flowId, request);
+      TestFlowState state = service.status(flowId).state();
+      ApprovalRecord approval;
+      if (state == TestFlowState.AWAITING_REQUIREMENTS_APPROVAL) {
+         ApprovalRequest request = new ApprovalRequest(required("actor", actor),
+            required("origin", origin), required("expectedDigest", digest),
+            safe(acceptedRiskIds), safe(acceptedExclusionIds), comments);
+         approval = service.approvals().approveRequirements(flowId, request);
+      } else if (state == TestFlowState.AWAITING_CASE_APPROVAL) {
+         CaseApprovalRequest request = new CaseApprovalRequest(required("actor", actor),
+            required("origin", origin), required("expectedDigest", digest),
+            safe(acceptedAuditFindingIds), safe(acceptedCandidateCaseIds),
+            safe(selectedCaseIds), executionPolicy(), comments);
+         approval = service.approvals().approveCases(flowId, request);
+      } else {
+         throw new ApprovalRequiredException(
+            "approve is only available at a human gate, not " + state.name());
+      }
 
       Map<String, Object> result = new LinkedHashMap<>();
       result.put("approval", approvalMap(approval));
       result.put("status", statusMap(service.status(flowId)));
       print(result);
+      return EXIT_OK;
+   }
+
+   private int revise(TestFlowService service) throws ApprovalRequiredException {
+      requireFlowId("revise");
+      String file = required("revisionFile", revisionFile);
+      RevisionRequest request = new RevisionRequest(Workspace.open(
+         Path.of(root).toAbsolutePath().normalize(), flowId),
+         required("actor", actor), required("origin", origin),
+         required("expectedDigest", digest), revisions(file), reason, comments);
+      RevisionResult result = new CaseRevisionService().revise(request);
+      Map<String, Object> value = new LinkedHashMap<>();
+      value.put("revisionId", result.revisionId());
+      value.put("flowId", result.flowId());
+      value.put("previousDigest", result.previousDigest());
+      value.put("canonicalDigest", result.canonicalDigest());
+      value.put("auditDigest", result.auditDigest());
+      value.put("state", result.state().name());
+      List<Map<String, Object>> mappings = new ArrayList<>();
+      for (RevisionResult.Mapping mapping : result.mappings()) {
+         Map<String, Object> row = new LinkedHashMap<>();
+         row.put("oldCaseId", mapping.oldCaseId());
+         row.put("newCaseId", mapping.newCaseId());
+         row.put("changeReason", mapping.changeReason());
+         mappings.add(row);
+      }
+      value.put("mappings", mappings);
+      value.put("audit", result.audit().toMap());
+      value.put("status", statusMap(service.status(flowId)));
+      print(value);
       return EXIT_OK;
    }
 
@@ -268,6 +384,71 @@ public class TestFlowCommand implements Callable<Integer> {
       return paths;
    }
 
+   private CaseApprovalRequest.ExecutionPolicy executionPolicy() {
+      return new CaseApprovalRequest.ExecutionPolicy(
+         targetEnvironment == null ? "" : targetEnvironment,
+         safe(allowedHosts), safe(protocols), safe(browsers), safe(accountRoles),
+         safe(secretReferences), safe(allowedWriteCaseIds), safe(allowedCleanupCaseIds),
+         mockPolicy == null ? "" : mockPolicy,
+         maxRetries == null ? 0 : maxRetries, maxRepairs == null ? 0 : maxRepairs);
+   }
+
+   private List<RevisionRequest.CaseRevision> revisions(String file) {
+      if (file == null || file.isBlank()) {
+         throw new IllegalArgumentException("revision file is required");
+      }
+      Map<String, Object> document;
+      try {
+         Object parsed = Json.parseStrict(Files.readString(Path.of(file),
+            StandardCharsets.UTF_8));
+         document = asMap(parsed);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read revision file: " + file, e);
+      }
+      Object raw = document.get("revisions");
+      if (!(raw instanceof List<?> list)) {
+         throw new IllegalArgumentException("revision file must contain a revisions array");
+      }
+      List<RevisionRequest.CaseRevision> revisions = new ArrayList<>();
+      for (Object element : list) {
+         Map<String, Object> row = asMap(element);
+         CanonicalCase replacement = canonicalCase(asMap(row.get("replacement")));
+         revisions.add(new RevisionRequest.CaseRevision(required("oldCaseId",
+            stringOf(row.get("oldCaseId"))), required("newCaseId",
+            stringOf(row.get("newCaseId"))), replacement,
+            stringOf(row.get("changeReason"))));
+      }
+      return revisions;
+   }
+
+   private static CanonicalCase canonicalCase(Map<String, Object> value) {
+      Map<String, Object> metadata = asMap(value.get("metadata"));
+      return new CanonicalCase(required("caseId", stringOf(value.get("caseId"))),
+         required("module", stringOf(value.get("module"))),
+         required("title", stringOf(value.get("title"))),
+         required("preconditions", stringOf(value.get("preconditions"))),
+         required("steps", stringOf(value.get("steps"))),
+         required("expectedResult", stringOf(value.get("expectedResult"))),
+         required("priority", stringOf(value.get("priority"))),
+         required("executionResult", stringOf(value.get("executionResult"))),
+         required("caseSet", stringOf(value.get("caseSet"))),
+         stringOf(value.get("gap")), metadata);
+   }
+
+   private static String stringOf(Object value) {
+      return value instanceof String text ? text : null;
+   }
+
+   @SuppressWarnings("unchecked")
+   private static Map<String, Object> asMap(Object value) {
+      if (!(value instanceof Map<?, ?> map)) {
+         throw new IllegalArgumentException("expected a JSON object");
+      }
+      Map<String, Object> copy = new LinkedHashMap<>();
+      map.forEach((key, item) -> copy.put(String.valueOf(key), item));
+      return copy;
+   }
+
    private static Map<String, Object> statusMap(TestFlowService.Status status) {
       Map<String, Object> values = new LinkedHashMap<>();
       values.put("flowId", status.flowId());
@@ -278,6 +459,10 @@ public class TestFlowCommand implements Callable<Integer> {
       values.put("requirementsApprovalId", status.requirementsApprovalId());
       values.put("blockers", status.blockers());
       values.put("pendingInput", status.pendingInput());
+      values.put("casesDigest", status.casesDigest());
+      values.put("caseAuditAdmission", status.caseAuditAdmission());
+      values.put("casesApprovalCurrent", status.casesApprovalCurrent());
+      values.put("casesApprovalId", status.casesApprovalId());
       return values;
    }
 

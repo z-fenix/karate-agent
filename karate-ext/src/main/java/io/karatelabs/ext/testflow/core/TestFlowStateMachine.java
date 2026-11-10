@@ -95,26 +95,32 @@ public final class TestFlowStateMachine {
             TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.AUTHORING,
          Set.of(TestFlowState.VALIDATING_AUTHORING, TestFlowState.AWAITING_CASE_APPROVAL,
-            TestFlowState.CLARIFYING, TestFlowState.BLOCKED, TestFlowState.FAILED));
+            TestFlowState.AUDITING, TestFlowState.CLARIFYING, TestFlowState.BLOCKED,
+            TestFlowState.FAILED));
       map.put(TestFlowState.VALIDATING_AUTHORING,
-         Set.of(TestFlowState.STATIC_VERIFYING, TestFlowState.REPAIRING, TestFlowState.CLARIFYING,
-            TestFlowState.BLOCKED, TestFlowState.FAILED));
+         Set.of(TestFlowState.STATIC_VERIFYING, TestFlowState.REPAIRING, TestFlowState.AUDITING,
+            TestFlowState.CLARIFYING, TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.STATIC_VERIFYING,
          Set.of(TestFlowState.EXECUTING, TestFlowState.PROMPT_TESTING, TestFlowState.REPAIRING,
-            TestFlowState.CLARIFYING, TestFlowState.BLOCKED, TestFlowState.FAILED));
+            TestFlowState.AUDITING, TestFlowState.CLARIFYING, TestFlowState.BLOCKED,
+            TestFlowState.FAILED));
       map.put(TestFlowState.PROMPT_TESTING,
-         Set.of(TestFlowState.EXECUTING, TestFlowState.REPORTING, TestFlowState.BLOCKED, TestFlowState.FAILED));
+         Set.of(TestFlowState.EXECUTING, TestFlowState.REPORTING, TestFlowState.AUDITING,
+            TestFlowState.CLARIFYING, TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.EXECUTING,
-         Set.of(TestFlowState.DIAGNOSING, TestFlowState.REPORTING, TestFlowState.CLARIFYING,
-            TestFlowState.BLOCKED, TestFlowState.FAILED));
+         Set.of(TestFlowState.DIAGNOSING, TestFlowState.REPORTING, TestFlowState.AUDITING,
+            TestFlowState.CLARIFYING, TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.DIAGNOSING,
          Set.of(TestFlowState.REPAIRING, TestFlowState.PROMPT_TESTING, TestFlowState.REPORTING,
-            TestFlowState.CLARIFYING, TestFlowState.BLOCKED, TestFlowState.FAILED));
+            TestFlowState.AUDITING, TestFlowState.CLARIFYING, TestFlowState.BLOCKED,
+            TestFlowState.FAILED));
       map.put(TestFlowState.REPAIRING,
-         Set.of(TestFlowState.EXECUTING, TestFlowState.AWAITING_CASE_APPROVAL, TestFlowState.CLARIFYING,
-            TestFlowState.BLOCKED, TestFlowState.FAILED));
+         Set.of(TestFlowState.EXECUTING, TestFlowState.AWAITING_CASE_APPROVAL,
+            TestFlowState.AUDITING, TestFlowState.CLARIFYING, TestFlowState.BLOCKED,
+            TestFlowState.FAILED));
       map.put(TestFlowState.REPORTING,
-         Set.of(TestFlowState.COMPLETED, TestFlowState.BLOCKED, TestFlowState.FAILED));
+         Set.of(TestFlowState.COMPLETED, TestFlowState.AUDITING, TestFlowState.CLARIFYING,
+            TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.COMPLETED, Set.of());
       map.put(TestFlowState.FAILED, Set.of());
       map.put(TestFlowState.BLOCKED, Set.of());

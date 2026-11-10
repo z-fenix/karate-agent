@@ -12,6 +12,13 @@ import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalRequest;
 import io.karatelabs.ext.testflow.core.ApprovalRequiredException;
+import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
+import io.karatelabs.ext.testflow.core.TestFlowState;
+import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.design.CaseRevisionService;
+import io.karatelabs.ext.testflow.design.RevisionRequest;
+import io.karatelabs.ext.testflow.design.RevisionResult;
 import io.karatelabs.ext.testflow.stage.TestFlowStageRunner;
 import io.karatelabs.js.JavaInvokable;
 import java.nio.file.Path;
@@ -50,9 +57,10 @@ public final class TestFlow extends JsDispatch {
       this.fixedService = Objects.requireNonNull(service, "service");
       this.serviceSupplier = null;
       fn("start", (JavaInvokable) args -> start(JsApi.arg(args, 0)));
-      fn("status", (JavaInvokable) args -> status(JsApi.str(args, 0)));
+      fn("status", (JavaInvokable) args -> status(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("resolve", (JavaInvokable) args -> resolve(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("approve", (JavaInvokable) args -> approve(JsApi.str(args, 0), JsApi.arg(args, 1)));
+      fn("revise", (JavaInvokable) args -> revise(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("resume", (JavaInvokable) args -> resume(JsApi.str(args, 0)));
    }
 
@@ -65,9 +73,10 @@ public final class TestFlow extends JsDispatch {
       Path root = Objects.requireNonNull(projectRoot, "projectRoot");
       this.serviceSupplier = () -> service(root);
       fn("start", (JavaInvokable) args -> start(JsApi.arg(args, 0)));
-      fn("status", (JavaInvokable) args -> status(JsApi.str(args, 0)));
+      fn("status", (JavaInvokable) args -> status(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("resolve", (JavaInvokable) args -> resolve(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("approve", (JavaInvokable) args -> approve(JsApi.str(args, 0), JsApi.arg(args, 1)));
+      fn("revise", (JavaInvokable) args -> revise(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("resume", (JavaInvokable) args -> resume(JsApi.str(args, 0)));
    }
 
@@ -137,9 +146,15 @@ public final class TestFlow extends JsDispatch {
       }
    }
 
-   private Map<String, Object> status(String flowId) {
+   private Map<String, Object> status(String flowId, Object options) {
       try {
-         return statusMap(serviceInstance().status(flowId));
+         Map<String, Object> values = map(options);
+         if (values == null || values.isEmpty()) {
+            return statusMap(serviceInstance().status(flowId));
+         }
+         List<String> selected = strings(values, "selectedCaseIds");
+         CaseApprovalRequest.ExecutionPolicy policy = executionPolicy(values);
+         return statusMap(serviceInstance().status(flowId, selected, policy));
       } catch (RuntimeException e) {
          return error(e);
       }
@@ -161,23 +176,82 @@ public final class TestFlow extends JsDispatch {
    private Map<String, Object> approve(String flowId, Object options) {
       Map<String, Object> values = map(options);
       if (values == null) {
-         return missing("TestFlow.approve(flowId, {actor, origin, expectedDigest, "
-            + "acceptedRiskIds?, acceptedExclusionIds?, comments?}) requires an explicit external "
-            + "approval object; approval is never inferred from model or document text");
+         return missing("TestFlow.approve(flowId, {actor, origin, expectedDigest, ...}) requires "
+            + "an explicit external approval object; approval is never inferred from model or "
+            + "document text");
       }
       try {
-         ApprovalRequest request = new ApprovalRequest(
-            require(values, "actor"),
-            require(values, "origin"),
-            require(values, "expectedDigest"),
-            strings(values, "acceptedRiskIds"),
-            strings(values, "acceptedExclusionIds"),
-            string(values, "comments"));
-         ApprovalRecord record = serviceInstance().approvals().approveRequirements(flowId, request);
+         TestFlowService service = serviceInstance();
+         TestFlowState state = service.status(flowId).state();
+         ApprovalRecord record;
+         if (state == TestFlowState.AWAITING_REQUIREMENTS_APPROVAL) {
+            ApprovalRequest request = new ApprovalRequest(
+               require(values, "actor"),
+               require(values, "origin"),
+               require(values, "expectedDigest"),
+               strings(values, "acceptedRiskIds"),
+               strings(values, "acceptedExclusionIds"),
+               string(values, "comments"));
+            record = service.approvals().approveRequirements(flowId, request);
+         } else if (state == TestFlowState.AWAITING_CASE_APPROVAL) {
+            CaseApprovalRequest request = new CaseApprovalRequest(
+               require(values, "actor"),
+               require(values, "origin"),
+               require(values, "expectedDigest"),
+               strings(values, "acceptedAuditFindingIds"),
+               strings(values, "acceptedCandidateCaseIds"),
+               strings(values, "selectedCaseIds"),
+               executionPolicy(values),
+               string(values, "comments"));
+            record = service.approvals().approveCases(flowId, request);
+         } else {
+            throw new ApprovalRequiredException(
+               "approve is only available at a human gate, not " + state.name());
+         }
          Map<String, Object> result = new LinkedHashMap<>();
          result.put("approval", approvalMap(record));
-         result.put("status", statusMap(serviceInstance().status(flowId)));
+         result.put("status", statusMap(service.status(flowId)));
          return result;
+      } catch (ApprovalRequiredException e) {
+         return error(409, "APPROVAL_REQUIRED", e);
+      } catch (RuntimeException e) {
+         return error(e);
+      }
+   }
+
+   private Map<String, Object> revise(String flowId, Object options) {
+      Map<String, Object> values = map(options);
+      if (values == null) {
+         return missing("TestFlow.revise(flowId, {actor, origin, expectedDigest, revisions:[...]}) "
+            + "requires an explicit external revision authorization");
+      }
+      try {
+         TestFlowService service = serviceInstance();
+         Workspace workspace = Workspace.open(service.projectRoot(), flowId);
+         RevisionRequest request = new RevisionRequest(workspace, require(values, "actor"),
+            require(values, "origin"), require(values, "expectedDigest"),
+            revisions(values.get("revisions")), string(values, "reason"),
+            string(values, "comments"));
+         RevisionResult result = new CaseRevisionService().revise(request);
+         Map<String, Object> value = new LinkedHashMap<>();
+         value.put("revisionId", result.revisionId());
+         value.put("flowId", result.flowId());
+         value.put("previousDigest", result.previousDigest());
+         value.put("canonicalDigest", result.canonicalDigest());
+         value.put("auditDigest", result.auditDigest());
+         value.put("state", result.state().name());
+         List<Map<String, Object>> mappings = new ArrayList<>();
+         for (RevisionResult.Mapping mapping : result.mappings()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("oldCaseId", mapping.oldCaseId());
+            row.put("newCaseId", mapping.newCaseId());
+            row.put("changeReason", mapping.changeReason());
+            mappings.add(row);
+         }
+         value.put("mappings", mappings);
+         value.put("audit", result.audit().toMap());
+         value.put("status", statusMap(service.status(flowId)));
+         return value;
       } catch (ApprovalRequiredException e) {
          return error(409, "APPROVAL_REQUIRED", e);
       } catch (RuntimeException e) {
@@ -221,6 +295,10 @@ public final class TestFlow extends JsDispatch {
       values.put("requirementsApprovalId", status.requirementsApprovalId());
       values.put("blockers", status.blockers());
       values.put("pendingInput", status.pendingInput());
+      values.put("casesDigest", status.casesDigest());
+      values.put("caseAuditAdmission", status.caseAuditAdmission());
+      values.put("casesApprovalCurrent", status.casesApprovalCurrent());
+      values.put("casesApprovalId", status.casesApprovalId());
       return values;
    }
 
@@ -318,6 +396,67 @@ public final class TestFlow extends JsDispatch {
          paths.add(Path.of(value));
       }
       return paths;
+   }
+
+   private static CaseApprovalRequest.ExecutionPolicy executionPolicy(Map<String, Object> values) {
+      Object raw = values.get("executionPolicy");
+      Map<String, Object> policy = raw instanceof Map<?, ?> map ? map(map) : values;
+      return new CaseApprovalRequest.ExecutionPolicy(
+         string(policy, "targetEnvironment"),
+         strings(policy, "allowedHosts"),
+         strings(policy, "protocols"),
+         strings(policy, "browsers"),
+         strings(policy, "accountRoles"),
+         strings(policy, "secretReferences"),
+         strings(policy, "allowedWriteCaseIds"),
+         strings(policy, "allowedCleanupCaseIds"),
+         stringOrEmpty(policy, "mockPolicy"),
+         intValue(policy, "maxRetries"),
+         intValue(policy, "maxRepairs"));
+   }
+
+   private static int intValue(Map<String, Object> values, String key) {
+      Object value = values.get(key);
+      if (value == null) {
+         return 0;
+      }
+      if (value instanceof Number number) {
+         return number.intValue();
+      }
+      try {
+         return Integer.parseInt(String.valueOf(value));
+      } catch (NumberFormatException e) {
+         throw new IllegalArgumentException(key + " must be an integer");
+      }
+   }
+
+   private static List<RevisionRequest.CaseRevision> revisions(Object value) {
+      if (!(value instanceof List<?> list)) {
+         throw new IllegalArgumentException("revisions must be an array");
+      }
+      List<RevisionRequest.CaseRevision> revisions = new ArrayList<>();
+      for (Object element : list) {
+         Map<String, Object> row = map(element);
+         if (row == null) {
+            throw new IllegalArgumentException("each revision must be an object");
+         }
+         Map<String, Object> replacement = map(row.get("replacement"));
+         if (replacement == null) {
+            throw new IllegalArgumentException("each revision requires a replacement case object");
+         }
+         revisions.add(new RevisionRequest.CaseRevision(require(row, "oldCaseId"),
+            require(row, "newCaseId"), canonicalCase(replacement), string(row, "changeReason")));
+      }
+      return revisions;
+   }
+
+   private static CanonicalCase canonicalCase(Map<String, Object> value) {
+      Map<String, Object> metadata = map(value.get("metadata"));
+      return new CanonicalCase(require(value, "caseId"), require(value, "module"),
+         require(value, "title"), require(value, "preconditions"), require(value, "steps"),
+         require(value, "expectedResult"), require(value, "priority"),
+         require(value, "executionResult"), require(value, "caseSet"),
+         string(value, "gap"), metadata == null ? Map.of() : metadata);
    }
 
    private static String message(Throwable throwable) {

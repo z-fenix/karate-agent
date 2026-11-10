@@ -710,7 +710,7 @@ public final class MaxProfile implements EngineRuntimeProfile {
          io.karatelabs.ext.common.run.NamespaceBinding.a(
             "TestFlow",
             new TestFlow(this.root),
-            "Built-in end-to-end QA test flow control plane — TestFlow.start({flowId?, documents, auxiliaryInputs?}) / status(flowId) / resolve(flowId, resolution) / approve(flowId, {actor, origin, expectedDigest, acceptedRiskIds?, acceptedExclusionIds?}) / resume(flowId). External human gates; stage/model text can never approve. revise/review/analyze/export arrive in later plans."
+            "Built-in end-to-end QA test flow control plane — TestFlow.start({flowId?, documents, auxiliaryInputs?}) / status(flowId[, {selectedCaseIds, executionPolicy}]) / resolve(flowId, resolution) / approve(flowId, {actor, origin, expectedDigest, ...}) dispatching to R or T by persisted state / revise(flowId, {actor, origin, expectedDigest, revisions}) / resume(flowId). External human gates; stage/model text can never approve or revise. review/analyze/export arrive in later plans."
          )
       );
 

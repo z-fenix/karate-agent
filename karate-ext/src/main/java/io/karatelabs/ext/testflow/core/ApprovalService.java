@@ -3,6 +3,11 @@ package io.karatelabs.ext.testflow.core;
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.clarification.ClarificationReport;
+import io.karatelabs.ext.testflow.design.AuditRequest;
+import io.karatelabs.ext.testflow.design.CaseAudit;
+import io.karatelabs.ext.testflow.design.CaseAuditService;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.design.CanonicalCaseValidator;
 import io.karatelabs.ext.testflow.intake.EvidenceManifest;
 import io.karatelabs.ext.testflow.intake.ImageInspectionLedger;
 import java.io.IOException;
@@ -22,6 +27,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * External R gate: immutable requirements approval, digest verification and invalidation.
@@ -46,6 +52,11 @@ public final class ApprovalService {
    private static final Set<String> INTERNAL_ORIGINS = Set.of(
       "stage", "model", "llm", "agent", "system", "document", "flow");
    private static final Pattern ORIGIN = Pattern.compile("[A-Za-z][A-Za-z0-9_-]{1,31}");
+
+   public static final String T_DEFINITION_SCHEMA = "karate-test-flow-t-definition/v1";
+   private static final String CANONICAL_CASES_PATH = "design/canonical-cases.json";
+   private static final String CASE_AUDIT_PATH = "design/case-audit.json";
+   private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
    private final Path projectRoot;
    private final TestFlowStateMachine stateMachine = new TestFlowStateMachine();
@@ -106,6 +117,64 @@ public final class ApprovalService {
    }
 
    /**
+    * Approves the exact T definition the human reviewed: the current R snapshot, every formal and
+    * candidate case (including nonempty gaps), the audit and all non-blocking finding dispositions,
+    * the explicitly selected formal case IDs and the immutable execution policy.
+    */
+   public ApprovalRecord approveCases(String flowId, CaseApprovalRequest request)
+      throws ApprovalRequiredException {
+      validateFlowId(flowId);
+      Objects.requireNonNull(request, "request");
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      FlowStore store = new FlowStore(workspace);
+      try {
+         return store.withLock(() -> approveCasesLocked(workspace, store, request));
+      } catch (ApprovalRequiredException | IllegalArgumentException e) {
+         throw e;
+      } catch (RuntimeException e) {
+         throw e;
+      } catch (Exception e) {
+         throw new IllegalStateException("case approval failed", e);
+      }
+   }
+
+   /**
+    * Side-effect-free T proposal preview: computes the exact definition digest an external human
+    * would approve for the given formal selection and execution policy. Nothing is written and no
+    * state transitions; {@link #approveCases} recomputes through the same path.
+    */
+   public String currentCasesDigest(String flowId, List<String> selectedCaseIds,
+                                    CaseApprovalRequest.ExecutionPolicy executionPolicy)
+      throws ApprovalRequiredException {
+      validateFlowId(flowId);
+      Objects.requireNonNull(selectedCaseIds, "selectedCaseIds");
+      Objects.requireNonNull(executionPolicy, "executionPolicy");
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      FlowStore store = new FlowStore(workspace);
+      try {
+         return store.withLock(() -> buildTDefinition(workspace, selectedCaseIds, executionPolicy)
+            .digest());
+      } catch (ApprovalRequiredException | IllegalArgumentException e) {
+         throw e;
+      } catch (RuntimeException e) {
+         throw e;
+      } catch (Exception e) {
+         throw new IllegalStateException("cannot compute case approval digest", e);
+      }
+   }
+
+   /**
+    * Returns the case approval currently recorded for the flow, or {@code null} when none exists
+    * or the persisted record is unreadable. Missing/corrupt records fail closed.
+    */
+   public ApprovalRecord casesApproval(String flowId) {
+      validateFlowId(flowId);
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      TestFlowSnapshot flow = new FlowStore(workspace).load();
+      return persistedApproval(workspace, flow, "casesApproval", "cases");
+   }
+
+   /**
     * Returns the approval currently recorded for the flow, or {@code null} when none exists or
     * the persisted record cannot be read. Missing/corrupt records fail closed: they are never
     * treated as an approval.
@@ -114,7 +183,12 @@ public final class ApprovalService {
       validateFlowId(flowId);
       Workspace workspace = Workspace.open(projectRoot, flowId);
       TestFlowSnapshot flow = new FlowStore(workspace).load();
-      Object raw = flow.data().get("requirementsApproval");
+      return persistedApproval(workspace, flow, "requirementsApproval", "requirements");
+   }
+
+   private ApprovalRecord persistedApproval(Workspace workspace, TestFlowSnapshot flow,
+                                            String dataKey, String fileKind) {
+      Object raw = flow.data().get(dataKey);
       if (!(raw instanceof Map<?, ?> map)) {
          return null;
       }
@@ -122,7 +196,7 @@ public final class ApprovalService {
       if (!(approvalId instanceof String id) || !APPROVAL_ID.matcher(id).matches()) {
          return null;
       }
-      Path recordPath = workspace.resolve("approvals/requirements-" + id + ".json");
+      Path recordPath = workspace.resolve("approvals/" + fileKind + "-" + id + ".json");
       if (!Files.isRegularFile(recordPath)) {
          return null;
       }
@@ -143,7 +217,10 @@ public final class ApprovalService {
     */
    public boolean isCurrent(ApprovalRecord approval) {
       Objects.requireNonNull(approval, "approval");
-      String flowId = flowIdFor(approval.approvalId());
+      if (ApprovalRecord.KIND_CASES.equals(approval.kind())) {
+         return isCurrentCases(approval);
+      }
+      String flowId = flowIdFor(approval.approvalId(), "requirements");
       if (flowId == null) {
          return false;
       }
@@ -155,6 +232,52 @@ public final class ApprovalService {
          throw e;
       } catch (Exception e) {
          throw new IllegalStateException("cannot verify approval currency", e);
+      }
+   }
+
+   /**
+    * T currency is a pure check. Unlike R, it does not mutate the flow: {@code resume} owns the
+    * invalidation transition back to {@code AUDITING} (or {@code CLARIFYING} when R itself changed)
+    * so a status read cannot silently move a post-authoring flow.
+    */
+   public boolean isCurrentCases(ApprovalRecord approval) {
+      Objects.requireNonNull(approval, "approval");
+      if (!ApprovalRecord.KIND_CASES.equals(approval.kind())) {
+         return false;
+      }
+      String flowId = flowIdFor(approval.approvalId(), "cases");
+      if (flowId == null) {
+         return false;
+      }
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      FlowStore store = new FlowStore(workspace);
+      try {
+         return store.withLock(() -> isCurrentCasesLocked(workspace, flowId, approval));
+      } catch (RuntimeException e) {
+         return false;
+      } catch (Exception e) {
+         return false;
+      }
+   }
+
+   /**
+    * Invalidates a stale T approval and returns the flow to {@code AUDITING}; when the R definition
+    * also changed the flow returns to {@code CLARIFYING}. Used by {@code resume} and never by a
+    * read-only stage.
+    */
+   public void invalidateCases(String flowId, String approvalId, String reason) {
+      validateFlowId(flowId);
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      FlowStore store = new FlowStore(workspace);
+      try {
+         store.withLock(() -> {
+            invalidateCasesLocked(workspace, store, approvalId, reason);
+            return null;
+         });
+      } catch (RuntimeException e) {
+         throw e;
+      } catch (Exception e) {
+         throw new IllegalStateException("cannot invalidate case approval", e);
       }
    }
 
@@ -236,6 +359,558 @@ public final class ApprovalService {
 
       return new ApprovalRecord(approvalId, ApprovalRecord.KIND_REQUIREMENTS, request.actor(),
          request.origin(), approvedAt, digest.digest(), snapshotRef);
+   }
+
+   private ApprovalRecord approveCasesLocked(Workspace workspace, FlowStore store,
+                                             CaseApprovalRequest request)
+      throws ApprovalRequiredException {
+      TestFlowSnapshot flow = store.load();
+      if (flow.mode() == TestFlowMode.ANALYSIS) {
+         throw new ApprovalRequiredException(
+            "analysis-only flows cannot carry a case approval");
+      }
+      if (flow.state().isTerminal()) {
+         throw new ApprovalRequiredException(
+            "a " + flow.state().name() + " flow cannot receive a case approval");
+      }
+      if (flow.state() != TestFlowState.AWAITING_CASE_APPROVAL) {
+         throw new ApprovalRequiredException(
+            "case approval is only available at AWAITING_CASE_APPROVAL, not "
+               + flow.state().name());
+      }
+      validateAuthority(request.actor(), request.origin());
+
+      TDefinition definition = buildTDefinition(workspace, request.selectedCaseIds(),
+         request.executionPolicy());
+      if (request.expectedDigest() == null || request.expectedDigest().isBlank()) {
+         throw new ApprovalRequiredException(
+            "an explicit expected T digest is required to approve cases");
+      }
+      if (!request.expectedDigest().equals(definition.digest())) {
+         throw new StaleApprovalException(
+            "stale case definition digest: the T definition changed after the approver reviewed it");
+      }
+      validateAcceptedFindings(definition.audit(), request.acceptedAuditFindingIds());
+      validateAcceptedCandidates(definition.cases(), request.acceptedCandidateCaseIds());
+
+      String approvalId = UUID.randomUUID().toString();
+      String approvedAt = Instant.now().toString();
+      Map<String, Object> snapshot = new LinkedHashMap<>(definition.definition());
+      snapshot.put("schema", ApprovalDigest.COMPLETED_SCHEMA);
+      snapshot.put("kind", ApprovalRecord.KIND_CASES);
+      snapshot.put("digest", definition.digest());
+      snapshot.put("acceptedAuditFindingIds", sorted(request.acceptedAuditFindingIds()));
+      snapshot.put("acceptedCandidateCaseIds", sorted(request.acceptedCandidateCaseIds()));
+      snapshot.put("selectedCaseIds", sorted(request.selectedCaseIds()));
+      snapshot.put("executionPolicy", policyMap(request.executionPolicy()));
+      byte[] snapshotBytes = pretty(snapshot);
+      ArtifactRef snapshotRef = workspace.writeNew(
+         "approvals/cases-" + approvalId + ".snapshot.json", snapshotBytes);
+
+      Map<String, Object> record = new LinkedHashMap<>();
+      record.put("approvalId", approvalId);
+      record.put("kind", ApprovalRecord.KIND_CASES);
+      record.put("actor", request.actor());
+      record.put("origin", request.origin());
+      record.put("approvedAt", approvedAt);
+      record.put("digest", definition.digest());
+      record.put("snapshot", artifactMap(snapshotRef));
+      record.put("acceptedAuditFindingIds", sorted(request.acceptedAuditFindingIds()));
+      record.put("acceptedCandidateCaseIds", sorted(request.acceptedCandidateCaseIds()));
+      record.put("selectedCaseIds", sorted(request.selectedCaseIds()));
+      record.put("executionPolicy", policyMap(request.executionPolicy()));
+      record.put("requirementsApprovalId", definition.requirementsApprovalId());
+      record.put("comments", request.comments());
+      byte[] recordBytes = pretty(record);
+      workspace.writeNew("approvals/cases-" + approvalId + ".json", recordBytes);
+
+      Map<String, Object> flowApproval = new LinkedHashMap<>();
+      flowApproval.put("approvalId", approvalId);
+      flowApproval.put("kind", ApprovalRecord.KIND_CASES);
+      flowApproval.put("digest", definition.digest());
+      flowApproval.put("actor", request.actor());
+      flowApproval.put("origin", request.origin());
+      flowApproval.put("approvedAt", approvedAt);
+      flowApproval.put("snapshot", artifactMap(snapshotRef));
+      flowApproval.put("selectedCaseIds", sorted(request.selectedCaseIds()));
+      flowApproval.put("executionPolicy", policyMap(request.executionPolicy()));
+      store.update(current -> {
+         Map<String, Object> data = new LinkedHashMap<>(current.data());
+         data.put("casesApproval", flowApproval);
+         data.remove("casesApprovalInvalidated");
+         return current.withData(data);
+      });
+
+      return new ApprovalRecord(approvalId, ApprovalRecord.KIND_CASES, request.actor(),
+         request.origin(), approvedAt, definition.digest(), snapshotRef);
+   }
+
+   private TDefinition buildTDefinition(Workspace workspace, List<String> selectedCaseIds,
+                                        CaseApprovalRequest.ExecutionPolicy policy)
+      throws ApprovalRequiredException {
+      TestFlowSnapshot flow = new FlowStore(workspace).load();
+      if (flow.mode() == TestFlowMode.ANALYSIS || flow.state().isTerminal()) {
+         throw new ApprovalRequiredException(
+            "a " + flow.mode().name() + "/" + flow.state().name()
+               + " flow cannot carry a T definition");
+      }
+      ApprovalRecord requirements = requirementsApproval(workspace.flowId());
+      if (requirements == null) {
+         throw new ApprovalRequiredException(
+            "an external requirements approval is required before case approval");
+      }
+      String currentRequirements;
+      try {
+         currentRequirements = ApprovalDigest.requirements(workspace).digest();
+      } catch (RuntimeException e) {
+         throw new ApprovalRequiredException(
+            "the requirements definition is not available for case approval", e);
+      }
+      if (!requirements.digest().equals(currentRequirements)) {
+         throw new StaleApprovalException(
+            "the requirements approval is stale; the T definition cannot be approved");
+      }
+
+      Map<String, Object> canonical = readCanonicalDocument(workspace);
+      List<CanonicalCase> cases;
+      try {
+         cases = new CanonicalCaseValidator().read(MAPPER.valueToTree(canonical));
+      } catch (IllegalArgumentException e) {
+         throw new ApprovalRequiredException(
+            "canonical cases are not approvable: " + e.getMessage(), e);
+      }
+      CaseAudit audit = freshAudit(workspace);
+      Map<String, Object> persistedAudit = readAudit(workspace);
+      if (!audit.digest().equals(string(persistedAudit.get("digest")))) {
+         throw new StaleApprovalException(
+            "the case audit is stale; rerun audit before approving T");
+      }
+      if (!audit.admissible()) {
+         throw new ApprovalRequiredException(
+            "case approval requires audit admission " + CaseAudit.ADMISSIBLE + ", not "
+               + audit.admission());
+      }
+      List<String> selected = validateSelection(selectedCaseIds, cases);
+      validatePolicy(policy, selected, cases);
+
+      List<Map<String, Object>> formalCases = new ArrayList<>();
+      List<Map<String, Object>> candidateCases = new ArrayList<>();
+      for (CanonicalCase value : sortedCases(cases)) {
+         if (value.formal()) {
+            formalCases.add(caseDefinition(value));
+         } else if (value.candidate()) {
+            candidateCases.add(caseDefinition(value));
+         }
+      }
+      Map<String, Object> auditDefinition = new LinkedHashMap<>();
+      auditDefinition.put("digest", audit.digest());
+      auditDefinition.put("admission", audit.admission());
+      auditDefinition.put("acceptedFindingIds", new TreeSet<>(audit.nonBlockingFindingIds()));
+      auditDefinition.put("unresolvedItems", new TreeSet<>(audit.unresolvedItems()));
+
+      Map<String, Object> definition = new LinkedHashMap<>();
+      definition.put("schema", T_DEFINITION_SCHEMA);
+      definition.put("flowId", workspace.flowId());
+      Map<String, Object> requirementsApproval = new LinkedHashMap<>();
+      requirementsApproval.put("approvalId", requirements.approvalId());
+      requirementsApproval.put("digest", requirements.digest());
+      definition.put("requirementsApproval", requirementsApproval);
+      definition.put("formalCases", formalCases);
+      definition.put("candidateCases", candidateCases);
+      definition.put("audit", auditDefinition);
+      definition.put("selectedCaseIds", new TreeSet<>(selected));
+      definition.put("executionPolicy", policyMap(policy));
+      String digest = Sha256.a(canonicalJson(definition));
+      return new TDefinition(digest, definition, cases, audit, requirements.approvalId());
+   }
+
+   private boolean isCurrentCasesLocked(Workspace workspace, String flowId,
+                                        ApprovalRecord approval) {
+      TestFlowSnapshot flow = new FlowStore(workspace).load();
+      if (flow.mode() == TestFlowMode.ANALYSIS || flow.state().isTerminal()) {
+         return false;
+      }
+      ApprovalRecord persisted = casesApproval(flowId);
+      if (persisted == null || !persisted.equals(approval)) {
+         return false;
+      }
+      if (!snapshotIntact(workspace, approval)) {
+         return false;
+      }
+      Map<String, Object> record;
+      try {
+         record = parseObject(Files.readAllBytes(workspace.resolve(
+            "approvals/cases-" + approval.approvalId() + ".json")),
+            workspace.resolve("approvals/cases-" + approval.approvalId() + ".json"));
+      } catch (IOException | RuntimeException e) {
+         return false;
+      }
+      ApprovalRecord requirements = requirementsApproval(flowId);
+      if (requirements == null) {
+         return false;
+      }
+      String currentRequirements;
+      try {
+         currentRequirements = ApprovalDigest.requirements(workspace).digest();
+      } catch (RuntimeException e) {
+         return false;
+      }
+      if (!requirements.digest().equals(currentRequirements)) {
+         return false;
+      }
+      try {
+         List<String> selected = strings(record.get("selectedCaseIds"));
+         CaseApprovalRequest.ExecutionPolicy policy =
+            policyFromMap(asMap(record.get("executionPolicy")));
+         return buildTDefinition(workspace, selected, policy).digest().equals(approval.digest());
+      } catch (ApprovalRequiredException | RuntimeException e) {
+         return false;
+      }
+   }
+
+   private void invalidateCasesLocked(Workspace workspace, FlowStore store, String approvalId,
+                                      String reason) {
+      TestFlowState target = requirementsCurrent(workspace)
+         ? TestFlowState.AUDITING : TestFlowState.CLARIFYING;
+      store.update(current -> {
+         TestFlowSnapshot next = current;
+         if (current.state() != target && current.mode() != TestFlowMode.ANALYSIS
+            && !current.state().isTerminal()) {
+            try {
+               next = stateMachine.transition(current, target);
+            } catch (IllegalTransitionException e) {
+               try {
+                  next = stateMachine.transition(current, TestFlowState.AUDITING);
+               } catch (IllegalTransitionException ignored) {
+                  next = current;
+               }
+            }
+         }
+         Map<String, Object> data = new LinkedHashMap<>(next.data());
+         data.remove("casesApproval");
+         Map<String, Object> marker = new LinkedHashMap<>();
+         marker.put("approvalId", approvalId);
+         marker.put("reason", reason);
+         data.put("casesApprovalInvalidated", marker);
+         return next.withData(data);
+      });
+   }
+
+   private boolean requirementsCurrent(Workspace workspace) {
+      ApprovalRecord requirements = requirementsApproval(workspace.flowId());
+      if (requirements == null) {
+         return false;
+      }
+      try {
+         return requirements.digest().equals(ApprovalDigest.requirements(workspace).digest());
+      } catch (RuntimeException e) {
+         return false;
+      }
+   }
+
+   private CaseAudit freshAudit(Workspace workspace) throws ApprovalRequiredException {
+      try {
+         return new CaseAuditService().audit(AuditRequest.of(workspace, false));
+      } catch (RuntimeException e) {
+         throw new ApprovalRequiredException(
+            "the case audit cannot be recomputed: " + message(e), e);
+      }
+   }
+
+   private Map<String, Object> readCanonicalDocument(Workspace workspace)
+      throws ApprovalRequiredException {
+      Path path = workspace.resolve(CANONICAL_CASES_PATH);
+      if (!Files.isRegularFile(path)) {
+         throw new ApprovalRequiredException("canonical cases are missing: " + path);
+      }
+      try {
+         return parseObject(Files.readAllBytes(path), path);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read canonical cases: " + path, e);
+      }
+   }
+
+   private Map<String, Object> readAudit(Workspace workspace) throws ApprovalRequiredException {
+      Path path = workspace.resolve(CASE_AUDIT_PATH);
+      if (!Files.isRegularFile(path)) {
+         throw new ApprovalRequiredException(
+            "the case audit is missing; run audit before approving T");
+      }
+      try {
+         return parseObject(Files.readAllBytes(path), path);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read case audit: " + path, e);
+      }
+   }
+
+   private List<String> validateSelection(List<String> selectedCaseIds,
+                                         List<CanonicalCase> cases)
+      throws ApprovalRequiredException {
+      List<String> selected = new ArrayList<>(selectedCaseIds == null ? List.of()
+         : selectedCaseIds);
+      if (selected.isEmpty()) {
+         throw new ApprovalRequiredException(
+            "at least one formal case ID must be explicitly selected; an empty set can never "
+               + "enter authoring");
+      }
+      if (new LinkedHashSet<>(selected).size() != selected.size()) {
+         throw new ApprovalRequiredException("selected case IDs must be unique");
+      }
+      Map<String, CanonicalCase> formal = new LinkedHashMap<>();
+      for (CanonicalCase value : cases) {
+         if (value.formal()) {
+            formal.put(value.caseId(), value);
+         }
+      }
+      for (String id : selected) {
+         CanonicalCase value = formal.get(id);
+         if (value == null) {
+            throw new ApprovalRequiredException(
+               "selected case is not a current formal case: " + id);
+         }
+         if ("unclassified".equals(value.metadataText("caseType"))) {
+            throw new ApprovalRequiredException(
+               "unclassified case cannot be silently executed: " + id);
+         }
+         Map<String, Object> automation = value.metadataMap("automation");
+         Object candidate = automation.get("candidate");
+         if ("no".equals(candidate) || "blocked".equals(candidate)) {
+            throw new ApprovalRequiredException(
+               "case is not authorized for automation (" + candidate + "): " + id);
+         }
+      }
+      return selected;
+   }
+
+   private void validatePolicy(CaseApprovalRequest.ExecutionPolicy policy,
+                               List<String> selected, List<CanonicalCase> cases)
+      throws ApprovalRequiredException {
+      if (policy.targetEnvironment().isBlank()) {
+         throw new ApprovalRequiredException("execution policy requires a target environment");
+      }
+      if (policy.allowedHosts().isEmpty()) {
+         throw new ApprovalRequiredException("execution policy requires an allowed host range");
+      }
+      if (policy.protocols().isEmpty()) {
+         throw new ApprovalRequiredException("execution policy requires explicit protocols");
+      }
+      if (policy.mockPolicy().isBlank()) {
+         throw new ApprovalRequiredException("execution policy requires an explicit mock policy");
+      }
+      Set<String> selectedIds = new LinkedHashSet<>(selected);
+      for (String id : policy.allowedWriteCaseIds()) {
+         if (!selectedIds.contains(id)) {
+            throw new ApprovalRequiredException(
+               "write authorization names a case that is not selected: " + id);
+         }
+      }
+      for (String id : policy.allowedCleanupCaseIds()) {
+         if (!selectedIds.contains(id)) {
+            throw new ApprovalRequiredException(
+               "cleanup authorization names a case that is not selected: " + id);
+         }
+      }
+      Set<String> writes = new LinkedHashSet<>(policy.allowedWriteCaseIds());
+      Map<String, CanonicalCase> byId = new LinkedHashMap<>();
+      for (CanonicalCase value : cases) {
+         byId.put(value.caseId(), value);
+      }
+      for (String id : selected) {
+         CanonicalCase value = byId.get(id);
+         Object destructive = value.metadata().get("destructive");
+         if (Boolean.TRUE.equals(destructive) && !writes.contains(id)) {
+            throw new ApprovalRequiredException(
+               "destructive case " + id + " requires explicit case-level write authorization");
+         }
+      }
+   }
+
+   private void validateAcceptedFindings(CaseAudit audit, List<String> supplied)
+      throws ApprovalRequiredException {
+      Set<String> required = new TreeSet<>(audit.nonBlockingFindingIds());
+      Set<String> accepted = new TreeSet<>(supplied == null ? List.of() : supplied);
+      if (!required.equals(accepted)) {
+         throw new ApprovalRequiredException(
+            "every non-blocking audit finding must be explicitly accepted; required="
+               + required + " accepted=" + accepted);
+      }
+   }
+
+   private void validateAcceptedCandidates(List<CanonicalCase> cases, List<String> supplied)
+      throws ApprovalRequiredException {
+      Set<String> required = new TreeSet<>();
+      for (CanonicalCase value : cases) {
+         if (value.candidate()) {
+            required.add(value.caseId());
+         }
+      }
+      Set<String> accepted = new TreeSet<>(supplied == null ? List.of() : supplied);
+      if (!required.equals(accepted)) {
+         throw new ApprovalRequiredException(
+            "the actual candidate cases and their nonempty gaps must be explicitly accepted; "
+               + "required=" + required + " accepted=" + accepted);
+      }
+   }
+
+   private static List<CanonicalCase> sortedCases(List<CanonicalCase> cases) {
+      List<CanonicalCase> sorted = new ArrayList<>(cases);
+      sorted.sort((left, right) -> left.caseId().compareTo(right.caseId()));
+      return sorted;
+   }
+
+   private static Map<String, Object> caseDefinition(CanonicalCase value) {
+      Map<String, Object> definition = new LinkedHashMap<>();
+      definition.put("caseId", value.caseId());
+      definition.put("module", value.module());
+      definition.put("title", value.title());
+      definition.put("preconditions", value.preconditions());
+      definition.put("steps", value.steps());
+      definition.put("expectedResult", value.expectedResult());
+      definition.put("priority", value.priority());
+      definition.put("caseSet", value.caseSet());
+      if (value.gap() != null) {
+         definition.put("gap", value.gap());
+      }
+      definition.put("metadata", metadataDefinition(value.metadata()));
+      return definition;
+   }
+
+   /**
+    * Execution results and the independent automation execution projection are not definition
+    * content: normal execution write-back must not invalidate T.
+    */
+   private static Map<String, Object> metadataDefinition(Map<String, Object> metadata) {
+      Map<String, Object> copy = new LinkedHashMap<>(metadata);
+      Object automation = copy.get("automation");
+      if (automation instanceof Map<?, ?> map) {
+         Map<String, Object> projection = new LinkedHashMap<>();
+         Object candidate = map.get("candidate");
+         Object layer = map.get("layer");
+         Object reason = map.get("reason");
+         if (candidate != null) {
+            projection.put("candidate", candidate);
+         }
+         if (layer != null) {
+            projection.put("layer", layer);
+         }
+         if (reason != null) {
+            projection.put("reason", reason);
+         }
+         copy.put("automation", projection);
+      }
+      return copy;
+   }
+
+   private static Map<String, Object> policyMap(CaseApprovalRequest.ExecutionPolicy policy) {
+      Map<String, Object> value = new LinkedHashMap<>();
+      value.put("targetEnvironment", policy.targetEnvironment());
+      value.put("allowedHosts", policy.allowedHosts());
+      value.put("protocols", policy.protocols());
+      value.put("browsers", policy.browsers());
+      value.put("accountRoles", policy.accountRoles());
+      value.put("secretReferences", policy.secretReferences());
+      value.put("allowedWriteCaseIds", policy.allowedWriteCaseIds());
+      value.put("allowedCleanupCaseIds", policy.allowedCleanupCaseIds());
+      value.put("mockPolicy", policy.mockPolicy());
+      value.put("maxRetries", policy.maxRetries());
+      value.put("maxRepairs", policy.maxRepairs());
+      return value;
+   }
+
+   private static CaseApprovalRequest.ExecutionPolicy policyFromMap(Map<String, Object> map) {
+      return new CaseApprovalRequest.ExecutionPolicy(
+         string(map.get("targetEnvironment")), strings(map.get("allowedHosts")),
+         strings(map.get("protocols")), strings(map.get("browsers")),
+         strings(map.get("accountRoles")), strings(map.get("secretReferences")),
+         strings(map.get("allowedWriteCaseIds")), strings(map.get("allowedCleanupCaseIds")),
+         string(map.get("mockPolicy")), intValue(map.get("maxRetries")),
+         intValue(map.get("maxRepairs")));
+   }
+
+   private static int intValue(Object value) {
+      return value instanceof Number number ? number.intValue() : 0;
+   }
+
+   private static List<String> strings(Object value) {
+      if (!(value instanceof List<?> list)) {
+         return List.of();
+      }
+      List<String> copy = new ArrayList<>();
+      for (Object element : list) {
+         if (element instanceof String text) {
+            copy.add(text);
+         }
+      }
+      return copy;
+   }
+
+   private static Map<String, Object> asMap(Object value) {
+      if (!(value instanceof Map<?, ?> map)) {
+         return Map.of();
+      }
+      Map<String, Object> copy = new LinkedHashMap<>();
+      map.forEach((key, item) -> copy.put(String.valueOf(key), item));
+      return copy;
+   }
+
+   private static String message(Throwable throwable) {
+      String message = throwable == null ? null : throwable.getMessage();
+      return message == null || message.isBlank()
+         ? throwable == null ? "unknown error" : throwable.getClass().getSimpleName() : message;
+   }
+
+   private static String canonicalJson(Object value) {
+      StringBuilder out = new StringBuilder();
+      canonical(value, out);
+      return out.toString();
+   }
+
+   private static void canonical(Object value, StringBuilder out) {
+      if (value == null) {
+         out.append("null");
+      } else if (value instanceof String text) {
+         out.append('"').append(Json.escape(text)).append('"');
+      } else if (value instanceof Boolean || value instanceof Number) {
+         out.append(value);
+      } else if (value instanceof Map<?, ?> map) {
+         out.append('{');
+         boolean first = true;
+         for (String key : new TreeSet<>(stringKeys(map))) {
+            if (!first) {
+               out.append(',');
+            }
+            first = false;
+            out.append('"').append(Json.escape(key)).append("\":");
+            canonical(map.get(key), out);
+         }
+         out.append('}');
+      } else if (value instanceof List<?> list) {
+         out.append('[');
+         boolean first = true;
+         for (Object element : list) {
+            if (!first) {
+               out.append(',');
+            }
+            first = false;
+            canonical(element, out);
+         }
+         out.append(']');
+      } else {
+         out.append('"').append(Json.escape(String.valueOf(value))).append('"');
+      }
+   }
+
+   private static Set<String> stringKeys(Map<?, ?> map) {
+      Set<String> keys = new LinkedHashSet<>();
+      for (Object key : map.keySet()) {
+         keys.add(String.valueOf(key));
+      }
+      return keys;
+   }
+
+   private record TDefinition(String digest, Map<String, Object> definition,
+                              List<CanonicalCase> cases, CaseAudit audit,
+                              String requirementsApprovalId) {
    }
 
    private void validateGate(Workspace workspace, ApprovalRequest request, ApprovalDigest digest,
@@ -426,6 +1101,7 @@ public final class ApprovalService {
          }
          Map<String, Object> data = new LinkedHashMap<>(next.data());
          data.remove("requirementsApproval");
+         data.remove("casesApproval");
          Map<String, Object> marker = new LinkedHashMap<>();
          marker.put("approvalId", approvalId);
          marker.put("reason", "definition-changed");
@@ -491,7 +1167,10 @@ public final class ApprovalService {
    }
 
    private void validateAuthority(ApprovalRequest request) throws ApprovalRequiredException {
-      String actor = request.actor();
+      validateAuthority(request.actor(), request.origin());
+   }
+
+   private void validateAuthority(String actor, String origin) throws ApprovalRequiredException {
       if (actor == null || actor.isBlank()) {
          throw new ApprovalRequiredException("an external approval actor is required");
       }
@@ -499,7 +1178,6 @@ public final class ApprovalService {
          throw new ApprovalRequiredException(
             "stage/model text cannot act as an external approval actor: " + actor);
       }
-      String origin = request.origin();
       if (origin == null || !ORIGIN.matcher(origin).matches()) {
          throw new ApprovalRequiredException("an external approval origin is required");
       }
@@ -509,7 +1187,7 @@ public final class ApprovalService {
       }
    }
 
-   private String flowIdFor(String approvalId) {
+   private String flowIdFor(String approvalId, String fileKind) {
       if (approvalId == null || !APPROVAL_ID.matcher(approvalId).matches()) {
          return null;
       }
@@ -525,7 +1203,7 @@ public final class ApprovalService {
                continue;
             }
             if (Files.isRegularFile(directory.resolve(
-               "approvals/requirements-" + approvalId + ".json"))) {
+               "approvals/" + fileKind + "-" + approvalId + ".json"))) {
                matches.add(flowId);
             }
          }
@@ -596,15 +1274,6 @@ public final class ApprovalService {
          maps.add(values);
       }
       return maps;
-   }
-
-   private static Map<String, Object> asMap(Object value) {
-      if (!(value instanceof Map<?, ?> map)) {
-         return Map.of();
-      }
-      Map<String, Object> values = new LinkedHashMap<>();
-      map.forEach((key, item) -> values.put(String.valueOf(key), item));
-      return values;
    }
 
    private static String string(Object value) {

@@ -16,6 +16,8 @@ import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.CaseRevisionService;
+import io.karatelabs.ext.testflow.design.DesignFixtures;
 import io.karatelabs.ext.testflow.intake.ImageFixtures;
 import io.karatelabs.ext.testflow.stage.StageContext;
 import io.karatelabs.ext.testflow.stage.StageResult;
@@ -84,9 +86,9 @@ public class TestFlowTest {
       assertEquals(service.status("flow-1").requirementsDigest(),
          result.get("requirementsDigest"));
       assertEquals("the JSAPI must expose exactly the implemented verbs",
-         Set.of("start", "status", "resolve", "approve", "resume"),
+         Set.of("start", "status", "resolve", "approve", "revise", "resume"),
          new LinkedHashSet<>(api.jsKeys()));
-      for (String later : List.of("revise", "review", "analyze", "export")) {
+      for (String later : List.of("review", "analyze", "export")) {
          assertNull("later verb must be absent rather than a fake success: " + later,
             api.jsGet(later));
       }
@@ -232,6 +234,116 @@ public class TestFlowTest {
       assertEquals("APPROVAL_REQUIRED", staleDigest.get("code"));
       assertEquals("a rejected approval writes no artifact",
          approvalFiles, approvalFileCount(root));
+   }
+
+   @Test
+   public void statusReturnsTheTProposalDigestBeforeApprovalAndApproveDispatchesToT()
+      throws Exception {
+      Path root = temp.newFolder("t-approval").toPath();
+      DesignFixtures.installCaseReview(root);
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      io.karatelabs.ext.testflow.core.CaseApprovalRequest valid = ApprovalFixtures.validT();
+
+      Map<String, Object> preview = asMap(((JavaCallable) api.jsGet("status")).call(null,
+         "flow-1", Map.of("selectedCaseIds", valid.selectedCaseIds(),
+            "executionPolicy", policyMap(valid))));
+      assertNotNull(preview.get("casesDigest"));
+
+      Map<String, Object> approved = asMap(((JavaCallable) api.jsGet("approve")).call(null,
+         "flow-1", Map.of(
+            "actor", valid.actor(),
+            "origin", valid.origin(),
+            "expectedDigest", valid.expectedDigest(),
+            "acceptedAuditFindingIds", valid.acceptedAuditFindingIds(),
+            "acceptedCandidateCaseIds", valid.acceptedCandidateCaseIds(),
+            "selectedCaseIds", valid.selectedCaseIds(),
+            "executionPolicy", policyMap(valid),
+            "comments", "T approval through JSAPI")));
+      Map<String, Object> approval = asMap(approved.get("approval"));
+      assertEquals("cases", approval.get("kind"));
+      String approvalId = (String) approval.get("approvalId");
+      assertNotNull(approvalId);
+      Map<String, Object> record = record(DesignFixtures.workspace().resolve(
+         "approvals/cases-" + approvalId + ".json"));
+      assertEquals("tester", record.get("actor"));
+      assertEquals(valid.selectedCaseIds(), record.get("selectedCaseIds"));
+      assertEquals("cli", record.get("origin"));
+   }
+
+   @Test
+   public void reviseDelegatesToTheSameServiceAndRejectsStageOrigins() throws Exception {
+      Path root = temp.newFolder("revise-api").toPath();
+      DesignFixtures.installCaseReviewForReview(root);
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      Map<String, Object> options = revisionOptions("flow-1");
+
+      Map<String, Object> revised = asMap(((JavaCallable) api.jsGet("revise")).call(null,
+         "flow-1", options));
+      assertEquals("AUDITING", asMap(revised.get("status")).get("state"));
+      Map<String, Object> revisions = record(DesignFixtures.workspace().resolve(
+         "design/case-revisions.json"));
+      assertEquals("tester", revisions.get("actor"));
+      assertEquals("cli", revisions.get("origin"));
+      assertNotNull(revisions.get("canonicalDigest"));
+
+      Map<String, Object> rejected = asMap(((JavaCallable) api.jsGet("revise")).call(null,
+         "flow-1", Map.of(
+            "actor", "stage", "origin", "stage",
+            "expectedDigest", CaseRevisionService.definitionDigest(DesignFixtures.workspace()),
+            "revisions", options.get("revisions"))));
+      assertEquals("APPROVAL_REQUIRED", rejected.get("code"));
+   }
+
+   @Test
+   public void reviseIsNeverExposedAsAStageBinding() {
+      assertTrue(FORBIDDEN_STAGE_BINDINGS.contains("revise"));
+   }
+
+   private static Map<String, Object> policyMap(
+      io.karatelabs.ext.testflow.core.CaseApprovalRequest request) {
+      io.karatelabs.ext.testflow.core.CaseApprovalRequest.ExecutionPolicy policy =
+         request.executionPolicy();
+      Map<String, Object> value = new LinkedHashMap<>();
+      value.put("targetEnvironment", policy.targetEnvironment());
+      value.put("allowedHosts", policy.allowedHosts());
+      value.put("protocols", policy.protocols());
+      value.put("browsers", policy.browsers());
+      value.put("accountRoles", policy.accountRoles());
+      value.put("secretReferences", policy.secretReferences());
+      value.put("allowedWriteCaseIds", policy.allowedWriteCaseIds());
+      value.put("allowedCleanupCaseIds", policy.allowedCleanupCaseIds());
+      value.put("mockPolicy", policy.mockPolicy());
+      value.put("maxRetries", policy.maxRetries());
+      value.put("maxRepairs", policy.maxRepairs());
+      return value;
+   }
+
+   private static Map<String, Object> revisionOptions(String flowId) {
+      Map<String, Object> canonical = DesignFixtures.readJson("design/canonical-cases.json");
+      Map<String, Object> original = null;
+      for (Object element : (List<?>) canonical.get("cases")) {
+         @SuppressWarnings("unchecked")
+         Map<String, Object> value = (Map<String, Object>) element;
+         if ("TC-FORMAL-001".equals(value.get("caseId"))) {
+            original = value;
+         }
+      }
+      assertNotNull(original);
+      Map<String, Object> replacement = new LinkedHashMap<>(original);
+      replacement.put("caseId", "TC-FORMAL-003");
+      Map<String, Object> revision = new LinkedHashMap<>();
+      revision.put("oldCaseId", "TC-FORMAL-001");
+      revision.put("newCaseId", "TC-FORMAL-003");
+      revision.put("changeReason", "rename through JSAPI");
+      revision.put("replacement", replacement);
+      Map<String, Object> options = new LinkedHashMap<>();
+      options.put("actor", "tester");
+      options.put("origin", "cli");
+      options.put("expectedDigest",
+         CaseRevisionService.definitionDigest(DesignFixtures.workspace()));
+      options.put("reason", "rename through JSAPI");
+      options.put("revisions", List.of(revision));
+      return options;
    }
 
    @Test

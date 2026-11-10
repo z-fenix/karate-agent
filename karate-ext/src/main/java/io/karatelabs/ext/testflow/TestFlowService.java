@@ -13,14 +13,21 @@ import io.karatelabs.ext.testflow.core.ApprovalService;
 import io.karatelabs.ext.testflow.core.ApprovalDigest;
 import io.karatelabs.ext.testflow.core.ArtifactLimits;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
+import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.StageManifest;
+import io.karatelabs.ext.testflow.core.StaleApprovalException;
 import io.karatelabs.ext.testflow.core.TestFlowMode;
 import io.karatelabs.ext.testflow.core.TestFlowSnapshot;
 import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.TestFlowStateMachine;
 import io.karatelabs.ext.testflow.core.ValidationIssue;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.AuditRequest;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.design.CanonicalCaseValidator;
+import io.karatelabs.ext.testflow.design.CaseAudit;
+import io.karatelabs.ext.testflow.design.CaseAuditService;
 import io.karatelabs.ext.testflow.intake.EvidenceManifest;
 import io.karatelabs.ext.testflow.intake.EvidenceReference;
 import io.karatelabs.ext.testflow.intake.ImageInspectionLedger;
@@ -120,6 +127,17 @@ public final class TestFlowService {
    }
 
    public Status status(String flowId) {
+      return status(flowId, null, null);
+   }
+
+   /**
+    * Status plus the optional T proposal preview. Supplying a formal selection and an execution
+    * policy computes the exact T digest the external human would approve, without writing an
+    * approval or moving the flow. A plain {@code status(flowId)} never invents a selection or
+    * policy.
+    */
+   public Status status(String flowId, List<String> selectedCaseIds,
+                        CaseApprovalRequest.ExecutionPolicy policy) {
       validateFlowId(flowId);
       Workspace workspace = Workspace.open(projectRoot, flowId);
       FlowStore store = new FlowStore(workspace);
@@ -134,15 +152,52 @@ public final class TestFlowService {
          }
          flow = store.load();
       }
+      ApprovalRecord caseApproval = null;
+      try {
+         caseApproval = approvals.casesApproval(flowId);
+      } catch (RuntimeException e) {
+         caseApproval = null;
+      }
+      boolean caseCurrent = false;
+      if (caseApproval != null) {
+         try {
+            caseCurrent = approvals.isCurrent(caseApproval);
+         } catch (RuntimeException e) {
+            caseCurrent = false;
+         }
+         flow = store.load();
+      }
       String digest = null;
       try {
          digest = ApprovalDigest.requirements(workspace).digest();
       } catch (RuntimeException e) {
          // The definition is incomplete while intake/clarification is still waiting.
       }
+      String casesDigest = null;
+      if (selectedCaseIds != null && !selectedCaseIds.isEmpty() && policy != null) {
+         try {
+            casesDigest = approvals.currentCasesDigest(flowId, selectedCaseIds, policy);
+         } catch (ApprovalRequiredException | RuntimeException e) {
+            casesDigest = null;
+         }
+      }
       return new Status(flowId, flow.state(), flow.version(), digest, current,
          approval == null ? null : approval.approvalId(), statusBlockers(workspace, flow),
-         pendingInput(flow));
+         pendingInput(flow), casesDigest, auditAdmission(workspace),
+         caseCurrent, caseApproval == null ? null : caseApproval.approvalId());
+   }
+
+   private String auditAdmission(Workspace workspace) {
+      Path path = workspace.resolve("design/case-audit.json");
+      if (!Files.isRegularFile(path)) {
+         return null;
+      }
+      try {
+         Object admission = parseObject(Files.readAllBytes(path), path).get("admission");
+         return admission instanceof String text ? text : null;
+      } catch (IOException | RuntimeException e) {
+         return null;
+      }
    }
 
    /**
@@ -336,7 +391,170 @@ public final class TestFlowService {
          }
          return status(workspace.flowId());
       }
+      if (flow.state() == TestFlowState.AUDITING) {
+         return auditLocked(workspace, store);
+      }
+      if (flow.state() == TestFlowState.AWAITING_CASE_REVIEW) {
+         return reviewHandoffLocked(workspace, store);
+      }
+      if (flow.state() == TestFlowState.AWAITING_CASE_APPROVAL) {
+         return approveCaseHandoffLocked(workspace, store);
+      }
+      if (isPostAuthoring(flow.state())) {
+         invalidateStaleCasesIfNeeded(workspace, store);
+         return status(workspace.flowId());
+      }
       return status(workspace.flowId());
+   }
+
+   /**
+    * Runs the read-only audit from persisted canonical cases. {@code 可执行} advances to the
+    * validated review-ready handoff; {@code 证据不足} returns to clarification; any revision-required
+    * or non-admissible conclusion stays in {@code AUDITING} for an authorized revision.
+    */
+   private Status auditLocked(Workspace workspace, FlowStore store) {
+      if (!Files.isRegularFile(workspace.resolve("design/canonical-cases.json"))) {
+         return status(workspace.flowId());
+      }
+      CaseAudit audit;
+      try {
+         audit = new CaseAuditService().audit(AuditRequest.of(workspace, true));
+      } catch (RuntimeException e) {
+         throw new IllegalStateException("case audit failed: " + message(e), e);
+      }
+      if (CaseAudit.INSUFFICIENT.equals(audit.admission())) {
+         store.update(current -> STATE_MACHINE.transition(current, TestFlowState.CLARIFYING));
+         return status(workspace.flowId());
+      }
+      if (audit.admissible()) {
+         store.update(current -> STATE_MACHINE.transition(current,
+            TestFlowState.AWAITING_CASE_REVIEW));
+      }
+      return status(workspace.flowId());
+   }
+
+   /**
+    * The review-ready handoff: a validated audit plus a nonempty formal set may move to
+    * {@code AWAITING_CASE_APPROVAL}. This is never a T approval and writes no approval record.
+    */
+   private Status reviewHandoffLocked(Workspace workspace, FlowStore store)
+      throws ApprovalRequiredException {
+      CaseAudit audit;
+      try {
+         audit = new CaseAuditService().audit(AuditRequest.of(workspace, true));
+      } catch (RuntimeException e) {
+         throw new ApprovalRequiredException(
+            "case review requires a valid audit: " + message(e), e);
+      }
+      if (CaseAudit.INSUFFICIENT.equals(audit.admission())) {
+         store.update(current -> STATE_MACHINE.transition(current, TestFlowState.CLARIFYING));
+         return status(workspace.flowId());
+      }
+      if (!audit.admissible()) {
+         throw new ApprovalRequiredException(
+            "audit admission is " + audit.admission()
+               + "; an authorized revision is required before case approval");
+      }
+      List<CanonicalCase> cases = canonicalCases(workspace);
+      if (cases.stream().noneMatch(CanonicalCase::formal)) {
+         throw new ApprovalRequiredException(
+            "no formal case is selected or available; the second gate cannot open");
+      }
+      store.update(current -> STATE_MACHINE.transition(current,
+         TestFlowState.AWAITING_CASE_APPROVAL));
+      return status(workspace.flowId());
+   }
+
+   private Status approveCaseHandoffLocked(Workspace workspace, FlowStore store)
+      throws ApprovalRequiredException {
+      ApprovalRecord caseApproval = approvals.casesApproval(workspace.flowId());
+      if (caseApproval == null) {
+         throw new ApprovalRequiredException(
+            "an external case approval is required before authoring");
+      }
+      if (!approvals.isCurrent(caseApproval)) {
+         approvals.invalidateCases(workspace.flowId(), caseApproval.approvalId(),
+            "definition-changed");
+         throw new StaleApprovalException(
+            "the case approval is stale or invalid; return to AUDITING");
+      }
+      Object selected = caseApprovalSelected(workspace, caseApproval);
+      if (!(selected instanceof List<?> list) || list.isEmpty()) {
+         approvals.invalidateCases(workspace.flowId(), caseApproval.approvalId(),
+            "empty-selection");
+         throw new StaleApprovalException(
+            "an empty selected formal-case set can never enter authoring");
+      }
+      List<CanonicalCase> cases = canonicalCases(workspace);
+      Set<String> formal = new LinkedHashSet<>();
+      for (CanonicalCase value : cases) {
+         if (value.formal()) {
+            formal.add(value.caseId());
+         }
+      }
+      for (Object id : list) {
+         if (!formal.contains(String.valueOf(id))) {
+            approvals.invalidateCases(workspace.flowId(), caseApproval.approvalId(),
+               "selected-case-missing");
+            throw new StaleApprovalException(
+               "the approved selection references a missing formal case: " + id);
+         }
+      }
+      store.update(current -> STATE_MACHINE.transition(current, TestFlowState.AUTHORING));
+      return status(workspace.flowId());
+   }
+
+   private void invalidateStaleCasesIfNeeded(Workspace workspace, FlowStore store)
+      throws ApprovalRequiredException {
+      ApprovalRecord caseApproval;
+      try {
+         caseApproval = approvals.casesApproval(workspace.flowId());
+      } catch (RuntimeException e) {
+         caseApproval = null;
+      }
+      if (caseApproval == null) {
+         return;
+      }
+      if (!approvals.isCurrent(caseApproval)) {
+         approvals.invalidateCases(workspace.flowId(), caseApproval.approvalId(),
+            "definition-changed");
+         throw new StaleApprovalException(
+            "the approved T definition changed after authoring; return to AUDITING");
+      }
+   }
+
+   private Object caseApprovalSelected(Workspace workspace, ApprovalRecord approval) {
+      Path path = workspace.resolve("approvals/cases-" + approval.approvalId() + ".json");
+      if (!Files.isRegularFile(path)) {
+         return null;
+      }
+      try {
+         return parseObject(Files.readAllBytes(path), path).get("selectedCaseIds");
+      } catch (IOException | RuntimeException e) {
+         return null;
+      }
+   }
+
+   private List<CanonicalCase> canonicalCases(Workspace workspace) {
+      Path path = workspace.resolve("design/canonical-cases.json");
+      if (!Files.isRegularFile(path)) {
+         throw new IllegalStateException("canonical cases are missing: " + path);
+      }
+      try {
+         Object parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
+         return new CanonicalCaseValidator().read(
+            tools.jackson.databind.json.JsonMapper.builder().build().valueToTree(parsed));
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read canonical cases: " + path, e);
+      }
+   }
+
+   private static boolean isPostAuthoring(TestFlowState state) {
+      return switch (state) {
+         case AUTHORING, VALIDATING_AUTHORING, STATIC_VERIFYING, PROMPT_TESTING, EXECUTING,
+            DIAGNOSING, REPAIRING, REPORTING -> true;
+         default -> false;
+      };
    }
 
    private void applyClarificationOutcome(FlowStore store, ClarificationOutcome outcome) {
@@ -951,7 +1169,11 @@ public final class TestFlowService {
       boolean requirementsApprovalCurrent,
       String requirementsApprovalId,
       List<String> blockers,
-      List<String> pendingInput
+      List<String> pendingInput,
+      String casesDigest,
+      String caseAuditAdmission,
+      boolean casesApprovalCurrent,
+      String casesApprovalId
    ) {
       public Status {
          blockers = List.copyOf(blockers == null ? List.of() : blockers);
