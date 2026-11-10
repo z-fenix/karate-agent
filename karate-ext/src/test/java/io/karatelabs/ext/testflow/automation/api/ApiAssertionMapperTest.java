@@ -4,7 +4,9 @@ import io.karatelabs.ext.max.apitest.FeatureSource;
 import io.karatelabs.ext.testflow.automation.AssertionMapping;
 import io.karatelabs.ext.testflow.core.ValidationIssue;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import org.junit.Test;
@@ -654,6 +656,28 @@ public class ApiAssertionMapperTest {
          tokenSource.contains("match response.template == \"${user-id}\""));
       assertTrue(tokenSource, new ApiTechnicalReviewGate()
          .review(token, FeatureSource.of(tokenSource)).passed());
+   }
+
+   @Test
+   public void scalarAndJsonBooleanValuesRemainExactOracles() {
+      Map<String, String> clauses = new LinkedHashMap<>();
+      clauses.put("body.flag true", "match response.flag == true");
+      clauses.put("body.flag false", "match response.flag == false");
+      clauses.put("body.flag null", "match response.flag == null");
+      clauses.put("body.count 5.25", "match response.count == 5.25");
+      clauses.put("body.meta {\"active\":true,\"count\":5}",
+         "match response.meta == {\"active\":true,\"count\":5}");
+      clauses.put("body.items [true,false,null,5]",
+         "match response.items == [true,false,null,5]");
+
+      clauses.forEach((clause, expectedAssertion) -> {
+         io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+            ApiFixtures.caseWithAssertionPlanClause(clause);
+         String generated = new ApiAssertionMapper().renderFeature(testCase);
+         assertTrue(clause + " source=" + generated, generated.contains(expectedAssertion));
+         assertTrue(clause, new ApiTechnicalReviewGate()
+            .review(testCase, FeatureSource.of(generated)).passed());
+      });
    }
 
    private static void assertUnparseable(String message, String clause) {

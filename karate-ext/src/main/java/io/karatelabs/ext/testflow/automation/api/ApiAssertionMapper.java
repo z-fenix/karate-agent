@@ -1196,7 +1196,9 @@ public final class ApiAssertionMapper {
          out.append('"').append(Json.escape(text)).append('"');
       } else if (value instanceof BigDecimal number) {
          out.append(number.stripTrailingZeros().toPlainString());
-      } else if (value instanceof Boolean || value instanceof Number) {
+      } else if (value instanceof Boolean) {
+         out.append(value);
+      } else if (value instanceof Number) {
          out.append(new BigDecimal(String.valueOf(value)).stripTrailingZeros().toPlainString());
       } else if (value instanceof Map<?, ?> map) {
          Map<String, Object> sorted = new TreeMap<>();
