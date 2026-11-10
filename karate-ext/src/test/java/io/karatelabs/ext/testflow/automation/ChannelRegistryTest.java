@@ -110,6 +110,28 @@ public class ChannelRegistryTest {
    }
 
    @Test
+   public void routingRequiresExplicitAutomationCandidateYes() {
+      ChannelRegistry registry = new ChannelRegistry(List.of(AutomationFixtures.webChannel()));
+      for (String candidate : List.of("unassessed", "maybe", "")) {
+         ChannelAssignment assignment = registry.route(List.of(
+            AutomationFixtures.withAutomationCandidate(AutomationFixtures.webCase(), candidate)))
+            .get(0);
+         assertEquals(candidate, "automation-candidate-not-yes", assignment.blockReason());
+         assertNull(assignment.channel());
+      }
+
+      ChannelAssignment missing = registry.route(List.of(
+         AutomationFixtures.withoutAutomationCandidate(AutomationFixtures.webCase()))).get(0);
+      assertEquals("automation-candidate-not-yes", missing.blockReason());
+      assertNull(missing.channel());
+
+      ChannelAssignment approved = registry.route(List.of(
+         AutomationFixtures.withAutomationCandidate(AutomationFixtures.webCase(), "yes"))).get(0);
+      assertEquals("web-browser", approved.channel().id());
+      assertNull(approved.blockReason());
+   }
+
+   @Test
    public void unknownChannelIsBlockedInsteadOfSilentlySubstituted() {
       ChannelAssignment assignment = new ChannelRegistry(
          List.of(AutomationFixtures.apiChannel(), AutomationFixtures.webChannel()))
@@ -232,6 +254,32 @@ public class ChannelRegistryTest {
       assertTrue(context.protocolAssets().containsKey("proto"));
       assertThrows(IllegalArgumentException.class, () -> ChannelContext.of(Map.of(), Map.of(),
          Set.of(), List.of("Bearer sk-live-raw-secret")));
+   }
+
+   @Test
+   public void authoringContextRequiresExplicitAutomationCandidateYes() throws IOException {
+      Workspace workspace = Workspace.create(temporaryFolder.getRoot().toPath(), "flow-4");
+
+      for (CanonicalCase testCase : List.of(
+         AutomationFixtures.withAutomationCandidate(AutomationFixtures.formalApiCase(),
+            "unassessed"),
+         AutomationFixtures.withAutomationCandidate(AutomationFixtures.formalApiCase(), "maybe"),
+         AutomationFixtures.withAutomationCandidate(AutomationFixtures.formalApiCase(), ""),
+         AutomationFixtures.withoutAutomationCandidate(AutomationFixtures.formalApiCase()))) {
+         IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class,
+            () -> new AuthoringContext(workspace, AutomationFixtures.casesApproval(),
+               List.of(testCase.caseId()), AutomationFixtures.executionPolicy(), testCase,
+               AutomationManifest.caseDigest(testCase), ChannelContext.empty()));
+         assertTrue(thrown.getMessage(), thrown.getMessage().contains("automation.candidate"));
+      }
+
+      CanonicalCase approved = AutomationFixtures.withAutomationCandidate(
+         AutomationFixtures.formalApiCase(), "yes");
+      AuthoringContext context = new AuthoringContext(workspace,
+         AutomationFixtures.casesApproval(), List.of(approved.caseId()),
+         AutomationFixtures.executionPolicy(), approved,
+         AutomationManifest.caseDigest(approved), ChannelContext.empty());
+      assertEquals(approved, context.testCase());
    }
 
    @Test

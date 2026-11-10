@@ -28,6 +28,7 @@ public final class ChannelRegistry {
    public static final String BLOCK_NOT_MEASURED = "notMeasured";
    public static final String BLOCK_CANDIDATE_BLOCKED = "automation-candidate-blocked";
    public static final String BLOCK_CANDIDATE_NO = "automation-candidate-no";
+   public static final String BLOCK_CANDIDATE_NOT_YES = "automation-candidate-not-yes";
 
    /** Reserved id for the future independent performance engine/channel. */
    public static final String PERFORMANCE_CHANNEL_ID = "performance";
@@ -75,7 +76,7 @@ public final class ChannelRegistry {
 
       AutomationChannel channel = eligibleChannel(testCase);
       String candidate = automationCandidate(testCase);
-      boolean candidateEligible = !"no".equals(candidate) && !"blocked".equals(candidate);
+      boolean candidateEligible = "yes".equals(candidate);
       if (channel != null && candidateEligible) {
          return ChannelAssignment.assigned(testCase, channel,
             AutomationManifest.forCase(testCase));
@@ -95,6 +96,11 @@ public final class ChannelRegistry {
       if ("no".equals(candidate)) {
          return blocked(testCase, BLOCK_CANDIDATE_NO,
             "The approved case is marked automation.candidate=no and must not be automated");
+      }
+      if (!candidateEligible) {
+         return blocked(testCase, BLOCK_CANDIDATE_NOT_YES,
+            "Automation requires the explicit approved automation.candidate=yes value, not '"
+               + candidate + "'");
       }
       return blocked(testCase, BLOCK_UNKNOWN_CHANNEL,
          "No automation channel supports protocol '" + testCase.metadataText("protocol")

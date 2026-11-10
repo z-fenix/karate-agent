@@ -119,13 +119,24 @@ public final class AutomationFixtures {
    }
 
    /**
-    * Copy of an approved case with only {@code automation.candidate} changed. The returned value
-    * is not approved; it pins the fail-closed candidate gate.
+    * Copy of an approved case with {@code automation.candidate} implemented as the explicit
+    * {@code yes} value. The returned value is not approved.
     */
    public static CanonicalCase withAutomationCandidate(CanonicalCase value, String candidate) {
       Map<String, Object> metadata = new LinkedHashMap<>(value.metadata());
       Map<String, Object> automation = new LinkedHashMap<>(value.metadataMap("automation"));
       automation.put("candidate", candidate);
+      metadata.put("automation", automation);
+      return new CanonicalCase(value.caseId(), value.module(), value.title(),
+         value.preconditions(), value.steps(), value.expectedResult(), value.priority(),
+         value.executionResult(), value.caseSet(), value.gap(), metadata);
+   }
+
+   /** Copy of a case whose automation projection omits {@code candidate} entirely. */
+   public static CanonicalCase withoutAutomationCandidate(CanonicalCase value) {
+      Map<String, Object> metadata = new LinkedHashMap<>(value.metadata());
+      Map<String, Object> automation = new LinkedHashMap<>(value.metadataMap("automation"));
+      automation.remove("candidate");
       metadata.put("automation", automation);
       return new CanonicalCase(value.caseId(), value.module(), value.title(),
          value.preconditions(), value.steps(), value.expectedResult(), value.priority(),

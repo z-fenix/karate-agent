@@ -62,9 +62,9 @@ public record AuthoringContext(
             "only approved formal cases can be authored: " + testCase.caseId());
       }
       Object automationCandidate = testCase.metadataMap("automation").get("candidate");
-      if ("no".equals(automationCandidate) || "blocked".equals(automationCandidate)) {
+      if (!"yes".equals(automationCandidate)) {
          throw new IllegalArgumentException("automation.candidate=" + automationCandidate
-            + " cannot be authored: " + testCase.caseId());
+            + " cannot be authored; explicit yes is required: " + testCase.caseId());
       }
       String expectedDigest = AutomationManifest.caseDigest(testCase);
       if (!expectedDigest.equals(approvedCaseDigest)) {
