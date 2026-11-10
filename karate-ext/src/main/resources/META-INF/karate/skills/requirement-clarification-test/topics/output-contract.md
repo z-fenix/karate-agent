@@ -74,6 +74,7 @@ Excel 是附加交付物，只有两个 Sheet：`产品核对问题表` 和 `需
 - `largest_risk` 必须随准入结果和未解决风险一起更新，不能保留“P0 未确认”而同时显示 `可开测`/`P0 阻断=0`。
 - 已关闭历史 P0 保留原 ID、优先级、答复和依据。
 - 原始产品答复原样保留，不用模型改写。
+- `requirement_understanding` 可包含可选的 `design_evidence` 结构化候选证据（`evidenceLevel`、`modules`、`coverageRequirements`、`performanceTargets`、`sourceConflicts`、`pageMatrix`）。它不是审批；人 R 审批后由 `RequirementDraftService` 复制进不可变 requirements snapshot，设计阶段只从批准快照派生。空模块、空覆盖最小项、未知 kind 或与批准副本不一致都必须失败关闭。
 
 ## 6. 复审补充
 

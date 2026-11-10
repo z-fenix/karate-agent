@@ -25,6 +25,21 @@ ID 必须连续、稳定、按数组顺序从 001 开始：
 
 默认对话输出固定为四部分，见 `topics/output-contract.md`：开测准入总结、产品核对轻表、可直接复制给产品的问题文本、Excel 交付物。Excel 是附加交付物，不是前三部分的替代品；本阶段不伪造下载链接。
 
+### 1.1 预-R 结构化设计证据（可选，但建议）
+
+在 `requirement_understanding.design_evidence` 中提前整理设计所需的**结构化候选证据**，供人在 R 审批时一并审阅。顶层六个键不变，`design_evidence` 只是 `requirement_understanding` 内的可选字段。
+
+字段与约束：
+
+- `evidenceLevel`：`L0/L1/L2`。R 审批仍排除全量 L0。
+- `modules`：非空、唯一的 PRD 模块列表；每个模块必须有一条 `kind=module` 的覆盖要求。
+- `coverageRequirements`：非空数组，每项 `id`、`kind`、`value`、`description`。`kind` 只能是 `module`、`general.main-flow`、`general.negative`、`general.boundary`、`api.required-parameter`、`api.optional-parameter`、`api.error-code`、`api.credential`、`api.tenant-isolation`、`api.idempotency`、`api.no-dirty-data`、`state.interruption`、`state.backtracking`。通用三项（main-flow/negative/boundary）必须存在；参数/错误码/凭证/模块类要求必须有非空 `value`。
+- `performanceTargets`：每项 `id/scenario/metric/threshold/environment/passCriteria/load` 均为字符串；未知阈值、环境或通过标准保持空串，后续只能 candidate/gap 或 `notMeasured`。
+- `sourceConflicts`：每项 `id/description`；有效规则冲突只能由候选 gap 承载。
+- `pageMatrix`：每项 `pageId/module/testPointIds/caseIds`；测试点必须已在上面的证据中声明。
+
+该字段是**不可信候选数据**，不是审批。人 R 审批后才由 `RequirementDraftService` 复制进不可变 requirements snapshot；设计阶段只能从批准的 R 快照派生它。缺失、被注入、被删除或与批准副本不一致的证据必须让设计失败关闭。空模块/空最小项不是绕过覆盖检查的方式。
+
 ## 2. 准入与 P0 语义
 
 准入结论只能是：`可开测`、`有条件开测`、`不建议开测`、`不可开测`。

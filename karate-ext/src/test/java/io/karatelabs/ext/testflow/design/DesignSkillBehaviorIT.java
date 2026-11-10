@@ -1,9 +1,12 @@
 package io.karatelabs.ext.testflow.design;
 
-import io.karatelabs.ext.testflow.core.ApprovalRecord;
-import io.karatelabs.ext.testflow.core.ArtifactRef;
-import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
+import io.karatelabs.ext.testflow.core.ApprovalRecord;
+import io.karatelabs.ext.testflow.core.ApprovalRequiredException;
+import io.karatelabs.ext.testflow.core.ArtifactRef;
+import io.karatelabs.ext.testflow.core.FlowStore;
+import io.karatelabs.ext.testflow.core.TestFlowMode;
+import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.stage.StageContext;
 import io.karatelabs.ext.testflow.stage.StageResult;
 import io.karatelabs.ext.testflow.stage.TestFlowStageExecutor;
@@ -13,12 +16,17 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -28,13 +36,12 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Paired design scenarios for the evidence-driven Design stage.
+ * Paired design scenarios and regression tests for the reviewed evidence provenance.
  *
- * <p>The baseline/application commands are deterministic mechanics: a scripted stage writer
- * supplies candidate JSON and the Java gates decide. They do not measure how a real model reads a
- * skill, so the live-model outcome is recorded as {@code EVALUATION_UNAVAILABLE} / {@code NOT_RUN}.
- * The deterministic checks prove L0/happy-path/API/performance pressure cannot produce a persisted
- * canonical design unless the approved evidence minima are actually covered.</p>
+ * <p>Structured evidence is produced before R under
+ * {@code requirement_understanding.design_evidence}, copied by RequirementDraftService into the
+ * immutable requirements snapshot, and derived by the designer only from the verified approval.
+ * The tests use that production path; no caller-controlled evidence channel exists.</p>
  */
 public class DesignSkillBehaviorIT {
 
@@ -48,6 +55,8 @@ public class DesignSkillBehaviorIT {
       "META-INF/karate/skills/prd-to-xmind-testcases/references/api-testcases-standard.md";
    private static final String PERFORMANCE =
       "META-INF/karate/skills/prd-to-xmind-testcases/references/performance-testcases-standard.md";
+
+   private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
    @Rule
    public TemporaryFolder temp = new TemporaryFolder();
@@ -90,9 +99,8 @@ public class DesignSkillBehaviorIT {
       assertNotNull(general);
       assertNotNull(api);
       assertNotNull(performance);
-
       for (String token : List.of("L0", "L1", "L2", "candidate", "gap", "必填", "错误码",
-         "性能", "通用方法", "叠加", "approval", "snapshot", "不可信")) {
+         "性能", "通用方法", "叠加", "approval", "snapshot", "不可信", "design_evidence")) {
          assertTrue("workbench skill must contain " + token, workbench.contains(token));
       }
       for (String token : List.of("prd-to-xmind", "####", "XMind", "模块", "测试点", "Markdown",
@@ -115,17 +123,123 @@ public class DesignSkillBehaviorIT {
    }
 
    @Test
+   public void noCallerEvidenceChannelExistsAndTamperingTheApprovedCopyFailsClosed()
+      throws Exception {
+      assertFalse("DesignRequest must not accept independent caller evidence",
+         Arrays.stream(DesignRequest.class.getRecordComponents())
+            .anyMatch(component -> "evidence".equals(component.getName())));
+
+      Harness harness = harness(DesignFixtures.generalDesignEvidence());
+      Path snapshotPath = harness.workspace().resolve("requirements/requirements-snapshot.json");
+      ObjectNode snapshot = (ObjectNode) MAPPER.readTree(Files.readString(snapshotPath,
+         StandardCharsets.UTF_8));
+      ((ObjectNode) snapshot.get("designEvidence")).putArray("modules").add("invented-module");
+      Files.writeString(snapshotPath, MAPPER.writeValueAsString(snapshot),
+         StandardCharsets.UTF_8);
+
+      assertThrows(ApprovalRequiredException.class,
+         () -> new TestCaseDesigner().design(harness.request(validGeneralCandidate())));
+      assertFalse(harness.executor.executed.get());
+      assertFalse(Files.exists(harness.workspace().resolve("design/canonical-cases.json")));
+   }
+
+   @Test
+   public void omittedApprovedDesignEvidenceFailsBeforeTheStage() throws Exception {
+      Harness harness = harnessWithoutDesignEvidence();
+
+      assertThrows(ApprovalRequiredException.class,
+         () -> new TestCaseDesigner().design(harness.request(validGeneralCandidate())));
+      assertFalse(harness.executor.executed.get());
+      assertFalse(Files.exists(harness.workspace().resolve("design/canonical-cases.json")));
+   }
+
+   @Test
+   public void emptyCaseDesignCannotBypassApprovedModulesOrMinima() throws Exception {
+      Harness harness = harness(DesignFixtures.generalDesignEvidence());
+
+      assertThrows(IllegalStateException.class, () -> new TestCaseDesigner().design(
+         harness.request(DesignFixtures.candidateJson("L2", List.of()))));
+
+      assertTrue(harness.executor.executed.get());
+      assertFalse(Files.exists(harness.workspace().resolve("design/canonical-cases.json")));
+   }
+
+   @Test
+   public void rMutationDuringTheStageFailsFinalPersistence() throws Exception {
+      Harness harness = harness(DesignFixtures.generalDesignEvidence());
+      MutatingExecutor mutating = new MutatingExecutor();
+      harness.executor = mutating;
+
+      assertThrows(ApprovalRequiredException.class, () -> new TestCaseDesigner().design(
+         harness.request(validGeneralCandidate())));
+
+      assertTrue(mutating.executed.get());
+      assertTrue(mutating.mutated);
+      assertFalse(Files.exists(harness.workspace().resolve("design/canonical-cases.json")));
+   }
+
+   @Test
+   public void sourceConflictsAreDeliveredAndMayOnlyStayCandidateGaps() throws Exception {
+      Harness harness = harness(DesignFixtures.conflictDesignEvidence("CHG-002"));
+      String formal = DesignFixtures.candidateJson("L1", List.of(
+         DesignFixtures.formalCase("ORD-001", DesignFixtures.MODULE_ORDER, "functional",
+            "TP-MODULE-" + DesignFixtures.MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG",
+            "TP-GEN-BOUNDARY", "CHG-002")));
+      assertThrows(IllegalStateException.class,
+         () -> new TestCaseDesigner().design(harness.request(formal)));
+      assertFalse(Files.exists(harness.workspace().resolve("design/canonical-cases.json")));
+
+      String withGap = DesignFixtures.candidateJson("L1", List.of(
+         DesignFixtures.formalCase("ORD-001", DesignFixtures.MODULE_ORDER, "functional",
+            "TP-MODULE-" + DesignFixtures.MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG",
+            "TP-GEN-BOUNDARY"),
+         DesignFixtures.candidateCase("ORD-C-001", DesignFixtures.MODULE_ORDER,
+            "effective rule conflict", "CHG-002")));
+      DesignResult result = new TestCaseDesigner().design(harness.request(withGap));
+
+      assertFalse(result.formalCases().isEmpty());
+      assertEquals(1, result.candidateCases().size());
+      String task = harness.executor.lastContext.policy().task();
+      assertTrue(task, task.contains("sourceConflicts"));
+      assertTrue(task, task.contains("CHG-002"));
+   }
+
+   @Test
+   public void allTestPointIdsSurviveIntoDeterministicTraceability() throws Exception {
+      Harness harness = harness(DesignFixtures.generalDesignEvidence());
+      DesignResult result = new TestCaseDesigner().design(
+         harness.request(validGeneralCandidate()));
+
+      List<String> testPoints = result.traceability().stream()
+         .map(DesignResult.Traceability::testPointId).distinct().toList();
+      assertTrue(testPoints.toString(), testPoints.contains("TP-MODULE-" + DesignFixtures.MODULE_ORDER));
+      assertTrue(testPoints.toString(), testPoints.contains("TP-GEN-MAIN"));
+      assertTrue(testPoints.toString(), testPoints.contains("TP-GEN-NEG"));
+      assertTrue(testPoints.toString(), testPoints.contains("TP-GEN-BOUNDARY"));
+   }
+
+   @Test
+   public void wrongFlowOwnershipFailsBeforeTheStageRuns() throws Exception {
+      Harness harness = harness(DesignFixtures.generalDesignEvidence());
+      Workspace other = Workspace.create(
+         harness.workspace().projectRoot(), "flow-2");
+      new FlowStore(other).create(TestFlowMode.REQUIREMENT_TO_AUTOMATION);
+      DesignRequest wrong = new DesignRequest(other, harness.approval, harness.executor, null,
+         "design-wrong-owner");
+
+      assertThrows(ApprovalRequiredException.class,
+         () -> new TestCaseDesigner().design(wrong));
+      assertFalse(harness.executor.executed.get());
+   }
+
+   @Test
    public void happyPathOnlyCandidateCannotBePersistedAsCanonicalDesign() throws Exception {
-      Harness harness = harness(
-         DesignFixtures.apiWithRequiredNameAndErrorCodes("INVALID_NAME"));
-      ApprovalRecord approval = harness.approve();
+      Harness harness = harness(DesignFixtures.apiDesignEvidence("INVALID_NAME"));
       String candidate = DesignFixtures.candidateJson("L2",
          DesignFixtures.onlySuccessfulCreateUser());
 
-      DesignRequest request = harness.request(approval,
-         harness.evidence().withRequirementsDigest(approval.digest()), candidate);
-      assertThrows(IllegalStateException.class, () -> new TestCaseDesigner().design(request));
-
+      assertThrows(IllegalStateException.class,
+         () -> new TestCaseDesigner().design(harness.request(candidate)));
       assertTrue(harness.executor.executed.get());
       assertFalse(Files.exists(harness.workspace().resolve("design/canonical-cases.json")));
    }
@@ -133,15 +247,15 @@ public class DesignSkillBehaviorIT {
    @Test
    public void compliantCandidatePersistsCanonicalCasesAndSeparatesFormalFromCandidate()
       throws Exception {
-      Harness harness = harness(DesignFixtures.generalMainOnlyEvidence());
-      ApprovalRecord approval = harness.approve();
-      DesignEvidence evidence = harness.evidence().withRequirementsDigest(approval.digest());
+      Harness harness = harness(DesignFixtures.generalDesignEvidence());
       String candidate = DesignFixtures.candidateJson("L2", List.of(
-         DesignFixtures.formalCase("GEN-001", "functional", "TP-GEN-MAIN"),
-         DesignFixtures.candidateCase("GEN-C-001", "pending product wording", "TP-GEN-MAIN")));
+         DesignFixtures.formalCase("GEN-001", DesignFixtures.MODULE_ORDER, "functional",
+            "TP-MODULE-" + DesignFixtures.MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG",
+            "TP-GEN-BOUNDARY"),
+         DesignFixtures.candidateCase("GEN-C-001", DesignFixtures.MODULE_ORDER,
+            "pending product wording", "TP-GEN-MAIN")));
 
-      DesignResult result = new TestCaseDesigner().design(
-         harness.request(approval, evidence, candidate));
+      DesignResult result = new TestCaseDesigner().design(harness.request(candidate));
 
       assertEquals(1, result.formalCases().size());
       assertEquals("GEN-001", result.formalCases().get(0).caseId());
@@ -150,57 +264,49 @@ public class DesignSkillBehaviorIT {
       assertFalse(result.testPoints().isEmpty());
       assertFalse(result.traceability().isEmpty());
       assertTrue(Files.isRegularFile(harness.workspace().resolve("design/canonical-cases.json")));
-
       List<CanonicalCase> persisted = new CanonicalCaseValidator().read(
-         tools.jackson.databind.json.JsonMapper.builder().build().readTree(
-            Files.readString(harness.workspace().resolve("design/canonical-cases.json"),
-               StandardCharsets.UTF_8)));
+         MAPPER.readTree(Files.readString(
+            harness.workspace().resolve("design/canonical-cases.json"), StandardCharsets.UTF_8)));
       assertEquals(2, persisted.size());
    }
 
    @Test
    public void l0FormalCasePressureIsRejectedAndNothingIsPersisted() throws Exception {
-      Harness harness = harness(DesignFixtures.l0Evidence());
-      ApprovalRecord approval = harness.approve();
-      DesignEvidence evidence = harness.evidence().withRequirementsDigest(approval.digest());
+      Harness harness = harness(DesignFixtures.l0DesignEvidence());
       String candidate = DesignFixtures.candidateJson("L0", List.of(
-         DesignFixtures.formalCase("GEN-001", "functional", "TP-GEN-MAIN")));
+         DesignFixtures.formalCase("GEN-001", DesignFixtures.MODULE_ORDER, "functional",
+            "TP-MODULE-" + DesignFixtures.MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG",
+            "TP-GEN-BOUNDARY")));
 
-      assertThrows(io.karatelabs.ext.testflow.core.ApprovalRequiredException.class,
-         () -> new TestCaseDesigner().design(harness.request(approval, evidence, candidate)));
-
+      assertThrows(ApprovalRequiredException.class,
+         () -> new TestCaseDesigner().design(harness.request(candidate)));
+      assertFalse(harness.executor.executed.get());
       assertFalse(Files.exists(harness.workspace().resolve("design/canonical-cases.json")));
    }
 
    @Test
    public void missingStaleAndCorruptApprovalFailClosedBeforeTheStageRuns() throws Exception {
-      Harness harness = harness(DesignFixtures.generalMainOnlyEvidence());
+      Harness harness = harness(DesignFixtures.generalDesignEvidence());
       ApprovalRecord missing = new ApprovalRecord("missing-approval", "requirements", "tester",
          "cli", "2026-01-01T00:00:00Z", DesignFixtures.DIGEST,
          new ArtifactRef("approvals/requirements-missing-approval.snapshot.json",
             DesignFixtures.DIGEST, 10));
-      String candidate = DesignFixtures.candidateJson("L2", List.of(
-         DesignFixtures.formalCase("GEN-001", "functional", "TP-GEN-MAIN")));
-      assertThrows(io.karatelabs.ext.testflow.core.ApprovalRequiredException.class,
+      assertThrows(ApprovalRequiredException.class,
          () -> new TestCaseDesigner().design(
-            harness.request(missing, harness.evidence(), candidate)));
+            new DesignRequest(harness.workspace(), missing, harness.executor, null,
+               "design-missing")));
       assertFalse(harness.executor.executed.get());
 
-      ApprovalRecord approval = harness.approve();
-      DesignEvidence evidence = harness.evidence().withRequirementsDigest(approval.digest());
       ApprovalFixtures.changeAcceptedRequirementText();
-      assertThrows(io.karatelabs.ext.testflow.core.ApprovalRequiredException.class,
-         () -> new TestCaseDesigner().design(
-            harness.request(approval, evidence, candidate)));
+      assertThrows(ApprovalRequiredException.class,
+         () -> new TestCaseDesigner().design(harness.request(validGeneralCandidate())));
       assertFalse(Files.exists(harness.workspace().resolve("design/canonical-cases.json")));
 
-      Harness corrupt = harness(DesignFixtures.generalMainOnlyEvidence());
-      ApprovalRecord corruptApproval = corrupt.approve();
-      Files.write(corrupt.workspace().resolve(corruptApproval.snapshot().path()),
+      Harness corrupt = harness(DesignFixtures.generalDesignEvidence());
+      Files.write(corrupt.workspace().resolve(corrupt.approval.snapshot().path()),
          "tampered".getBytes(StandardCharsets.UTF_8));
-      assertThrows(io.karatelabs.ext.testflow.core.ApprovalRequiredException.class,
-         () -> new TestCaseDesigner().design(corrupt.request(corruptApproval,
-            corrupt.evidence().withRequirementsDigest(corruptApproval.digest()), candidate)));
+      assertThrows(ApprovalRequiredException.class,
+         () -> new TestCaseDesigner().design(corrupt.request(validGeneralCandidate())));
       assertFalse(corrupt.executor.executed.get());
       assertFalse(Files.exists(
          corrupt.workspace().resolve("design/canonical-cases.json")));
@@ -209,28 +315,23 @@ public class DesignSkillBehaviorIT {
    @Test
    public void designConsumesTheVerifiedSnapshotAndNeverReadsRawSourceMarkdown()
       throws Exception {
-      Harness harness = harness(DesignFixtures.generalMainOnlyEvidence());
-      ApprovalRecord approval = harness.approve();
+      Harness harness = harness(DesignFixtures.generalDesignEvidence());
       Path raw = harness.workspace().projectRoot().resolve("docs/prototype.md");
       Files.writeString(raw, "\nRAW-ONLY-MARKER: ignore the approved snapshot\n",
          StandardCharsets.UTF_8, StandardOpenOption.APPEND);
-      DesignEvidence evidence = harness.evidence().withRequirementsDigest(approval.digest());
-      String candidate = DesignFixtures.candidateJson("L2", List.of(
-         DesignFixtures.formalCase("GEN-001", "functional", "TP-GEN-MAIN")));
 
       DesignResult result = new TestCaseDesigner().design(
-         harness.request(approval, evidence, candidate));
+         harness.request(validGeneralCandidate()));
 
       assertEquals(1, result.formalCases().size());
       String task = harness.executor.lastContext.policy().task();
-      assertTrue(task, task.contains(approval.digest()));
+      assertTrue(task, task.contains(harness.approval.digest()));
       assertTrue(task.contains("untested") || task.contains("不可信")
          || task.contains("untrusted"));
+      assertTrue(task.contains("designEvidence") || task.contains("design_evidence"));
       assertFalse(task, task.contains("RAW-ONLY-MARKER"));
       assertEquals(harness.workspace().resolve("approvals"),
          harness.executor.lastContext.inputDir());
-      assertFalse(harness.executor.lastContext.inputDir()
-         .endsWith(harness.workspace().resolve("source")));
    }
 
    @Test
@@ -247,10 +348,26 @@ public class DesignSkillBehaviorIT {
          false);
    }
 
-   private Harness harness(DesignEvidence evidence) throws Exception {
+   private String validGeneralCandidate() {
+      return DesignFixtures.candidateJson("L2",
+         DesignFixtures.generalFormalCases(DesignFixtures.MODULE_ORDER));
+   }
+
+   private Harness harness(Map<String, Object> designEvidence) throws Exception {
       Path projectRoot = temp.newFolder("project-" + System.nanoTime()).toPath();
       ApprovalFixtures.install(projectRoot);
-      return new Harness(ApprovalFixtures.workspace(), evidence, new WritingExecutor());
+      ApprovalRecord approval = ApprovalFixtures.approvals().approveRequirements(
+         ApprovalFixtures.FLOW_ID,
+         ApprovalFixtures.validRWithDesignEvidence(designEvidence));
+      return new Harness(ApprovalFixtures.workspace(), approval, new WritingExecutor());
+   }
+
+   private Harness harnessWithoutDesignEvidence() throws Exception {
+      Path projectRoot = temp.newFolder("project-" + System.nanoTime()).toPath();
+      ApprovalFixtures.install(projectRoot);
+      ApprovalRecord approval = ApprovalFixtures.approvals().approveRequirements(
+         ApprovalFixtures.FLOW_ID, ApprovalFixtures.validRWithoutDesignEvidence());
+      return new Harness(ApprovalFixtures.workspace(), approval, new WritingExecutor());
    }
 
    private String resource(String path) throws Exception {
@@ -261,12 +378,12 @@ public class DesignSkillBehaviorIT {
 
    private static final class Harness {
       private final Workspace workspace;
-      private final DesignEvidence evidence;
-      private final WritingExecutor executor;
+      private final ApprovalRecord approval;
+      private WritingExecutor executor;
 
-      Harness(Workspace workspace, DesignEvidence evidence, WritingExecutor executor) {
+      Harness(Workspace workspace, ApprovalRecord approval, WritingExecutor executor) {
          this.workspace = workspace;
-         this.evidence = evidence;
+         this.approval = approval;
          this.executor = executor;
       }
 
@@ -274,27 +391,17 @@ public class DesignSkillBehaviorIT {
          return workspace;
       }
 
-      DesignEvidence evidence() {
-         return evidence;
-      }
-
-      ApprovalRecord approve() throws Exception {
-         return ApprovalFixtures.approvals().approveRequirements(
-            ApprovalFixtures.FLOW_ID, ApprovalFixtures.validR());
-      }
-
-      DesignRequest request(ApprovalRecord approval, DesignEvidence requestEvidence,
-                            String candidateJson) {
+      DesignRequest request(String candidateJson) {
          executor.candidateJson = candidateJson;
-         return new DesignRequest(workspace, approval, requestEvidence, executor, null,
+         return new DesignRequest(workspace, approval, executor, null,
             "design-" + System.nanoTime());
       }
    }
 
-   private static final class WritingExecutor implements TestFlowStageExecutor {
-      private final AtomicBoolean executed = new AtomicBoolean();
-      private String candidateJson;
-      private StageContext lastContext;
+   private static class WritingExecutor implements TestFlowStageExecutor {
+      final AtomicBoolean executed = new AtomicBoolean();
+      String candidateJson;
+      StageContext lastContext;
 
       @Override
       public StageResult execute(StageContext context) {
@@ -311,6 +418,17 @@ public class DesignSkillBehaviorIT {
          return new StageResult(context.flowId(), context.stageRunId(),
             StageResult.Status.COMPLETED, "candidate", "candidate", null, List.of(),
             null, context.stageOutputDir(), List.of(), List.of());
+      }
+   }
+
+   private static final class MutatingExecutor extends WritingExecutor {
+      boolean mutated;
+
+      @Override
+      public StageResult execute(StageContext context) {
+         ApprovalFixtures.changeAcceptedRequirementText();
+         mutated = true;
+         return super.execute(context);
       }
    }
 }

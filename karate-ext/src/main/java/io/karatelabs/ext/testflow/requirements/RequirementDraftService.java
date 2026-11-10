@@ -76,6 +76,7 @@ public final class RequirementDraftService {
 
       String markdown = buildMarkdown(report, confirmedItems);
       Map<String, Object> snapshot = RequirementsMarkdownParser.a(markdown).a();
+      copyDesignEvidence(report, snapshot);
       Map<String, Object> lint = lint(markdown);
       Map<String, Object> semanticReview = semanticReview();
       Map<String, Object> sourceLinks = sourceLinks(report, sourceManifest, confirmedItems);
@@ -363,6 +364,38 @@ public final class RequirementDraftService {
       artifact.put("approval", false);
       artifact.put("readiness", "not_called_before_execution");
       return artifact;
+   }
+
+   /**
+    * Copies the pre-R structured design evidence into the immutable requirements snapshot. The
+    * field is optional here (older definitions remain approvable), but when present it is hashed
+    * by the R digest and becomes the only evidence source TestCaseDesigner may use.
+    */
+   private static void copyDesignEvidence(ClarificationReport report,
+                                          Map<String, Object> snapshot) {
+      Map<String, Object> understanding = map(report.value().get("requirement_understanding"));
+      Object evidence = understanding.get("design_evidence");
+      if (evidence != null) {
+         snapshot.put("designEvidence", deepCopy(evidence));
+      }
+   }
+
+   private static Object deepCopy(Object value) {
+      if (value instanceof Map<?, ?> map) {
+         Map<String, Object> copy = new LinkedHashMap<>();
+         for (Map.Entry<?, ?> entry : map.entrySet()) {
+            copy.put(String.valueOf(entry.getKey()), deepCopy(entry.getValue()));
+         }
+         return copy;
+      }
+      if (value instanceof List<?> list) {
+         List<Object> copy = new ArrayList<>(list.size());
+         for (Object element : list) {
+            copy.add(deepCopy(element));
+         }
+         return copy;
+      }
+      return value;
    }
 
    private static List<Map<String, Object>> confirmedItems(ClarificationReport report) {

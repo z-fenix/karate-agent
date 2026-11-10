@@ -19,6 +19,34 @@ public class ClarificationValidatorTest {
    private final ClarificationValidator validator = new ClarificationValidator();
 
    @Test
+   public void designEvidenceIsOptionalButStrictlyValidatedUnderUnderstanding() {
+      assertEquals(List.of(), validator.validate(ClarificationFixtures.baseReport()));
+
+      Map<String, Object> omitted = ClarificationFixtures.baseReport();
+      ((Map<String, Object>) omitted.get("requirement_understanding")).remove("design_evidence");
+      assertEquals(List.of(), validator.validate(omitted));
+
+      Map<String, Object> emptyModules = ClarificationFixtures.baseReport();
+      Map<String, Object> evidence = (Map<String, Object>)
+         ((Map<String, Object>) emptyModules.get("requirement_understanding"))
+            .get("design_evidence");
+      evidence.put("modules", new java.util.ArrayList<>());
+      assertTrue(codes(validator.validate(emptyModules)).contains("contract.design-evidence"));
+
+      Map<String, Object> unknownKind = ClarificationFixtures.baseReport();
+      Map<String, Object> kindEvidence = (Map<String, Object>)
+         ((Map<String, Object>) unknownKind.get("requirement_understanding"))
+            .get("design_evidence");
+      ((Map<String, Object>) ((List<?>) kindEvidence.get("coverageRequirements")).get(0))
+         .put("kind", "invented.kind");
+      assertTrue(codes(validator.validate(unknownKind)).contains("contract.design-evidence"));
+
+      assertEquals(Set.of("report_meta", "admission", "requirement_understanding",
+         "confirmed_items", "excluded_items", "questions"),
+         ClarificationFixtures.baseReport().keySet());
+   }
+
+   @Test
    public void answeredP0StillBlocksUntilConfirmedWithBasis() {
       Map<String, Object> report = ClarificationFixtures.p0WithAnswer("answered", "");
       List<String> codes = codes(new ClarificationValidator().validate(report));

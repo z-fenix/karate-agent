@@ -10,7 +10,7 @@ description: "Use during the Design stage after an external R approval, to turn 
 ## 1. 输入与门禁
 
 - 设计开始前必须存在外部 R approval，且其 digest 与当前需求定义一致；缺失、过期或损坏的批准必须失败关闭，不能自行继续。
-- 只使用批准快照中的需求、验收标准、已确认答复和已接受风险/排除项。不得读取原始 Markdown 源文件、样例、PDF/DOCX 或 Pencil/.pen 文件，也不得把未批准内容加入设计。
+- 只使用批准快照中的需求、验收标准、已确认答复和已接受风险/排除项。设计所需的模块、覆盖最小项、性能目标、来源冲突和页面矩阵来自批准快照中的 `requirement_understanding.design_evidence`（由 `RequirementDraftService` 复制为 `designEvidence`）；不得自行新增、删除或改写这些证据。不得读取原始 Markdown 源文件、样例、PDF/DOCX 或 Pencil/.pen 文件，也不得把未批准内容加入设计。
 - 设计技能不批准、不恢复、不修订、不复核、不改变流程状态，不执行任意 shell/网络/数据库操作，也不创建正式运行。
 - 本技能输出的是候选 JSON；Java 会执行 canonical case 校验、模块完整性、来源/生效变更冲突和页面矩阵链接校验，全部通过后才原子落盘 `design/canonical-cases.json`。
 

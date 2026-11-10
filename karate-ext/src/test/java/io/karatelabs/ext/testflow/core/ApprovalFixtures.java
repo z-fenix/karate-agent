@@ -71,6 +71,26 @@ public final class ApprovalFixtures {
     */
    public static ApprovalRequest validR() {
       writeValidDefinition();
+      return request();
+   }
+
+   /**
+    * Writes the accepted definition with the supplied pre-R structured design evidence, then
+    * returns an R request. RequirementDraftService copies the evidence into the immutable
+    * requirements snapshot so the designer derives it from the approved R content.
+    */
+   public static ApprovalRequest validRWithDesignEvidence(Map<String, Object> designEvidence) {
+      writeValidDefinition(designEvidence, true);
+      return request();
+   }
+
+   /** Approved definition without structured design evidence; design must fail closed. */
+   public static ApprovalRequest validRWithoutDesignEvidence() {
+      writeValidDefinition(null, false);
+      return request();
+   }
+
+   private static ApprovalRequest request() {
       return new ApprovalRequest("tester", "cli", approvals.currentRequirementsDigest(FLOW_ID),
          List.of("Q002"), List.of("N001"), "accepted remaining P1 risk and exclusion");
    }
@@ -169,7 +189,25 @@ public final class ApprovalFixtures {
       writeDefinition(validReport());
    }
 
+   private static void writeValidDefinition(Map<String, Object> designEvidence, boolean include) {
+      writeDefinition(validReport(), designEvidence, include);
+   }
+
    private static void writeDefinition(Map<String, Object> reportValue) {
+      writeDefinition(reportValue, null, true);
+   }
+
+   private static void writeDefinition(Map<String, Object> reportValue,
+                                       Map<String, Object> designEvidence, boolean include) {
+      @SuppressWarnings("unchecked")
+      Map<String, Object> understanding =
+         (Map<String, Object>) reportValue.get("requirement_understanding");
+      if (include) {
+         understanding.put("design_evidence", designEvidence == null
+            ? ClarificationFixtures.designEvidence() : designEvidence);
+      } else {
+         understanding.remove("design_evidence");
+      }
       byte[] documentBytes = String.join("\n",
          "# Prototype",
          "",

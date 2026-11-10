@@ -1,5 +1,6 @@
 package io.karatelabs.ext.testflow.clarification;
 
+import io.karatelabs.ext.testflow.design.DesignEvidence;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,6 +42,9 @@ public final class ClarificationValidator {
    private static final Set<String> UNDERSTANDING_KEYS = Set.of(
       "business_goal", "roles", "entry_path", "operation_object", "main_flow",
       "success_result", "failure_result");
+   private static final Set<String> UNDERSTANDING_ALLOWED = Set.of(
+      "business_goal", "roles", "entry_path", "operation_object", "main_flow",
+      "success_result", "failure_result", "design_evidence");
    private static final Set<String> CONFIRMED_KEYS = Set.of(
       "id", "content", "source", "scope", "note");
    private static final Set<String> EXCLUDED_KEYS = Set.of(
@@ -114,9 +118,31 @@ public final class ClarificationValidator {
       if (map == null) {
          return;
       }
-      keys(map, UNDERSTANDING_KEYS, UNDERSTANDING_KEYS, "$.requirement_understanding", issues);
+      keys(map, UNDERSTANDING_KEYS, UNDERSTANDING_ALLOWED, "$.requirement_understanding",
+         issues);
       for (String key : UNDERSTANDING_KEYS) {
          requiredString(map, key, "$.requirement_understanding." + key, issues);
+      }
+      validateDesignEvidence(map.get("design_evidence"),
+         "$.requirement_understanding.design_evidence", issues);
+   }
+
+   /**
+    * The optional pre-R structured evidence is untrusted candidate data; it becomes authoritative
+    * only through the external R approval. When present it must still satisfy the complete
+    * structured-evidence contract, because an empty or partial payload must not become a later
+    * coverage bypass.
+    */
+   private void validateDesignEvidence(Object value, String path, List<ClarificationIssue> issues) {
+      if (value == null) {
+         return;
+      }
+      if (!(value instanceof Map<?, ?> map)) {
+         issues.add(ClarificationIssue.at("contract.type", path, "expected a JSON object"));
+         return;
+      }
+      for (String error : DesignEvidence.validateMap(cast(map))) {
+         issues.add(ClarificationIssue.at("contract.design-evidence", path, error));
       }
    }
 

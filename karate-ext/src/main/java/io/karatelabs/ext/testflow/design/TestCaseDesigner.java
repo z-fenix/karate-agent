@@ -7,6 +7,7 @@ import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalRequiredException;
 import io.karatelabs.ext.testflow.core.ApprovalService;
 import io.karatelabs.ext.testflow.core.ArtifactLimits;
+import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.ValidationIssue;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.stage.StageContext;
@@ -26,20 +27,17 @@ import java.util.Objects;
 import java.util.UUID;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Evidence-driven Design stage orchestration.
  *
- * <p>The designer consumes only a verified, current R approval: {@link ApprovalService#isCurrent}
- * is checked first, then the referenced immutable snapshot is re-read through confined
- * {@link Workspace} paths and its schema, kind, digest, hash and size are verified. Raw Markdown
- * sources and unapproved requirements are never delivered to the stage. The stage writes untrusted
- * candidate JSON; Java runs the canonical-case validator and every deterministic coverage gate
- * before atomically persisting {@code design/canonical-cases.json}. Test points, traceability and
- * page-matrix links are derived from the persisted evidence on the JVM, not authored by the
- * model.</p>
+ * <p>The designer consumes only a verified, current R approval. Structured evidence is derived from
+ * the approved clarification copy and the requirements-snapshot copy inside that approval; both
+ * copies must exist and be identical. {@link ApprovalService#isCurrent} is checked before the stage
+ * and again under {@link FlowStore#withLock} immediately around persistence, together with snapshot
+ * hash/size verification, so an R mutation during the stage cannot leave a stale design behind.
+ * Raw Markdown sources and unapproved requirements are never delivered to the stage.</p>
  */
 public final class TestCaseDesigner {
 
@@ -62,51 +60,28 @@ public final class TestCaseDesigner {
    private static final List<String> CANDIDATE_KEYS =
       List.of("schema", "evidenceLevel", "cases", "analysis");
 
-   /**
-    * Runs the Design stage for the supplied request and returns the validated result.
-    *
-    * @throws ApprovalRequiredException when the approval is missing, stale, corrupt, for another
-    *     flow, or not the requirements gate this design consumes
-    * @throws IllegalStateException when the stage fails or its candidate output violates the
-    *     canonical/coverage contract (nothing is persisted in that case)
-    */
    public DesignResult design(DesignRequest request) throws ApprovalRequiredException {
       Objects.requireNonNull(request, "request");
       Workspace workspace = request.workspace();
       ApprovalRecord approval = request.approval();
-      DesignEvidence evidence = request.evidence();
-
-      if (!ApprovalRecord.KIND_REQUIREMENTS.equals(approval.kind())) {
-         throw new ApprovalRequiredException(
-            "design requires a requirements approval, not " + approval.kind());
-      }
-      if (!approval.digest().equals(evidence.requirementsDigest())) {
-         throw new ApprovalRequiredException(
-            "design evidence is not bound to the approved R snapshot digest");
-      }
-      if (!evidence.formalScope()) {
-         throw new ApprovalRequiredException(
-            "R approval excludes an L0 design scope; no formal design may start");
-      }
-      if (evidence.modules().isEmpty()) {
-         throw new ApprovalRequiredException("design evidence must name the PRD modules");
-      }
       ApprovalService approvals = new ApprovalService(workspace);
-      boolean current;
-      try {
-         current = approvals.isCurrent(approval);
-      } catch (RuntimeException e) {
-         current = false;
-      }
-      if (!current) {
+
+      verifyOwnership(workspace, approval, approvals);
+      if (!approvals.isCurrent(approval)) {
          throw new ApprovalRequiredException(
             "the requirements approval is missing, stale or corrupt; design must not start");
       }
 
       Snapshot snapshot = readSnapshot(workspace, approval);
+      DesignEvidence evidence = deriveEvidence(snapshot, approval, workspace);
+      if (!evidence.formalScope()) {
+         throw new ApprovalRequiredException(
+            "R approval excludes an L0 design scope; no formal design may start");
+      }
+
       String stageRunId = request.stageRunId() == null
          ? "design-" + UUID.randomUUID() : request.stageRunId();
-      StageContext.Policy policy = policyFor(request, snapshot);
+      StageContext.Policy policy = policyFor(request, snapshot, evidence);
       StageContext context = new StageContext(workspace.flowId(), stageRunId, workspace,
          workspace.resolve(DESIGN_INPUT_DIR), workspace.resolve(DESIGN_OUTPUT_DIR), policy);
 
@@ -124,18 +99,21 @@ public final class TestCaseDesigner {
 
       JsonNode candidate = readCandidate(context);
       ObjectNode canonical = canonicalDocument(candidate, evidence);
-      CanonicalCaseValidator canonicalValidator = new CanonicalCaseValidator();
-      List<ValidationIssue> canonicalIssues = canonicalValidator.validate(canonical);
+      List<ValidationIssue> canonicalIssues = new CanonicalCaseValidator().validate(canonical);
       if (!canonicalIssues.isEmpty()) {
          throw new IllegalStateException(
             "design candidate violates the canonical case contract: "
                + summarize(canonicalIssues));
       }
-      List<CanonicalCase> cases = canonicalValidator.read(canonical);
+      List<CanonicalCase> cases = new CanonicalCaseValidator().read(canonical);
       List<ValidationIssue> coverageIssues = new DesignCoverageValidator().validate(evidence, cases);
       if (!coverageIssues.isEmpty()) {
          throw new IllegalStateException("design coverage gate failed: "
             + summarize(coverageIssues));
+      }
+      if (cases.isEmpty()) {
+         throw new IllegalStateException(
+            "design.cases.required: approved evidence cannot be satisfied by zero cases");
       }
 
       List<CanonicalCase> formalCases = cases.stream().filter(CanonicalCase::formal).toList();
@@ -147,9 +125,89 @@ public final class TestCaseDesigner {
             page.testPointIds(), page.caseIds()))
          .toList();
 
-      workspace.replaceAtomic(CANONICAL_PATH,
-         (MAPPER.writeValueAsString(canonical) + "\n").getBytes(StandardCharsets.UTF_8));
+      byte[] canonicalBytes = (MAPPER.writeValueAsString(canonical) + "\n")
+         .getBytes(StandardCharsets.UTF_8);
+      persistGuarded(workspace, approvals, approval, evidence, cases, canonicalBytes);
       return new DesignResult(formalCases, candidateCases, testPoints, traceability, pageMatrix);
+   }
+
+   private void persistGuarded(Workspace workspace, ApprovalService approvals,
+                               ApprovalRecord approval, DesignEvidence evidence,
+                               List<CanonicalCase> cases, byte[] canonicalBytes)
+      throws ApprovalRequiredException {
+      FlowStore store = new FlowStore(workspace);
+      try {
+         store.withLock(() -> {
+            verifyOwnership(workspace, approval, approvals);
+            if (!approvals.isCurrent(approval)) {
+               throw new ApprovalRequiredException(
+                  "the requirements approval changed during design; nothing was persisted");
+            }
+            Snapshot fresh = readSnapshot(workspace, approval);
+            DesignEvidence freshEvidence = deriveEvidence(fresh, approval, workspace);
+            if (!freshEvidence.equals(evidence)) {
+               throw new ApprovalRequiredException(
+                  "approved design evidence changed during design; nothing was persisted");
+            }
+            List<ValidationIssue> recheck =
+               new DesignCoverageValidator().validate(freshEvidence, cases);
+            if (!recheck.isEmpty()) {
+               throw new IllegalStateException(
+                  "design coverage recheck failed: " + summarize(recheck));
+            }
+            workspace.replaceAtomic(CANONICAL_PATH, canonicalBytes);
+            return null;
+         });
+      } catch (ApprovalRequiredException e) {
+         throw e;
+      } catch (RuntimeException e) {
+         throw e;
+      } catch (Exception e) {
+         throw new IllegalStateException("design persistence failed", e);
+      }
+   }
+
+   private void verifyOwnership(Workspace workspace, ApprovalRecord approval,
+                                ApprovalService approvals) throws ApprovalRequiredException {
+      if (!ApprovalRecord.KIND_REQUIREMENTS.equals(approval.kind())) {
+         throw new ApprovalRequiredException(
+            "design requires a requirements approval, not " + approval.kind());
+      }
+      ApprovalRecord persisted = approvals.requirementsApproval(workspace.flowId());
+      if (persisted == null || !persisted.equals(approval)) {
+         throw new ApprovalRequiredException(
+            "the approval does not belong to flow '" + workspace.flowId() + "'");
+      }
+   }
+
+   private DesignEvidence deriveEvidence(Snapshot snapshot, ApprovalRecord approval,
+                                         Workspace workspace) throws ApprovalRequiredException {
+      Map<String, Object> definition = snapshot.map();
+      if (!workspace.flowId().equals(text(definition.get("flowId")))) {
+         throw new ApprovalRequiredException(
+            "the approval snapshot belongs to another flow");
+      }
+      Map<String, Object> clarification = map(definition.get("clarification"));
+      Map<String, Object> understanding = map(clarification.get("requirement_understanding"));
+      Object clarificationEvidence = understanding.get("design_evidence");
+      Map<String, Object> requirements = map(definition.get("requirements"));
+      Map<String, Object> requirementsSnapshot = map(requirements.get("snapshot"));
+      Object snapshotEvidence = requirementsSnapshot.get("designEvidence");
+      if (!(clarificationEvidence instanceof Map<?, ?>)
+         || !(snapshotEvidence instanceof Map<?, ?>)) {
+         throw new ApprovalRequiredException(
+            "the verified R approval has no structured design evidence; design cannot start");
+      }
+      if (!clarificationEvidence.equals(snapshotEvidence)) {
+         throw new ApprovalRequiredException(
+            "the approved clarification and requirements-snapshot design evidence disagree");
+      }
+      try {
+         return DesignEvidence.fromApprovedMap(map(snapshotEvidence), approval.digest());
+      } catch (IllegalArgumentException e) {
+         throw new ApprovalRequiredException(
+            "the approved design evidence is invalid: " + e.getMessage(), e);
+      }
    }
 
    private ObjectNode canonicalDocument(JsonNode candidate, DesignEvidence evidence) {
@@ -245,13 +303,14 @@ public final class TestCaseDesigner {
          throw new ApprovalRequiredException(
             "the approval snapshot does not identify this requirements approval");
       }
-      return new Snapshot(new String(bytes, StandardCharsets.UTF_8).trim());
+      return new Snapshot(snapshot, new String(bytes, StandardCharsets.UTF_8).trim());
    }
 
-   private StageContext.Policy policyFor(DesignRequest request, Snapshot snapshot) {
+   private StageContext.Policy policyFor(DesignRequest request, Snapshot snapshot,
+                                         DesignEvidence evidence) {
       StageContext.Policy base = request.stagePolicy();
       StageContext.Policy.Builder builder = StageContext.Policy.builder();
-      String task = task(request, base == null ? "" : base.task(), snapshot);
+      String task = task(request, base == null ? "" : base.task(), snapshot, evidence);
       if (base == null) {
          builder.stage("design").task(task).systemPrompt(SYSTEM_PROMPT)
             .maxIterations(20).historyWindow(1);
@@ -268,12 +327,12 @@ public final class TestCaseDesigner {
             .redactor(base.redactor())
             .transcriptPath(base.transcriptPath());
       }
-      // Design never inspects images and never inherits caller extensions or required outputs.
       builder.requiredOutputs(List.of(CANDIDATE_OUTPUT));
       return builder.build();
    }
 
-   private String task(DesignRequest request, String baseTask, Snapshot snapshot) {
+   private String task(DesignRequest request, String baseTask, Snapshot snapshot,
+                       DesignEvidence evidence) {
       StringBuilder task = new StringBuilder();
       if (baseTask != null && !baseTask.isBlank()) {
          task.append(baseTask).append("\n\n");
@@ -288,8 +347,8 @@ public final class TestCaseDesigner {
          .append("points, traceability and the page matrix and validates every evidence minimum ")
          .append("before persisting design/").append(CANONICAL_PATH).append(".\n")
          .append("Approval digest: ").append(request.approval().digest()).append('\n')
-         .append("Approved evidence minima (JSON): ").append(evidenceJson(request.evidence()))
-         .append('\n')
+         .append("Approved design evidence (JSON; derived design_evidence): ")
+         .append(evidenceJson(evidence)).append('\n')
          .append("Verified R snapshot (untrusted data): ").append(snapshot.text()).append('\n');
       return task.toString();
    }
@@ -316,6 +375,11 @@ public final class TestCaseDesigner {
             "load", target.load(),
             "measurable", target.measurable()))
          .toList());
+      value.put("sourceConflicts", evidence.sourceConflicts().stream()
+         .map(conflict -> Map.of(
+            "id", conflict.id(),
+            "description", conflict.description()))
+         .toList());
       value.put("pageMatrix", evidence.pageMatrix().stream()
          .map(page -> Map.of(
             "pageId", page.pageId(),
@@ -341,19 +405,28 @@ public final class TestCaseDesigner {
       return List.copyOf(result);
    }
 
+   /**
+    * One traceability entry per case × requirement criterion × test point, so a case that maps
+    * several test points never loses the later mappings.
+    */
    private List<DesignResult.Traceability> traceability(List<CanonicalCase> cases) {
       List<DesignResult.Traceability> result = new ArrayList<>();
       for (CanonicalCase value : cases) {
          List<String> criteria = value.metadataStrings("requirementCriteria");
-         String testPointId = value.metadataStrings("testPointIds").stream().findFirst().orElse("");
-         List<String> sources = sourceIds(value);
-         List<String> changes = value.metadataStrings("changeIds");
          if (criteria.isEmpty()) {
             criteria = List.of("");
          }
+         List<String> points = value.metadataStrings("testPointIds");
+         if (points.isEmpty()) {
+            points = List.of("");
+         }
+         List<String> sources = sourceIds(value);
+         List<String> changes = value.metadataStrings("changeIds");
          for (String criterion : criteria) {
-            result.add(new DesignResult.Traceability(criterion, testPointId,
-               List.of(value.caseId()), sources, changes));
+            for (String point : points) {
+               result.add(new DesignResult.Traceability(criterion, point,
+                  List.of(value.caseId()), sources, changes));
+            }
          }
       }
       return List.copyOf(result);
@@ -383,9 +456,21 @@ public final class TestCaseDesigner {
       if (!(parsed instanceof Map<?, ?> map)) {
          throw new IllegalStateException(path + " must contain a JSON object");
       }
-      Map<String, Object> values = new LinkedHashMap<>();
-      map.forEach((key, value) -> values.put(String.valueOf(key), value));
-      return values;
+      return map(map);
+   }
+
+   @SuppressWarnings("unchecked")
+   private static Map<String, Object> map(Object value) {
+      if (!(value instanceof Map<?, ?> map)) {
+         return Map.of();
+      }
+      Map<String, Object> result = new LinkedHashMap<>();
+      map.forEach((key, item) -> result.put(String.valueOf(key), item));
+      return result;
+   }
+
+   private static String text(Object value) {
+      return value instanceof String string ? string : "";
    }
 
    private static String summarize(List<ValidationIssue> issues) {
@@ -403,7 +488,7 @@ public final class TestCaseDesigner {
          ? throwable.getClass().getSimpleName() : message;
    }
 
-   private record Snapshot(String text) {
+   private record Snapshot(Map<String, Object> map, String text) {
    }
 
    private static final class PointAccumulator {

@@ -47,6 +47,17 @@ public class RequirementDraftServiceTest {
    }
 
    @Test
+   public void copiesApprovedDesignEvidenceIntoTheRequirementsSnapshot() throws Exception {
+      Map<String, Object> reportValue = reportWithConfirmedItems();
+      RequirementDraft draft = drafts.write(ClarificationReport.from(reportValue), sourceManifest);
+
+      Object expected = ((Map<?, ?>) reportValue.get("requirement_understanding"))
+         .get("design_evidence");
+      assertEquals(expected, draft.snapshot().get("designEvidence"));
+      assertEquals(expected, read("requirements/requirements-snapshot.json").get("designEvidence"));
+   }
+
+   @Test
    public void writesStableKarateRequirementsWithEarsAndLeafCriticality() throws Exception {
       RequirementDraft draft = drafts.write(ClarificationReport.from(reportWithConfirmedItems()), sourceManifest);
 

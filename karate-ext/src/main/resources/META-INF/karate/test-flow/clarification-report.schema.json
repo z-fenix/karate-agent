@@ -55,7 +55,117 @@
         "operation_object": {"type": "string"},
         "main_flow": {"type": "string"},
         "success_result": {"type": "string"},
-        "failure_result": {"type": "string"}
+        "failure_result": {"type": "string"},
+        "design_evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "evidenceLevel",
+            "modules",
+            "coverageRequirements",
+            "performanceTargets",
+            "sourceConflicts",
+            "pageMatrix"
+          ],
+          "properties": {
+            "evidenceLevel": {"type": "string", "enum": ["L0", "L1", "L2"]},
+            "modules": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {"type": "string", "minLength": 1}
+            },
+            "coverageRequirements": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "kind"],
+                "properties": {
+                  "id": {"type": "string", "minLength": 1},
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "module",
+                      "general.main-flow",
+                      "general.negative",
+                      "general.boundary",
+                      "api.required-parameter",
+                      "api.optional-parameter",
+                      "api.error-code",
+                      "api.credential",
+                      "api.tenant-isolation",
+                      "api.idempotency",
+                      "api.no-dirty-data",
+                      "state.interruption",
+                      "state.backtracking"
+                    ]
+                  },
+                  "value": {"type": "string"},
+                  "description": {"type": "string"}
+                }
+              }
+            },
+            "performanceTargets": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "scenario",
+                  "metric",
+                  "threshold",
+                  "environment",
+                  "passCriteria",
+                  "load"
+                ],
+                "properties": {
+                  "id": {"type": "string", "minLength": 1},
+                  "scenario": {"type": "string"},
+                  "metric": {"type": "string"},
+                  "threshold": {"type": "string"},
+                  "environment": {"type": "string"},
+                  "passCriteria": {"type": "string"},
+                  "load": {"type": "string"}
+                }
+              }
+            },
+            "sourceConflicts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "description"],
+                "properties": {
+                  "id": {"type": "string", "minLength": 1},
+                  "description": {"type": "string"}
+                }
+              }
+            },
+            "pageMatrix": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["pageId", "module", "testPointIds", "caseIds"],
+                "properties": {
+                  "pageId": {"type": "string", "minLength": 1},
+                  "module": {"type": "string", "minLength": 1},
+                  "testPointIds": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1}
+                  },
+                  "caseIds": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1}
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "confirmed_items": {

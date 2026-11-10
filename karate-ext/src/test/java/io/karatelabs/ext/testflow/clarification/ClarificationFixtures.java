@@ -134,7 +134,40 @@ public final class ClarificationFixtures {
       understanding.put("main_flow", "查询订单并执行删除");
       understanding.put("success_result", "订单状态更新且审计留痕");
       understanding.put("failure_result", "提示原因且不改变数据");
+      understanding.put("design_evidence", designEvidence());
       return understanding;
+   }
+
+   /**
+    * Structured design evidence extracted before R. It is untrusted candidate data until the
+    * human R approval copies it into the immutable requirements snapshot. General methods are
+    * always required, and each module declares its own coverage minimum.
+    */
+   public static Map<String, Object> designEvidence() {
+      Map<String, Object> evidence = new LinkedHashMap<>();
+      evidence.put("evidenceLevel", "L2");
+      evidence.put("modules", new ArrayList<>(List.of("订单管理")));
+      List<Map<String, Object>> coverage = new ArrayList<>();
+      coverage.add(coverage("TP-MODULE-订单管理", "module", "订单管理",
+         "complete PRD module extraction"));
+      coverage.add(coverage("TP-GEN-MAIN", "general.main-flow", "", "positive main flow"));
+      coverage.add(coverage("TP-GEN-NEG", "general.negative", "", "negative and exceptional"));
+      coverage.add(coverage("TP-GEN-BOUNDARY", "general.boundary", "", "boundary and equivalence"));
+      evidence.put("coverageRequirements", coverage);
+      evidence.put("performanceTargets", new ArrayList<>());
+      evidence.put("sourceConflicts", new ArrayList<>());
+      evidence.put("pageMatrix", new ArrayList<>());
+      return evidence;
+   }
+
+   public static Map<String, Object> coverage(String id, String kind, String value,
+                                              String description) {
+      Map<String, Object> coverage = new LinkedHashMap<>();
+      coverage.put("id", id);
+      coverage.put("kind", kind);
+      coverage.put("value", value);
+      coverage.put("description", description);
+      return coverage;
    }
 
    public static Map<String, Object> confirmedItem(String id, String content, String source,
