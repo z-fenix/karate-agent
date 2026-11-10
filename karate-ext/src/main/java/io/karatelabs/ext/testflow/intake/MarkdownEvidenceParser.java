@@ -51,7 +51,9 @@ public final class MarkdownEvidenceParser {
 
    private final Path projectRoot;
    private final ArtifactLimits limits;
-   private final Map<EvidenceReference.State, Integer> counters = new java.util.EnumMap<>(
+   private int remoteCounter;
+   private int readableCounter;
+   private final Map<EvidenceReference.State, Integer> gapCounters = new java.util.EnumMap<>(
       EvidenceReference.State.class);
 
    public MarkdownEvidenceParser(Path projectRoot, ArtifactLimits limits) {
@@ -309,11 +311,11 @@ public final class MarkdownEvidenceParser {
          case UNKNOWN:
             return reference(EvidenceReference.State.UNSUPPORTED, documentPath, raw, section, display,
                resolvedPath, false, null, sha256, (long) bytes.length, null, null,
-               "unrecognized image media type; only PNG and JPEG are inspected");
+               "unrecognized image media type; only PNG and JPEG are supported for visual inspection");
          case GIF:
             return reference(EvidenceReference.State.UNSUPPORTED, documentPath, raw, section, display,
                resolvedPath, false, "image/gif", sha256, (long) bytes.length, null, null,
-               "image format gif is not supported; only PNG and JPEG are inspected");
+               "image format gif is not supported; only PNG and JPEG are supported for visual inspection");
          case PNG:
          case JPEG:
             long pixels = (long) image.width() * image.height();
@@ -323,10 +325,10 @@ public final class MarkdownEvidenceParser {
                   image.width(), image.height(),
                   "image exceeds the pixel limit: " + pixels + " > " + limits.maxImagePixels());
             }
-            return new EvidenceReference(nextId(EvidenceReference.State.INSPECTED),
-               EvidenceReference.State.INSPECTED, documentPath, raw.line(), section, raw.altText(),
-               display, resolvedPath, false, image.mediaType(), sha256, (long) bytes.length,
-               image.width(), image.height(), null);
+            return new EvidenceReference(nextId(EvidenceReference.State.PENDING_INSPECTION),
+               EvidenceReference.State.PENDING_INSPECTION, documentPath, raw.line(), section,
+               raw.altText(), display, resolvedPath, false, image.mediaType(), sha256,
+               (long) bytes.length, image.width(), image.height(), null);
          default:
             throw new IllegalStateException("unexpected image kind: " + image.kind());
       }
@@ -343,7 +345,14 @@ public final class MarkdownEvidenceParser {
    }
 
    private String nextId(EvidenceReference.State state) {
-      int next = counters.merge(state, 1, Integer::sum);
+      if (state == EvidenceReference.State.REMOTE) {
+         return "EV-REMOTE-" + String.format(Locale.ROOT, "%03d", ++remoteCounter);
+      }
+      if (state == EvidenceReference.State.PENDING_INSPECTION
+         || state == EvidenceReference.State.INSPECTED) {
+         return "EV-" + String.format(Locale.ROOT, "%03d", ++readableCounter);
+      }
+      int next = gapCounters.merge(state, 1, Integer::sum);
       return "EV-" + state.name() + "-" + String.format(Locale.ROOT, "%03d", next);
    }
 

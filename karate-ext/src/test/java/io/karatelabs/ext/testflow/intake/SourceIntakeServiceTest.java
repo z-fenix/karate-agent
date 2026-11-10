@@ -67,8 +67,8 @@ public class SourceIntakeServiceTest {
 
       assertEquals(IntakeResult.Status.READY, result.status());
       assertEquals(Set.of("remote", "missing", "unsupported", "unreadable"), result.evidenceGapKinds());
+      assertEquals(Set.of(), result.inspectedEvidenceIds());
       assertFalse(result.inspectedEvidenceIds().contains("EV-REMOTE-001"));
-      assertEquals(Set.of("EV-INSPECTED-001"), result.inspectedEvidenceIds());
       assertEquals(Set.of(
          "EV-REMOTE-001",
          "EV-MISSING-001",
@@ -85,10 +85,50 @@ public class SourceIntakeServiceTest {
       assertNull(remote.sha256());
       assertTrue(remote.reason().contains("never fetched"));
 
+      EvidenceReference local = result.evidenceManifest().byId("EV-001");
+      assertNotNull(local);
+      assertEquals(EvidenceReference.State.PENDING_INSPECTION, local.state());
+      assertEquals("docs/images/home.png", local.resolvedPath());
+
       EvidenceReference symlink = result.evidenceManifest().byId("EV-UNREADABLE-001");
       assertNotNull(symlink);
       assertTrue(symlink.reason().contains("symbolic link"));
       assertEquals(5, result.evidenceManifest().evidence().size());
+   }
+
+   @Test
+   public void readableImagesRemainPendingVisualInspection() throws Exception {
+      IntakeFixtures.write(projectRoot, "docs/readable.md", String.join("\n",
+         "# Readable",
+         "## Page",
+         "![png](one.png)",
+         "![jpeg](two.jpeg)"));
+      IntakeFixtures.writeBytes(projectRoot, "docs/one.png", IntakeFixtures.png(2, 2));
+      IntakeFixtures.writeBytes(projectRoot, "docs/two.jpeg", IntakeFixtures.jpeg(3, 4));
+
+      IntakeResult result = intake.intake(IntakeRequest.documents(Path.of("docs/readable.md")));
+
+      assertEquals(IntakeResult.Status.READY, result.status());
+      assertEquals(Set.of(), result.evidenceGapKinds());
+      assertEquals(Set.of(), result.inspectedEvidenceIds());
+      assertEquals(List.of("EV-001", "EV-002"), result.evidenceManifest().evidence().stream()
+         .map(EvidenceReference::evidenceId).toList());
+      assertTrue(result.evidenceManifest().evidence().stream()
+         .allMatch(reference -> reference.state() == EvidenceReference.State.PENDING_INSPECTION));
+      assertEquals("image/png", result.evidenceManifest().evidence().get(0).mediaType());
+      assertEquals("image/jpeg", result.evidenceManifest().evidence().get(1).mediaType());
+
+      JsonNode evidenceManifest = readJson("source/evidence-manifest.json");
+      assertEquals("pending_inspection",
+         evidenceManifest.path("evidence").get(0).path("state").asText());
+      assertEquals("EV-001", evidenceManifest.path("evidence").get(0).path("evidenceId").asText());
+      assertEquals("pending_inspection",
+         evidenceManifest.path("evidence").get(1).path("state").asText());
+
+      JsonNode matrix = readJson("source/prototype-page-matrix.json");
+      assertEquals(List.of("EV-001", "EV-002"),
+         matrix.path("pages").get(0).path("variants").get(0)
+            .path("visual").path("evidenceIds").valueStream().map(JsonNode::asText).toList());
    }
 
    @Test
@@ -127,6 +167,8 @@ public class SourceIntakeServiceTest {
       assertEquals(documentBytes.length, document.size());
 
       EvidenceReference home = result.evidenceManifest().evidence().get(0);
+      assertEquals("EV-001", home.evidenceId());
+      assertEquals(EvidenceReference.State.PENDING_INSPECTION, home.state());
       assertEquals("docs/images/home.png", home.resolvedPath());
       assertEquals(7, home.line());
       assertEquals("Login", home.section());
@@ -148,7 +190,7 @@ public class SourceIntakeServiceTest {
       JsonNode defaultVariant = matrix.path("pages").get(0).path("variants").get(0);
       assertEquals("default", defaultVariant.path("state").asText());
       assertTrue(defaultVariant.path("applicable").asBoolean());
-      assertEquals(List.of("EV-INSPECTED-001"), defaultVariant.path("visual").path("evidenceIds")
+      assertEquals(List.of("EV-001"), defaultVariant.path("visual").path("evidenceIds")
          .valueStream().map(JsonNode::asText).toList());
       assertTrue(defaultVariant.path("structure").path("navigation").isArray());
       assertEquals(6, matrix.path("pages").get(0).path("variants").size());
@@ -192,8 +234,9 @@ public class SourceIntakeServiceTest {
       assertEquals(List.of(3, 4, 5, 13), references.stream().map(EvidenceReference::line).toList());
       assertEquals(List.of("Section A", "Section A", "Section A", "Section B"),
          references.stream().map(EvidenceReference::section).toList());
-      assertTrue(references.stream().allMatch(reference -> reference.state() == EvidenceReference.State.INSPECTED));
-      assertEquals(List.of("EV-INSPECTED-001", "EV-INSPECTED-002", "EV-INSPECTED-003", "EV-INSPECTED-004"),
+      assertTrue(references.stream()
+         .allMatch(reference -> reference.state() == EvidenceReference.State.PENDING_INSPECTION));
+      assertEquals(List.of("EV-001", "EV-002", "EV-003", "EV-004"),
          references.stream().map(EvidenceReference::evidenceId).toList());
    }
 
@@ -274,13 +317,14 @@ public class SourceIntakeServiceTest {
 
       assertEquals(EvidenceReference.State.UNSUPPORTED, byPath.get("docs/images/fake.png").state());
       assertEquals("image/gif", byPath.get("docs/images/fake.png").mediaType());
-      assertEquals(EvidenceReference.State.INSPECTED, byPath.get("docs/images/mislabeled.jpg").state());
+      assertEquals(EvidenceReference.State.PENDING_INSPECTION,
+         byPath.get("docs/images/mislabeled.jpg").state());
       assertEquals("image/png", byPath.get("docs/images/mislabeled.jpg").mediaType());
       assertEquals(Integer.valueOf(2), byPath.get("docs/images/mislabeled.jpg").width());
       assertEquals(Integer.valueOf(2), byPath.get("docs/images/mislabeled.jpg").height());
-      assertEquals(EvidenceReference.State.INSPECTED, byPath.get("docs/images/real.png").state());
+      assertEquals(EvidenceReference.State.PENDING_INSPECTION, byPath.get("docs/images/real.png").state());
       assertEquals("image/png", byPath.get("docs/images/real.png").mediaType());
-      assertEquals(EvidenceReference.State.INSPECTED, byPath.get("docs/images/photo.jpeg").state());
+      assertEquals(EvidenceReference.State.PENDING_INSPECTION, byPath.get("docs/images/photo.jpeg").state());
       assertEquals("image/jpeg", byPath.get("docs/images/photo.jpeg").mediaType());
       assertEquals(Integer.valueOf(5), byPath.get("docs/images/photo.jpeg").width());
       assertEquals(Integer.valueOf(6), byPath.get("docs/images/photo.jpeg").height());

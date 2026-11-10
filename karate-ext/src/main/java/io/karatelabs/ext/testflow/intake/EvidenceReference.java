@@ -9,8 +9,10 @@ import java.util.Objects;
  *
  * <p>The reference keeps the observed citation (document, line, section, raw target) next to the
  * deterministic state of the referenced bytes. Remote targets are recorded only; they are never
- * fetched. A non-{@link State#INSPECTED} state always carries an explicit {@code reason} so a gap
- * can never disappear silently.</p>
+ * fetched. Readable PNG/JPEG evidence stays {@link State#PENDING_INSPECTION} until Task 3 delivers
+ * the actual bytes through the visual/model artifact channel; intake never claims visual
+ * inspection. A gap state always carries an explicit {@code reason} so a gap cannot disappear
+ * silently.</p>
  */
 public record EvidenceReference(
    String evidenceId,
@@ -31,6 +33,11 @@ public record EvidenceReference(
 ) {
 
    public enum State {
+      /**
+       * Readable PNG/JPEG evidence whose bytes were structurally validated but not yet delivered
+       * to the visual/model artifact channel. Task 3 owns the transition to {@link #INSPECTED}.
+       */
+      PENDING_INSPECTION("pending_inspection", false),
       INSPECTED("inspected", false),
       REMOTE("remote", true),
       MISSING("missing", true),

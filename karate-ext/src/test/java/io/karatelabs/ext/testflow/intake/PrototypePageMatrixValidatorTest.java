@@ -37,7 +37,7 @@ public class PrototypePageMatrixValidatorTest {
                   "layout": ["header"],
                   "controls": ["Menu"],
                   "visibleStates": ["default"],
-                  "evidenceIds": ["EV-INSPECTED-001"]
+                  "evidenceIds": ["EV-001"]
                 },
                 "structure": {
                   "navigation": [
