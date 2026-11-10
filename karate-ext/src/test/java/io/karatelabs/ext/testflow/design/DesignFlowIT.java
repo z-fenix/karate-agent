@@ -453,6 +453,122 @@ public class DesignFlowIT {
       }
    }
 
+   @Test
+   public void exactReportSetRowsAreEnforcedAtTHandoffAndRecoverable() throws Exception {
+      for (String mutation : List.of("missing-row-file", "missing-row", "extra-ref",
+         "duplicate-ref", "unexpected-format")) {
+         setUp();
+         ApprovedT approved = reachApprovedT();
+         Workspace workspace = approved.workspace();
+         FlowStore store = new FlowStore(workspace);
+         Map<String, Object> original = deepCopy(store.load().data().get("designExport"));
+         Map<String, Object> data = new LinkedHashMap<>(store.load().data());
+         Map<String, Object> export = deepCopy(original);
+         @SuppressWarnings("unchecked")
+         List<Map<String, Object>> rows = (List<Map<String, Object>>) export.get("artifacts");
+         assertEquals(8, rows.size());
+         Path reportDirectory = workspace.resolve("reports/design");
+         switch (mutation) {
+            case "missing-row-file" -> {
+               Map<String, Object> removed = rows.remove(3);
+               Files.delete(reportDirectory.resolve(
+                  Path.of(String.valueOf(removed.get("path"))).getFileName().toString()));
+            }
+            case "missing-row" -> rows.remove(3);
+            case "extra-ref" -> {
+               Path extra = reportDirectory.resolve("evil.txt");
+               byte[] bytes = "evil".getBytes(StandardCharsets.UTF_8);
+               Files.write(extra, bytes);
+               rows.add(Map.of("path", "reports/design/evil.txt",
+                  "sha256", io.karatelabs.ext.common.Sha256.a(bytes),
+                  "size", bytes.length));
+            }
+            case "duplicate-ref" -> rows.add(deepCopy(rows.get(0)));
+            case "unexpected-format" -> {
+               Path extra = reportDirectory.resolve("extra.json");
+               byte[] bytes = "{}".getBytes(StandardCharsets.UTF_8);
+               Files.write(extra, bytes);
+               rows.add(Map.of("path", "reports/design/extra.json",
+                  "sha256", io.karatelabs.ext.common.Sha256.a(bytes),
+                  "size", bytes.length));
+            }
+            default -> throw new IllegalStateException(mutation);
+         }
+         data.put("designExport", export);
+         store.update(flow -> flow.withData(data));
+         long settled = service.status(FLOW_ID).version();
+
+         assertThrows(mutation, StaleApprovalException.class,
+            () -> service.resume(FLOW_ID));
+
+         assertEquals(TestFlowState.AWAITING_CASE_APPROVAL,
+            service.status(FLOW_ID).state());
+         assertEquals("state/version must not move on report-set damage",
+            settled, service.status(FLOW_ID).version());
+         assertTrue(service.approvals().isCurrent(approved.caseApproval()));
+         assertArrayEquals(approved.canonical(), Files.readAllBytes(
+            workspace.resolve("design/canonical-cases.json")));
+         assertFalse(Files.exists(workspace.resolve("runs/formal")));
+
+         deleteRecursively(reportDirectory);
+         new DesignExportService().export(DesignExportRequest.all(workspace,
+            service.approvals().requirementsApproval(FLOW_ID)));
+         store.update(flow -> {
+            Map<String, Object> restored = new LinkedHashMap<>(flow.data());
+            restored.put("designExport", original);
+            return flow.withData(restored);
+         });
+         assertEquals(TestFlowState.AUTHORING, service.resume(FLOW_ID).state());
+      }
+   }
+
+   @Test
+   public void auditAdmissionPrefersTheNewCurrentAuditOverTheInvalidationMarker()
+      throws Exception {
+      Workspace workspace = startToDesignGateAfterDesign();
+      assertEquals(TestFlowState.AUDITING, service.resume(FLOW_ID).state());
+      assertEquals(TestFlowState.AWAITING_CASE_REVIEW, service.resume(FLOW_ID).state());
+      assertEquals(CaseAudit.ADMISSIBLE, service.status(FLOW_ID).caseAuditAdmission());
+
+      Files.writeString(workspace.resolve("requirements/ledger.md"),
+         Files.readString(workspace.resolve("requirements/ledger.md"))
+            .replace("主管可以删除任何待处理订单", "主管可以删除所有待处理订单"),
+         StandardCharsets.UTF_8);
+      assertEquals(TestFlowState.CLARIFYING, service.status(FLOW_ID).state());
+      assertEquals("with no current audit the invalidation marker is the fallback",
+         CaseAudit.ADMISSIBLE, service.status(FLOW_ID).caseAuditAdmission());
+      assertFalse("the invalidation archive must leave no current audit",
+         Files.exists(workspace.resolve("design/case-audit.json")));
+
+      assertEquals(TestFlowState.AWAITING_REQUIREMENTS_APPROVAL,
+         service.resume(FLOW_ID).state());
+      TestFlowService.Status awaiting = service.status(FLOW_ID);
+      service.approvals().approveRequirements(FLOW_ID,
+         new ApprovalRequest("tester", "cli", awaiting.requirementsDigest(),
+            List.of(), List.of(), "re-approved after invalidation"));
+      assertEquals(TestFlowState.DESIGNING, service.resume(FLOW_ID).state());
+
+      executor.nonAdmissibleDesign(true);
+      assertEquals(TestFlowState.AUDITING, service.resume(FLOW_ID).state());
+      TestFlowService.Status audited = service.resume(FLOW_ID);
+
+      assertEquals(TestFlowState.AUDITING, audited.state());
+      assertEquals(CaseAudit.REVISION_ADMISSIBLE, audited.caseAuditAdmission());
+      assertFalse("a new audit must clear the stale invalidation marker",
+         new FlowStore(workspace).load().data().containsKey("designAuditInvalidated"));
+   }
+
+   private void deleteRecursively(Path directory) throws IOException {
+      if (!Files.exists(directory)) {
+         return;
+      }
+      try (var stream = Files.walk(directory)) {
+         for (Path path : stream.sorted(java.util.Comparator.reverseOrder()).toList()) {
+            Files.deleteIfExists(path);
+         }
+      }
+   }
+
    private ApprovedT reachApprovedT() throws Exception {
       Workspace workspace = startToDesignGateAfterDesign();
       assertEquals(TestFlowState.AUDITING, service.resume(FLOW_ID).state());
@@ -636,6 +752,7 @@ public class DesignFlowIT {
       private final AtomicInteger clarify = new AtomicInteger();
       private final AtomicInteger design = new AtomicInteger();
       private volatile boolean failDesign;
+      private volatile boolean nonAdmissibleDesign;
 
       int clarifyExecutions() {
          return clarify.get();
@@ -647,6 +764,10 @@ public class DesignFlowIT {
 
       void failDesign(boolean fail) {
          this.failDesign = fail;
+      }
+
+      void nonAdmissibleDesign(boolean nonAdmissible) {
+         this.nonAdmissibleDesign = nonAdmissible;
       }
 
       @Override
@@ -661,7 +782,8 @@ public class DesignFlowIT {
                }
                byte[] candidate = DesignFixtures.candidateJson("L2", List.of(
                   DesignFixtures.formalCase("GEN-FORMAL-001", "订单管理", "functional",
-                     "TP-MODULE-订单管理", "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY"),
+                     "TP-MODULE-订单管理", "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY",
+                     nonAdmissibleDesign ? "TP-UNKNOWN" : "TP-GEN-MAIN"),
                   DesignFixtures.candidateCase("GEN-CAND-001", "订单管理",
                      "等待产品确认金额阈值与提示文案", "TP-GEN-MAIN")))
                   .getBytes(StandardCharsets.UTF_8);

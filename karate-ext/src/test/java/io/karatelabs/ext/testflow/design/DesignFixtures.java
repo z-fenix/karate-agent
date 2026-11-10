@@ -794,7 +794,8 @@ public final class DesignFixtures {
       installDesignBindingAndData(approval);
    }
 
-   public static void installL0Auditing(Path root) {      ApprovalFixtures.install(root);
+   public static void installL0Auditing(Path root) {
+      ApprovalFixtures.install(root);
       projectRoot = root.toAbsolutePath().normalize();
       workspace = ApprovalFixtures.workspace();
       approvals = ApprovalFixtures.approvals();
@@ -837,14 +838,14 @@ public final class DesignFixtures {
       }
       store.update(flow -> machine.transition(flow, TestFlowState.AWAITING_CASE_REVIEW));
       if (!reviewOnly) {
+         DesignExportRequest request = DesignExportRequest.all(workspace, approval);
          java.util.List<ArtifactRef> exported = new io.karatelabs.ext.testflow.export
-            .DesignExportService().export(io.karatelabs.ext.testflow.export.DesignExportRequest
-               .all(workspace, approval));
+            .DesignExportService().export(request);
          store.update(flow -> {
             TestFlowSnapshot next = machine.transition(flow, TestFlowState.AWAITING_CASE_APPROVAL);
             Map<String, Object> data = new LinkedHashMap<>(next.data());
             data.put("designExport", io.karatelabs.ext.testflow.export.DesignExportService
-               .exportState(binding, audit, exported));
+               .exportState(request, binding, audit, exported));
             return next.withData(data);
          });
       }
@@ -1051,10 +1052,13 @@ public final class DesignFixtures {
          citation("../../etc/passwd", "v1", "escape", "CHG-003", true),
          citation("docs/line\n### injected | pipe", "v1\n## heading | pipe",
             "section | pipe\n### injected", "CHG-004\n| ---", true),
-         citation("docs/a)b.md", "v1", "paren", "CHG-005", true)));
+         citation("docs/a)b.md", "v1", "paren", "CHG-005", true),
+         citation("docs/%2e%2e/secret.md", "v1", "encoded traversal", "CHG-006", true),
+         citation("docs/a%2fb.md", "v1", "encoded separator", "CHG-007", true),
+         citation("docs/`tick`.md", "v1", "backtick", "CHG-008", true)));
       metadata.put("sourceVersions", List.of("v1", "v1\n## heading | pipe"));
       metadata.put("changeIds", List.of("CHG-001", "CHG-002", "CHG-003",
-         "CHG-004\n| ---", "CHG-005"));
+         "CHG-004\n| ---", "CHG-005", "CHG-006", "CHG-007", "CHG-008"));
       @SuppressWarnings("unchecked")
       List<Map<String, Object>> analysis =
          (List<Map<String, Object>>) document.get("analysis");

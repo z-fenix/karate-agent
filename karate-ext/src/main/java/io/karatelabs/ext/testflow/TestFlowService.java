@@ -206,20 +206,20 @@ public final class TestFlowService {
    }
 
    private String auditAdmission(Workspace workspace, TestFlowSnapshot flow) {
-      Object invalidated = flow.data().get("designAuditInvalidated");
-      if (invalidated instanceof Map<?, ?> map && map.get("admission") instanceof String text) {
-         return text;
-      }
       Path path = workspace.resolve("design/case-audit.json");
-      if (!Files.isRegularFile(path)) {
-         return null;
+      if (Files.isRegularFile(path)) {
+         try {
+            Object admission = parseObject(Files.readAllBytes(path), path).get("admission");
+            if (admission instanceof String text) {
+               return text;
+            }
+         } catch (IOException | RuntimeException ignored) {
+            // Fall through to the invalidation marker only when no current audit is readable.
+         }
       }
-      try {
-         Object admission = parseObject(Files.readAllBytes(path), path).get("admission");
-         return admission instanceof String text ? text : null;
-      } catch (IOException | RuntimeException e) {
-         return null;
-      }
+      Object invalidated = flow.data().get("designAuditInvalidated");
+      return invalidated instanceof Map<?, ?> map && map.get("admission") instanceof String text
+         ? text : null;
    }
 
    /**
@@ -451,14 +451,13 @@ public final class TestFlowService {
       } catch (RuntimeException e) {
          throw new IllegalStateException("case audit failed: " + message(e), e);
       }
+      Map<String, Object> data = new LinkedHashMap<>();
+      data.put("designAudit", auditData(audit));
+      data.put("designAuditInvalidated", null);
       if (CaseAudit.INSUFFICIENT.equals(audit.admission())) {
-         Map<String, Object> data = new LinkedHashMap<>();
-         data.put("designAudit", auditData(audit));
          advance(store, TestFlowState.CLARIFYING, data);
          return status(workspace.flowId());
       }
-      Map<String, Object> data = new LinkedHashMap<>();
-      data.put("designAudit", auditData(audit));
       if (audit.admissible()) {
          advance(store, TestFlowState.AWAITING_CASE_REVIEW, data);
       } else {
@@ -489,6 +488,7 @@ public final class TestFlowService {
       if (CaseAudit.INSUFFICIENT.equals(audit.admission())) {
          Map<String, Object> data = new LinkedHashMap<>();
          data.put("designAudit", auditData(audit));
+         data.put("designAuditInvalidated", null);
          advance(store, TestFlowState.CLARIFYING, data);
          return status(workspace.flowId());
       }
@@ -503,16 +503,16 @@ public final class TestFlowService {
             "no formal case is selected or available; the second gate cannot open");
       }
       List<ArtifactRef> exported;
+      DesignExportRequest exportRequest = DesignExportRequest.all(workspace, approval);
       try {
-         exported = new DesignExportService().export(
-            DesignExportRequest.all(workspace, approval));
+         exported = new DesignExportService().export(exportRequest);
       } catch (RuntimeException e) {
          throw new IllegalStateException(
             "the complete design export set could not be published: " + message(e), e);
       }
       Map<String, Object> data = new LinkedHashMap<>();
       data.put("designExport",
-         DesignExportService.exportState(binding, audit, exported));
+         DesignExportService.exportState(exportRequest, binding, audit, exported));
       advance(store, TestFlowState.AWAITING_CASE_APPROVAL, data);
       return status(workspace.flowId());
    }
@@ -604,6 +604,7 @@ public final class TestFlowService {
       Map<String, Object> data = new LinkedHashMap<>();
       data.put("designBinding", binding.toMap());
       data.put("designAudit", null);
+      data.put("designAuditInvalidated", null);
       data.put("designExport", null);
       advance(store, TestFlowState.AUDITING, data);
       return status(workspace.flowId());
@@ -712,7 +713,15 @@ public final class TestFlowService {
          throw new StaleApprovalException(
             "the current design export set is empty; return to case review");
       }
-      List<ArtifactRef> refs = new ArrayList<>();
+      ApprovalRecord requirements = approvals.requirementsApproval(workspace.flowId());
+      if (requirements == null) {
+         throw new StaleApprovalException(
+            "the current design export set has no current R approval");
+      }
+      DesignExportRequest expectedRequest = DesignExportRequest.all(workspace, requirements);
+      requireRecordedRequest(values, expectedRequest);
+      List<String> expectedNames = DesignExportService.expectedFileNames(expectedRequest);
+      Map<String, ArtifactRef> byName = new LinkedHashMap<>();
       for (Object element : list) {
          if (!(element instanceof Map<?, ?> map)) {
             throw new StaleApprovalException(
@@ -722,18 +731,60 @@ public final class TestFlowService {
          Object path = row.get("path");
          Object sha256 = row.get("sha256");
          Object size = row.get("size");
-         if (!(path instanceof String text) || !text.startsWith("reports/")
+         String prefix = expectedRequest.outputDir() + "/";
+         if (!(path instanceof String text) || !text.startsWith(prefix)
             || !(sha256 instanceof String hash) || !(size instanceof Number number)) {
             throw new StaleApprovalException(
                "the current design export set is malformed; return to case review");
          }
-         refs.add(new ArtifactRef(text, hash, number.longValue()));
+         String name = text.substring(prefix.length());
+         if (name.isBlank() || name.contains("/") || name.contains("\\")
+            || !expectedNames.contains(name)) {
+            throw new StaleApprovalException(
+               "the current design export set contains an unexpected format: " + name);
+         }
+         ArtifactRef ref = new ArtifactRef(text, hash, number.longValue());
+         if (byName.putIfAbsent(name, ref) != null) {
+            throw new StaleApprovalException(
+               "the current design export set contains a duplicate reference: " + name);
+         }
+      }
+      if (byName.size() != expectedNames.size()
+         || !byName.keySet().containsAll(expectedNames)) {
+         throw new StaleApprovalException(
+            "the current design export set is missing required artifacts; return to review");
       }
       try {
-         DesignExportService.verifyArtifacts(workspace, refs);
+         DesignExportService.verifyArtifacts(workspace, new ArrayList<>(byName.values()));
       } catch (IllegalStateException e) {
          throw new StaleApprovalException(
             "the current design export set is missing or tampered: " + message(e), e);
+      }
+   }
+
+   /**
+    * The flow handoff always publishes the default complete production set. The recorded request
+    * projection is validated too, so a tampered formats/outputDir projection cannot widen or
+    * redirect the expected set.
+    */
+   private static void requireRecordedRequest(Map<String, Object> values,
+                                              DesignExportRequest expected)
+      throws StaleApprovalException {
+      if (!expected.outputDir().equals(values.get("outputDir"))) {
+         throw new StaleApprovalException(
+            "the current design export output directory is not the production set");
+      }
+      List<String> expectedFormats = expected.formats().stream()
+         .map(DesignExportRequest.Format::name).sorted().toList();
+      Object formats = values.get("formats");
+      if (!(formats instanceof List<?> recorded)) {
+         throw new StaleApprovalException(
+            "the current design export formats are missing; return to review");
+      }
+      List<String> recordedFormats = recorded.stream().map(String::valueOf).sorted().toList();
+      if (!recordedFormats.equals(expectedFormats)) {
+         throw new StaleApprovalException(
+            "the current design export formats are not the production set");
       }
    }
 

@@ -116,13 +116,46 @@ public final class DesignExportService {
       return publish(request, planned);
    }
 
+   public static List<String> expectedFileNames(DesignExportRequest request) {
+      Objects.requireNonNull(request, "request");
+      List<String> names = new ArrayList<>();
+      if (request.includes(DesignExportRequest.Format.JSON)) {
+         names.add(JSON_FILE);
+      }
+      if (request.includes(DesignExportRequest.Format.MARKDOWN)) {
+         names.add(MARKDOWN_FILE);
+      }
+      if (request.includes(DesignExportRequest.Format.HTML)) {
+         names.add(HTML_FILE);
+      }
+      if (request.includes(DesignExportRequest.Format.XLSX)) {
+         names.add(XLSX_FILE);
+      }
+      if (request.includes(DesignExportRequest.Format.OUTLINE)) {
+         names.add(OUTLINE_FILE);
+      }
+      if (request.includes(DesignExportRequest.Format.OPML)) {
+         names.add(OPML_FILE);
+      }
+      if (request.includes(DesignExportRequest.Format.MINDMAP)) {
+         names.add(XMIND_FILE);
+         names.add(FREEMIND_FILE);
+         names.add(MINDMAP_HTML_FILE);
+      }
+      return List.copyOf(names);
+   }
+
    /**
     * Durable flow-data projection of one successful export set. Callers persist this only after
     * every artifact and validation succeeded.
     */
-   public static Map<String, Object> exportState(DesignBinding binding, CaseAudit audit,
+   public static Map<String, Object> exportState(DesignExportRequest request,
+                                                 DesignBinding binding, CaseAudit audit,
                                                  List<ArtifactRef> artifacts) {
       Map<String, Object> data = new LinkedHashMap<>();
+      data.put("outputDir", request.outputDir());
+      data.put("formats", request.formats().stream()
+         .map(DesignExportRequest.Format::name).sorted().toList());
       data.put("attemptId", binding.attemptId());
       data.put("requirementsApprovalId", binding.requirementsApprovalId());
       data.put("requirementsDigest", binding.requirementsDigest());
@@ -401,6 +434,7 @@ public final class DesignExportService {
       if (sourceId.startsWith("/") || sourceId.startsWith("\\")
          || sourceId.startsWith("file:") || sourceId.startsWith("classpath:")
          || sourceId.contains("\\")
+         || sourceId.contains("%")
          || sourceId.matches("^[A-Za-z][A-Za-z0-9+.-]*:.*")
          || sourceId.chars().anyMatch(Character::isISOControl)) {
          return false;
@@ -751,20 +785,23 @@ public final class DesignExportService {
       out.append("> 离线静态设计报告：只展示已批准的当前 R 与本次 canonical 设计结果，")
          .append("不包含正式执行证据，不构成执行授权，也不会自动批准或执行任何用例。")
          .append("语义正确性评估为 NOT_RUN/EVALUATION_UNAVAILABLE。\n\n");
-      out.append("- 流程: `").append(md(text(payload.get("flowId")))).append("`\n");
-      out.append("- R 审批: `").append(md(text(requirements.get("approvalId"))))
-         .append("` (`").append(md(text(requirements.get("digest")))).append("`)\n");
-      out.append("- 设计尝试: `").append(md(text(design.get("attemptId")))).append("`\n");
+      out.append("- 流程: `").append(markdownSafeCode(text(payload.get("flowId"))))
+         .append("`\n");
+      out.append("- R 审批: `").append(markdownSafeCode(text(requirements.get("approvalId"))))
+         .append("` (`").append(markdownSafeCode(text(requirements.get("digest"))))
+         .append("`)\n");
+      out.append("- 设计尝试: `")
+         .append(markdownSafeCode(text(design.get("attemptId")))).append("`\n");
       out.append("- 证据等级: ").append(md(text(design.get("evidenceLevel")))).append('\n');
       out.append("- Canonical SHA-256: `")
-         .append(md(text(design.get("canonicalSha256")))).append("`\n");
+         .append(markdownSafeCode(text(design.get("canonicalSha256")))).append("`\n");
       out.append("- 定义摘要: `")
-         .append(md(text(design.get("canonicalDefinitionDigest")))).append("`\n");
+         .append(markdownSafeCode(text(design.get("canonicalDefinitionDigest")))).append("`\n");
       out.append("- 计数: 正式 ").append(text(counts.get("formal")))
          .append("，候选（未批准） ").append(text(counts.get("candidate")))
          .append("，分析行 ").append(text(counts.get("analysis"))).append('\n');
       out.append("- 审计: ").append(md(text(audit.get("admission"))))
-         .append(" (`").append(md(text(audit.get("auditId")))).append("`)\n");
+         .append(" (`").append(markdownSafeCode(text(audit.get("auditId")))).append("`)\n");
       out.append("- 语义评估: ").append(md(text(audit.get("semanticEvaluationStatus"))))
          .append('\n');
 
@@ -775,8 +812,9 @@ public final class DesignExportService {
       } else {
          for (Object element : hashes) {
             Map<String, Object> row = map(element);
-            out.append("- `").append(md(text(row.get("path")))).append("` sha256=`")
-               .append(md(text(row.get("sha256")))).append("` size=")
+            out.append("- `").append(markdownSafeCode(text(row.get("path"))))
+               .append("` sha256=`")
+               .append(markdownSafeCode(text(row.get("sha256")))).append("` size=")
                .append(text(row.get("size"))).append('\n');
          }
       }
@@ -868,6 +906,18 @@ public final class DesignExportService {
    }
 
    private static String md(String value) {
+      return md(value, "\\`");
+   }
+
+   /**
+    * A value placed inside a Markdown code span. Code spans do not process backslash escapes, so a
+    * backtick is rendered as an HTML entity instead of being allowed to terminate the span.
+    */
+   static String markdownSafeCode(String value) {
+      return md(value, "&#96;");
+   }
+
+   private static String md(String value, String backtick) {
       if (value == null) {
          return "";
       }
@@ -885,6 +935,7 @@ public final class DesignExportService {
                case '|' -> out.append("\\|");
                case '[' -> out.append("\\[");
                case ']' -> out.append("\\]");
+               case '`' -> out.append(backtick);
                default -> out.append(ch);
             }
          }

@@ -146,4 +146,23 @@ public class DesignAttemptArchiveTest {
       DesignAttemptArchive.archive(workspace, store, DesignAttemptArchive.Scope.REPORTS_ONLY);
       assertEquals(version, store.load().version());
    }
+
+   @Test
+   public void reportsOnlyQuarantineDoesNotLeaveAnEmptyAttemptDirectory() throws Exception {
+      DesignFixtures.installCaseReview(temp.newFolder("archive-reports-clean").toPath());
+      Workspace workspace = DesignFixtures.workspace();
+      FlowStore store = new FlowStore(workspace);
+      String attemptId = DesignBinding.read(workspace).attemptId();
+
+      DesignAttemptArchive.archive(workspace, store, DesignAttemptArchive.Scope.REPORTS_ONLY);
+
+      assertFalse("report-only quarantine must not create an attempt directory",
+         Files.exists(workspace.resolve("design/attempts/" + attemptId)));
+      Path attempts = workspace.resolve("design/attempts");
+      if (Files.isDirectory(attempts)) {
+         try (var stream = Files.list(attempts)) {
+            assertEquals(0, stream.count());
+         }
+      }
+   }
 }

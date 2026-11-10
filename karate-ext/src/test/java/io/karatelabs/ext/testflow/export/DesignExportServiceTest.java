@@ -2,6 +2,7 @@ package io.karatelabs.ext.testflow.export;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ArtifactLimits;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
@@ -340,12 +341,29 @@ public class DesignExportServiceTest {
          link.get("sourceId")) && !Boolean.TRUE.equals(link.get("safe"))));
       assertTrue(links.stream().anyMatch(link -> "../../etc/passwd".equals(
          link.get("sourceId")) && !Boolean.TRUE.equals(link.get("safe"))));
+      assertTrue(links.stream().anyMatch(link -> "docs/%2e%2e/secret.md".equals(
+         link.get("sourceId")) && !Boolean.TRUE.equals(link.get("safe"))));
+      assertTrue(links.stream().anyMatch(link -> "docs/a%2fb.md".equals(
+         link.get("sourceId")) && !Boolean.TRUE.equals(link.get("safe"))));
 
       String markdown = Files.readString(
          workspace.resolve(artifact(artifacts, "design-report.md").path()), StandardCharsets.UTF_8);
       assertTrue(markdown.contains("../../../../docs/ok.md"));
       assertFalse(markdown.contains("](javascript:"));
       assertFalse(markdown.contains("](../../etc/passwd"));
+      assertFalse("percent-encoded traversal must not become a link",
+         markdown.contains("](../../../../docs/%2e%2e"));
+      for (String line : markdown.split("\n")) {
+         int link = line.indexOf("[link](");
+         if (link < 0) {
+            continue;
+         }
+         String href = line.substring(link + "[link](".length(), line.indexOf(')', link));
+         assertFalse(href, href.toLowerCase(java.util.Locale.ROOT).contains("%2e")
+            || href.toLowerCase(java.util.Locale.ROOT).contains("%2f"));
+      }
+      assertTrue("a percent-encoded unsafe source is reported, not linked",
+         markdown.contains("unsafe link omitted"));
       assertTrue("parentheses in a safe path must be encoded",
          markdown.contains("docs/a%29b.md"));
       assertFalse("a newline must not create a Markdown heading line",
@@ -353,10 +371,16 @@ public class DesignExportServiceTest {
       assertTrue("table pipes must be escaped", markdown.contains("\\|"));
       assertFalse(markdown.contains("\n| fake | row |"));
       assertTrue(markdown.contains("unsafe link omitted"));
+      assertFalse("backticks in link text must be escaped",
+         markdown.contains("docs/`tick`.md"));
+      assertTrue(markdown.contains("docs/\\`tick\\`.md"));
 
       String html = Files.readString(workspace.resolve(
          artifact(artifacts, "test-cases.html").path()), StandardCharsets.UTF_8);
       assertFalse("HTML must not link a scheme", html.contains("href=\"javascript:"));
+      assertFalse("HTML must not link encoded traversal",
+         html.contains("href=\"../../../../docs/%2e%2e")
+            || html.contains("href=\"%2e%2e"));
       assertTrue(html.contains("Content-Security-Policy"));
    }
 
@@ -413,6 +437,34 @@ public class DesignExportServiceTest {
       assertEquals("a refused symlink must not trigger partial publication",
          Sha256.a(previousReport), Sha256.a(Files.readAllBytes(
             workspace.resolve("reports/design/design-report.json"))));
+   }
+
+   @Test
+   public void markdownCodeSpansNeutralizeBackticks() {
+      assertEquals("a&#96;b", DesignExportService.markdownSafeCode("a`b"));
+      assertEquals("line&#96; safe", DesignExportService.markdownSafeCode("line`\nsafe"));
+      assertEquals("&#96;outside&#96;", DesignExportService.markdownSafeCode("`outside`"));
+   }
+
+   @Test
+   public void expectedFileNamesMatchDefaultSubsetAndOpmlRequests() throws Exception {
+      install();
+      ApprovalRecord approval = DesignFixtures.approvals()
+         .requirementsApproval(DesignFixtures.FLOW_ID);
+      DesignExportRequest all = DesignExportRequest.all(workspace, approval);
+      assertEquals(List.of("design-report.json", "design-report.md", "test-cases.html",
+         "test-cases.xlsx", "xmind-outline.md", "mindmap.xmind", "mindmap.mm",
+         "mindmap.html"), DesignExportService.expectedFileNames(all));
+      assertEquals(Set.copyOf(DesignExportService.expectedFileNames(all)),
+         names(exports.export(DesignFixtures.exportRequest())));
+      assertEquals(List.of("design-report.json", "test-cases.html"),
+         DesignExportService.expectedFileNames(DesignExportRequest.of(workspace, approval,
+            "reports/subset", Set.of(DesignExportRequest.Format.JSON,
+               DesignExportRequest.Format.HTML))));
+      assertEquals(List.of("xmind-outline.md", "xmind-outline.opml"),
+         DesignExportService.expectedFileNames(DesignExportRequest.of(workspace, approval,
+            "reports/opml", Set.of(DesignExportRequest.Format.OUTLINE,
+               DesignExportRequest.Format.OPML))));
    }
 
    private static Set<String> htmlTags(String html) throws Exception {

@@ -124,8 +124,9 @@ public final class DesignAttemptArchive {
             clearDesignData(store, scope);
             return;
          }
-         Files.createDirectories(attemptDir);
-         if (scope == Scope.REPORTS_ONLY) {
+         if (scope == Scope.FULL) {
+            Files.createDirectories(attemptDir);
+         } else {
             Files.createDirectories(reportsTarget.getParent());
          }
          Map<String, Object> manifest = manifest(workspace, flow, scope, attemptId, binding,
