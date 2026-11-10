@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://karatelabs.io/schemas/karate-test-flow/canonical-case.schema.json",
+  "title": "Karate test-flow canonical cases",
+  "description": "Structural contract for design/canonical-cases.json. Cross-field rules such as formal/candidate priority, non-contiguous exported IDs, L0/formal and source-citation effectiveness are enforced by CanonicalCaseValidator.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["cases"],
+  "properties": {
+    "schema": {
+      "const": "karate-test-flow-canonical-cases/v1"
+    },
+    "evidenceLevel": {
+      "type": "string",
+      "enum": ["L0", "L1", "L2"],
+      "description": "Requirement evidence level. L0 must not produce formal cases."
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/case"
+      }
+    }
+  },
+  "$defs": {
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "caseId",
+        "module",
+        "title",
+        "preconditions",
+        "steps",
+        "expectedResult",
+        "priority",
+        "executionResult",
+        "caseSet",
+        "metadata"
+      ],
+      "properties": {
+        "caseId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Globally unique across every sheet and the formal/candidate split."
+        },
+        "module": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "preconditions": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "string"
+        },
+        "expectedResult": {
+          "type": "string",
+          "description": "Formal cases must carry an observable expectation."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["P0", "P1", "P2", "待确认"],
+          "description": "Formal cases use P0/P1/P2; 待确认 is candidate-only."
+        },
+        "executionResult": {
+          "type": "string",
+          "enum": ["未执行", "通过", "不通过", "待定"],
+          "description": "Execution projection, not part of the case definition digest."
+        },
+        "caseSet": {
+          "type": "string",
+          "enum": ["formal", "candidate"]
+        },
+        "gap": {
+          "type": ["string", "null"],
+          "description": "Formal cases must not carry a gap; candidate cases require a nonempty gap."
+        },
+        "metadata": {
+          "$ref": "#/$defs/metadata"
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requirementCriteria",
+        "testPointIds",
+        "sourceCitations",
+        "sourceVersions",
+        "changeIds",
+        "priorityRationale",
+        "protocol",
+        "surface",
+        "target",
+        "fixtures",
+        "assertionPlan",
+        "oracle",
+        "mockPolicy",
+        "destructive",
+        "evidencePlan",
+        "caseType",
+        "automation"
+      ],
+      "properties": {
+        "requirementCriteria": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "testPointIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "sourceCitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sourceCitation"
+          }
+        },
+        "sourceVersions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "changeIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "priorityRationale": {
+          "type": "string",
+          "description": "Formal cases must explain impact, likelihood and blocking scope; a financial topic does not imply P0 by itself."
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "surface": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "fixtures": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "assertionPlan": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "oracle": {
+          "type": "string",
+          "description": "Formal cases must declare an observable oracle."
+        },
+        "mockPolicy": {
+          "type": "string"
+        },
+        "destructive": {
+          "type": "boolean"
+        },
+        "evidencePlan": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "caseType": {
+          "type": "string",
+          "enum": ["functional", "api", "performance", "ui", "unclassified"]
+        },
+        "automation": {
+          "$ref": "#/$defs/automation"
+        }
+      }
+    },
+    "sourceCitation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceId", "version", "section", "changeId", "effective"],
+      "properties": {
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "section": {
+          "type": "string",
+          "minLength": 1
+        },
+        "changeId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rule": {
+          "type": "string",
+          "description": "The effective rule or observable expectation recorded for this citation."
+        },
+        "effective": {
+          "type": "boolean",
+          "description": "Historical citations remain evolution evidence and cannot be the only source of a formal case."
+        }
+      }
+    },
+    "automation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["candidate", "layer", "status"],
+      "properties": {
+        "candidate": {
+          "type": "string",
+          "enum": ["yes", "no", "blocked", "unassessed"]
+        },
+        "layer": {
+          "type": "string",
+          "enum": ["ui", "api", "performance", "none"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["not_implemented", "implemented", "verified"]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "script_ref": {
+          "type": "string"
+        },
+        "evidence_ref": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
