@@ -627,11 +627,65 @@ public final class BoundedRepairService {
       document.put("beforeSourceDigest", result.beforeSourceDigest());
       document.put("afterSourceDigest", result.afterSourceDigest());
       document.put("diagnosisRunId", safeIdentifier(request.diagnosisRunId()));
+      // Persist the exact durable failed outcome the report must bind to. This is the producer's
+      // own projection of the persisted diagnosis run evidence, never a caller-supplied value.
+      RunEvidence.AssertionOutcome outcome = diagnosisOutcome(request);
+      document.put("failedAssertionId", outcome == null ? "" : outcome.assertionId());
+      document.put("expected",
+         outcome == null ? "" : io.karatelabs.ext.testflow.bug.BugDraftService.redact(
+            outcome.expected()));
+      document.put("actual",
+         outcome == null ? "" : io.karatelabs.ext.testflow.bug.BugDraftService.redact(
+            outcome.actual()));
       document.put("evidenceRefs", safeRefs(request.evidenceRefs()));
       document.put("issues", issues(result.issues()));
       document.put("followUps", result.followUps());
       document.put("disclosures", fixedDisclosures(result.disclosures()));
       write(attemptRef, document);
+   }
+
+   /**
+    * The exact failed approved assertion outcome from the persisted diagnosis run, or {@code null}
+    * when the run is unavailable, ambiguous or not an exact failed evidence artifact. Persistence
+    * must never invent an outcome from caller input.
+    */
+   private RunEvidence.AssertionOutcome diagnosisOutcome(RepairRequest request) {
+      String runId = request.diagnosisRunId();
+      if (runId == null || !runId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+         || runId.contains("..")) {
+         return null;
+      }
+      Path path = workspace.resolve("runs/" + runId + "/testflow-run-evidence.json");
+      if (Files.isSymbolicLink(path) || !Files.isRegularFile(path)) {
+         return null;
+      }
+      RunEvidence evidence;
+      try {
+         evidence = MAPPER.readValue(Files.readAllBytes(path), RunEvidence.class);
+      } catch (IOException | RuntimeException e) {
+         return null;
+      }
+      if (!runId.equals(evidence.runId())
+         || !RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus())
+         || !RunEvidence.ORIGIN_FORMAL.equals(evidence.origin())) {
+         return null;
+      }
+      Set<String> approved = new LinkedHashSet<>(request.context().approvedAssertionIds());
+      RunEvidence.AssertionOutcome match = null;
+      for (RunEvidence.AssertionOutcome candidate : evidence.assertions()) {
+         if (!candidate.actualAssertion()
+            || !RunEvidence.STATUS_FAILED.equals(candidate.status())
+            || !approved.contains(candidate.assertionId())
+            || candidate.expected().isBlank() || candidate.actual().isBlank()
+            || candidate.expected().equals(candidate.actual())) {
+            continue;
+         }
+         if (match != null) {
+            return null;
+         }
+         match = candidate;
+      }
+      return match;
    }
 
    /**

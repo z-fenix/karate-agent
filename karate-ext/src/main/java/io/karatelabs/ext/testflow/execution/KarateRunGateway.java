@@ -40,6 +40,14 @@ public final class KarateRunGateway implements RunGateway {
    private static final String EVIDENCE_FILE = "testflow-run-evidence.json";
    private static final String META_FILE = "meta.json";
    private static final String EVENTS_FILE = "karate-json/karate-events.jsonl";
+   /**
+    * Exact runner-owned native report names. The production runner writes these beside the run
+    * evidence; recording their digests here makes native reports part of the trusted run artifact
+    * inventory instead of an unverifiable file discovered later by name.
+    */
+   private static final List<String> NATIVE_REPORT_FILES = List.of(
+      "karate-summary.html", "karate-summary.json", "karate-results.json",
+      "karate-timeline.html", "karate-logs.html");
 
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
@@ -234,6 +242,12 @@ public final class KarateRunGateway implements RunGateway {
       attributes.put("caseId", request.caseId());
       attributes.put("observation", observation.observed() ? "observed" : "unsupported");
       attributes.put("cleanReset", observation.observed() && observation.cleanReset());
+      attributes.put("browser", request.browser());
+      attributes.put("protocol", request.protocol());
+      attributes.put("configVersion", request.configVersion());
+      attributes.put("environment", request.environment());
+      attributes.put("provider", request.provider());
+      attributes.put("target", request.target());
       RunEvidence.TargetEvidence target = observation.observed()
          ? new RunEvidence.TargetEvidence(observation.environment(), observation.target(),
             observation.provider(), observation.navigationReached(), observation.reachedUrl(), "")
@@ -575,6 +589,9 @@ public final class KarateRunGateway implements RunGateway {
       addArtifact(artifacts, "runs/" + runId + "/" + META_FILE);
       addArtifact(artifacts, "runs/" + runId + "/" + EVENTS_FILE);
       addArtifact(artifacts, "runs/" + runId + "/" + EVIDENCE_FILE);
+      for (String name : NATIVE_REPORT_FILES) {
+         addArtifact(artifacts, "runs/" + runId + "/" + name);
+      }
       return List.copyOf(artifacts);
    }
 

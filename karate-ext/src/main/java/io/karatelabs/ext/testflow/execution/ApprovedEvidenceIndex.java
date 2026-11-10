@@ -165,15 +165,21 @@ public final class ApprovedEvidenceIndex {
             issues.add("approved-manifest.entry");
             continue;
          }
+         // Determine ownership from the safe envelope before validating the rest of the entry:
+         // a historical manifest outside the current selected set must not invalidate the report.
+         String caseId = string(map.get("caseId"));
+         if (caseId.isBlank()) {
+            issues.add("approved-manifest.entry.invalid");
+            continue;
+         }
+         if (!selected.contains(caseId)) {
+            continue;
+         }
          AutomationManifest manifest;
          try {
             manifest = readManifest(map);
          } catch (RuntimeException e) {
             issues.add("approved-manifest.entry.invalid");
-            continue;
-         }
-         String caseId = manifest.caseId();
-         if (!selected.contains(caseId)) {
             continue;
          }
          CanonicalCase canonical = cases.get(caseId);

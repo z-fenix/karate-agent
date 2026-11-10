@@ -367,7 +367,7 @@ public final class BugDraftService {
             || !item.sha256().matches("[0-9a-f]{64}")
             || !BugEvidence.ORIGIN_FORMAL_RUN.equals(item.origin())
             || !draft.runId().equals(item.runId())
-            || !item.relativePath().startsWith("runs/" + draft.runId() + "/")) {
+            || !runOwned(item.relativePath(), draft.runId())) {
             issues.add(ValidationIssue.of("bug.evidence.path:" + type,
                "the required " + type + " evidence must be an artifact of the exact run"));
             continue;
@@ -526,34 +526,32 @@ public final class BugDraftService {
       }
       if (evidence != null) {
          for (io.karatelabs.ext.testflow.core.ArtifactRef artifact : evidence.artifacts()) {
-            artifacts.put(artifact.path(), artifact.sha256());
-         }
-      }
-      Path link = workspace.resolve("execution/formal/" + runId + ".json");
-      if (safeRegular(link)) {
-         try {
-            Map<String, Object> document = new LinkedHashMap<>();
-            Object parsed = Json.parseStrict(Files.readString(link, StandardCharsets.UTF_8));
-            if (parsed instanceof Map<?, ?> map) {
-               map.forEach((key, value) -> document.put(String.valueOf(key), value));
+            String path = artifact.path();
+            if (path == null || path.isBlank() || !runOwned(path, runId)) {
+               continue;
             }
-            if (document.get("artifacts") instanceof List<?> list) {
-               for (Object element : list) {
-                  if (element instanceof Map<?, ?> artifact) {
-                     String path = string(artifact.get("path"));
-                     String sha = string(artifact.get("sha256"));
-                     if (!path.isBlank() && !sha.isBlank()) {
-                        artifacts.put(path, sha);
-                     }
-                  }
-               }
-            }
-         } catch (IOException | RuntimeException e) {
-            issues.add(ValidationIssue.of("bug.run.link",
-               "the exact formal link is unreadable"));
+            artifacts.put(path, artifact.sha256());
          }
       }
       return artifacts;
+   }
+
+   /**
+    * A mandatory artifact must be a normalized relative path owned by the exact run directory.
+    * A string prefix alone is not ownership: {@code runs/<id>/../other/...} normalizes away.
+    */
+   private static boolean runOwned(String relative, String runId) {
+      try {
+         Path path = Path.of(relative);
+         if (path.isAbsolute() || relative.indexOf('\\') >= 0) {
+            return false;
+         }
+         String normalized = path.normalize().toString().replace('\\', '/');
+         return normalized.equals(relative)
+            && normalized.startsWith("runs/" + runId + "/");
+      } catch (RuntimeException e) {
+         return false;
+      }
    }
 
    private static boolean verifyArtifact(Workspace workspace, String relative, String sha) {
@@ -703,6 +701,9 @@ public final class BugDraftService {
          throw new IllegalArgumentException("Bug index is a symbolic link: " + BUGS_FILE);
       }
       if (!safeRegular(path)) {
+         if (java.nio.file.Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("Bug index is unreadable: " + BUGS_FILE);
+         }
          return new ArrayList<>();
       }
       Object parsed;

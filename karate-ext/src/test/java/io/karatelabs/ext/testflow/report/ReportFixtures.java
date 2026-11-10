@@ -8,6 +8,8 @@ import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.execution.CaseExecutionResult;
+import io.karatelabs.ext.testflow.execution.RunEvidence;
+import io.karatelabs.ext.testflow.execution.RunFixtures;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -147,16 +149,6 @@ public final class ReportFixtures {
       CanonicalCase green = AutomationFixtures.formalApiCase();
       CanonicalCase second = secondCase();
       try {
-         byte[] evidence = "{\"evidence\":\"fixture\"}\n".getBytes(StandardCharsets.UTF_8);
-         workspace.replaceAtomic("runs/run-green-1/evidence.json", evidence);
-         workspace.replaceAtomic("runs/run-green-2/evidence.json", evidence);
-         Files.createDirectories(workspace.resolve("source"));
-         byte[] document = "approved source\n".getBytes(StandardCharsets.UTF_8);
-         workspace.replaceAtomic("source/prd.md", document);
-         ArtifactRef first = new ArtifactRef("runs/run-green-1/evidence.json",
-            Sha256.a(evidence), evidence.length);
-         ArtifactRef secondRef = new ArtifactRef("runs/run-green-2/evidence.json",
-            Sha256.a(evidence), evidence.length);
          byte[] nativeBytes = "<!DOCTYPE html><html><body>native</body></html>\n"
             .getBytes(StandardCharsets.UTF_8);
          ArtifactRef nativeOne = new ArtifactRef("runs/run-green-1/karate-summary.html",
@@ -165,6 +157,11 @@ public final class ReportFixtures {
             Sha256.a(nativeBytes), nativeBytes.length);
          workspace.replaceAtomic(nativeOne.path(), nativeBytes);
          workspace.replaceAtomic(nativeTwo.path(), nativeBytes);
+         ArtifactRef first = writeRunEvidence(workspace, "run-green-1", nativeOne);
+         ArtifactRef secondRef = writeRunEvidence(workspace, "run-green-2", nativeTwo);
+         Files.createDirectories(workspace.resolve("source"));
+         byte[] document = "approved source\n".getBytes(StandardCharsets.UTF_8);
+         workspace.replaceAtomic("source/prd.md", document);
          ReportRequest.CaseInput one = new ReportRequest.CaseInput(green,
             result(green.caseId(), CaseExecutionResult.PASS, "passed", "run-green-1", 1, 2, 2),
             "automation/features/USR-001.feature", List.of("USR-001-main"),
@@ -218,5 +215,21 @@ public final class ReportFixtures {
                                         List<ReportRequest.BugRejection> rejections) {
       return new ReportRequest("flow-report", null, "reports", cases, bugs, rejections,
          ReportRequest.FlowSummary.empty(), List.of(), List.of(), List.of());
+   }
+
+   /**
+    * Production-shaped run evidence: the native report digest is part of the persisted run
+    * inventory, and the evidence artifact itself is recorded so a report can anchor it.
+    */
+   private static ArtifactRef writeRunEvidence(Workspace workspace, String runId,
+                                               ArtifactRef nativeArtifact) {
+      RunEvidence evidence = new RunEvidence(RunEvidence.SCHEMA, runId,
+         RunEvidence.ORIGIN_FORMAL, "formal", RunEvidence.STATUS_PASSED, true, false, false,
+         true, false, SOURCE_DIGEST, CASE_DIGEST, RunEvidence.TargetEvidence.none(),
+         List.of(), List.of(), List.of(), List.of(nativeArtifact), Map.of());
+      String relative = "runs/" + runId + "/testflow-run-evidence.json";
+      byte[] bytes = RunFixtures.evidenceBytes(evidence);
+      workspace.replaceAtomic(relative, bytes);
+      return new ArtifactRef(relative, Sha256.a(bytes), bytes.length);
    }
 }
