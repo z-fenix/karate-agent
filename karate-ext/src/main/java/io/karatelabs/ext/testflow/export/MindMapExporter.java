@@ -1,0 +1,314 @@
+package io.karatelabs.ext.testflow.export;
+
+import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.core.ArtifactLimits;
+import io.karatelabs.ext.testflow.core.ArtifactRef;
+import io.karatelabs.ext.testflow.design.GroupedCases;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.zip.Deflater;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Deterministic XMind, FreeMind and offline mind-map HTML views over the same canonical
+ * {@link GroupedCases} hierarchy used by {@link XmindOutlineExporter}.
+ *
+ * <p>The {@code .xmind} file is a deterministic ZIP (fixed timestamp, fixed entry order) containing
+ * CRC-correct {@code content.json}, {@code metadata.json} and {@code manifest.json}. Node IDs are
+ * derived from stable hierarchy paths, never random UUIDs. The FreeMind file is well-formed escaped
+ * XML. The HTML file is fully self-contained: no script, style, image or other resource is loaded
+ * from a remote origin, and all case text is escaped so untrusted content cannot inject markup or
+ * script.</p>
+ */
+public final class MindMapExporter {
+
+   public static final String XMIND_FILE = "mindmap.xmind";
+   public static final String FREEMIND_FILE = "mindmap.mm";
+   public static final String HTML_FILE = "mindmap.html";
+
+   private static final JsonMapper MAPPER = JsonMapper.builder().build();
+   private static final LocalDateTime ZIP_TIME = LocalDateTime.of(1980, 1, 1, 0, 0, 0);
+   private static final String CREATOR_NAME = "Karate TestFlow";
+   private static final String CREATOR_VERSION = "1.0";
+
+   private final ArtifactLimits limits;
+
+   public MindMapExporter() {
+      this(ArtifactLimits.defaults());
+   }
+
+   public MindMapExporter(ArtifactLimits limits) {
+      this.limits = Objects.requireNonNull(limits, "limits");
+   }
+
+   /** Write all three views to a directory, or only an explicitly named .xmind/.mm/.html file. */
+   public List<ArtifactRef> write(GroupedCases groupedCases, Path target) {
+      Objects.requireNonNull(groupedCases, "groupedCases");
+      Objects.requireNonNull(target, "target");
+      XmindOutlineExporter.Outline outline = XmindOutlineExporter.outlineOf(groupedCases);
+
+      if (XmindOutlineExporter.isDirectoryTarget(target)) {
+         List<ArtifactRef> refs = new ArrayList<>();
+         refs.add(XmindOutlineExporter.writeUnique(target, XMIND_FILE, xmind(outline), limits));
+         refs.add(XmindOutlineExporter.writeUnique(target, FREEMIND_FILE,
+            freeMind(outline), limits));
+         refs.add(XmindOutlineExporter.writeUnique(target, HTML_FILE, html(outline), limits));
+         return List.copyOf(refs);
+      }
+
+      Path absolute = target.toAbsolutePath().normalize();
+      String fileName = absolute.getFileName().toString();
+      String lower = fileName.toLowerCase(Locale.ROOT);
+      byte[] bytes;
+      if (lower.endsWith(".xmind")) {
+         bytes = xmind(outline);
+      } else if (lower.endsWith(".mm")) {
+         bytes = freeMind(outline);
+      } else if (lower.endsWith(".html")) {
+         bytes = html(outline);
+      } else {
+         throw new IllegalArgumentException(
+            "mind-map target must be a directory or a .xmind/.mm/.html file: " + target);
+      }
+      return List.of(XmindOutlineExporter.writeAtomic(absolute, bytes, limits));
+   }
+
+   // ---- .xmind ----
+
+   private static byte[] xmind(XmindOutlineExporter.Outline outline) {
+      String sheetId = stableId("sheet", outline.rootTitle());
+      Map<String, Object> sheet = new LinkedHashMap<>();
+      sheet.put("id", sheetId);
+      sheet.put("class", "sheet");
+      sheet.put("title", outline.rootTitle());
+      sheet.put("rootTopic", rootTopic(outline));
+      sheet.put("topicPositioning", "fixed");
+
+      String content = json(List.of(sheet));
+
+      Map<String, Object> creator = new LinkedHashMap<>();
+      creator.put("name", CREATOR_NAME);
+      creator.put("version", CREATOR_VERSION);
+      Map<String, Object> metadata = new LinkedHashMap<>();
+      metadata.put("creator", creator);
+      metadata.put("activeSheetId", sheetId);
+
+      Map<String, Object> fileEntries = new LinkedHashMap<>();
+      fileEntries.put("content.json", Map.of());
+      fileEntries.put("metadata.json", Map.of());
+      fileEntries.put("manifest.json", Map.of());
+      Map<String, Object> manifest = new LinkedHashMap<>();
+      manifest.put("file-entries", fileEntries);
+
+      Map<String, byte[]> entries = new LinkedHashMap<>();
+      entries.put("content.json", utf8(content));
+      entries.put("metadata.json", utf8(json(metadata)));
+      entries.put("manifest.json", utf8(json(manifest)));
+      return zip(entries);
+   }
+
+   private static Map<String, Object> rootTopic(XmindOutlineExporter.Outline outline) {
+      List<Map<String, Object>> modules = new ArrayList<>();
+      for (XmindOutlineExporter.ModuleNode module : outline.modules()) {
+         List<Map<String, Object>> groups = new ArrayList<>();
+         for (XmindOutlineExporter.GroupNode group : module.groups()) {
+            List<Map<String, Object>> cases = new ArrayList<>();
+            for (XmindOutlineExporter.CaseNode value : group.cases()) {
+               List<Map<String, Object>> details = new ArrayList<>();
+               for (int index = 0; index < value.details().size(); index++) {
+                  XmindOutlineExporter.Detail detail = value.details().get(index);
+                  details.add(topic(detail.text(),
+                     "detail:" + value.value().caseId() + ":" + index));
+               }
+               cases.add(topic(value.heading(),
+                  "case:" + value.value().caseId(), details));
+            }
+            groups.add(topic(group.title(),
+               "group:" + module.title() + "/" + group.title(), cases));
+         }
+         modules.add(topic(module.title(), "module:" + module.title(), groups));
+      }
+      Map<String, Object> root = topic(outline.rootTitle(),
+         "root:" + outline.rootTitle(), modules);
+      root.put("structureClass", "org.xmind.ui.map.unbalanced");
+      return root;
+   }
+
+   private static Map<String, Object> topic(String title, String path) {
+      return topic(title, path, List.of());
+   }
+
+   private static Map<String, Object> topic(String title, String path,
+                                            List<Map<String, Object>> children) {
+      Map<String, Object> topic = new LinkedHashMap<>();
+      topic.put("id", stableId("topic", path));
+      topic.put("class", "topic");
+      topic.put("title", XmindOutlineExporter.oneLine(title));
+      if (!children.isEmpty()) {
+         Map<String, Object> childContainer = new LinkedHashMap<>();
+         childContainer.put("attached", children);
+         topic.put("children", childContainer);
+      }
+      return topic;
+   }
+
+   private static String stableId(String prefix, String path) {
+      return prefix + "-" + Sha256.a(prefix + ":" + path).substring(0, 32);
+   }
+
+   private static byte[] zip(Map<String, byte[]> entries) {
+      ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+      try (ZipOutputStream zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {
+         zip.setLevel(Deflater.DEFAULT_COMPRESSION);
+         for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
+            ZipEntry zipEntry = new ZipEntry(entry.getKey());
+            zipEntry.setTimeLocal(ZIP_TIME);
+            zip.putNextEntry(zipEntry);
+            zip.write(entry.getValue());
+            zip.closeEntry();
+         }
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot build .xmind package", e);
+      }
+      return bytes.toByteArray();
+   }
+
+   // ---- FreeMind .mm ----
+
+   private static byte[] freeMind(XmindOutlineExporter.Outline outline) {
+      StringBuilder xml = new StringBuilder();
+      xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+      xml.append("<map version=\"1.0.1\">\n");
+      appendFreeMindNode(xml, outline.rootTitle(),
+         XmindOutlineExporter.outlineChildren(outline), 1);
+      xml.append("</map>\n");
+      return utf8(xml.toString());
+   }
+
+   private static void appendFreeMindNode(StringBuilder xml, String text,
+                                          List<XmindOutlineExporter.OutlineChild> children,
+                                          int indent) {
+      String spaces = "  ".repeat(indent);
+      xml.append(spaces).append("<node TEXT=\"")
+         .append(XmindOutlineExporter.xml(text)).append("\"");
+      if (children.isEmpty()) {
+         xml.append("/>\n");
+         return;
+      }
+      xml.append(">\n");
+      for (XmindOutlineExporter.OutlineChild child : children) {
+         appendFreeMindNode(xml, child.text(), child.children(), indent + 1);
+      }
+      xml.append(spaces).append("</node>\n");
+   }
+
+   // ---- offline mind-map HTML ----
+
+   private static byte[] html(XmindOutlineExporter.Outline outline) {
+      StringBuilder html = new StringBuilder();
+      html.append("<!DOCTYPE html>\n");
+      html.append("<html lang=\"zh-CN\">\n");
+      html.append("<head>\n");
+      html.append("<meta charset=\"UTF-8\">\n");
+      html.append("<meta http-equiv=\"Content-Security-Policy\" ")
+         .append("content=\"default-src 'none'; style-src 'unsafe-inline'\">\n");
+      html.append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+      html.append("<title>").append(htmlText(outline.rootTitle()))
+         .append(" - 测试用例思维导图</title>\n");
+      html.append("<style>\n")
+         .append(":root{color-scheme:light}*{box-sizing:border-box}")
+         .append("body{margin:0;font-family:system-ui,-apple-system,\"Segoe UI\",sans-serif;")
+         .append("background:#f6f8fb;color:#1f2933}")
+         .append(".mindmap{max-width:1100px;margin:0 auto;padding:32px 20px 64px}")
+         .append("h1{font-size:1.8rem;margin:0 0 8px}")
+         .append(".subtitle{color:#52606d;margin:0 0 24px}")
+         .append(".module{margin-top:20px;padding:16px 20px;background:#fff;")
+         .append("border:1px solid #d9e2ec;border-radius:12px}")
+         .append(".group{margin:12px 0 0 16px;border-left:3px solid #9fb3c8;padding-left:16px}")
+         .append("ul.cases{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:10px}")
+         .append("li.case{padding:10px 12px;border-radius:10px;background:#f8fafc;")
+         .append("border:1px solid #e4ebf2}")
+         .append("li.case.candidate{background:#fff8e6;border-color:#f0c36d}")
+         .append(".case-heading{font-weight:600}")
+         .append(".case-id{color:#334e68}")
+         .append(".badge{display:inline-block;margin-left:8px;padding:1px 8px;")
+         .append("border-radius:999px;font-size:.78rem;font-weight:600}")
+         .append(".badge.formal{background:#d9f2e3;color:#145c35}")
+         .append(".badge.candidate{background:#f0c36d;color:#4a3200}")
+         .append("ul.details{margin:8px 0 0;padding-left:18px;color:#52606d;font-size:.92rem}")
+         .append("</style>\n");
+      html.append("</head>\n<body>\n<main class=\"mindmap\">\n");
+      html.append("<h1>").append(htmlText(outline.rootTitle())).append("</h1>\n");
+      html.append("<p class=\"subtitle\">离线思维导图视图；正式与候选用例分开标记，")
+         .append("分析行和分隔行不是用例。</p>\n");
+      for (XmindOutlineExporter.ModuleNode module : outline.modules()) {
+         html.append("<section class=\"module\">\n<h2>")
+            .append(htmlText(module.title())).append("</h2>\n");
+         for (XmindOutlineExporter.GroupNode group : module.groups()) {
+            html.append("<div class=\"group\">\n<h3>")
+               .append(htmlText(group.title())).append("</h3>\n")
+               .append("<ul class=\"cases\">\n");
+            for (XmindOutlineExporter.CaseNode value : group.cases()) {
+               boolean candidate = value.value().candidate();
+               html.append("<li class=\"case ")
+                  .append(candidate ? "candidate" : "formal").append("\">\n");
+               html.append("<div class=\"case-heading\"><span class=\"case-id\">")
+                  .append(htmlText(value.value().caseId())).append("</span> ")
+                  .append("<span class=\"case-name\">")
+                  .append(htmlText(value.value().title())).append("</span>")
+                  .append("<span class=\"badge ")
+                  .append(candidate ? "candidate" : "formal").append("\">")
+                  .append(candidate ? "候选（未批准）" : "正式")
+                  .append("</span></div>\n");
+               html.append("<ul class=\"details\">\n");
+               for (XmindOutlineExporter.Detail detail : value.details()) {
+                  html.append("<li>").append(htmlText(detail.text())).append("</li>\n");
+               }
+               html.append("</ul>\n</li>\n");
+            }
+            html.append("</ul>\n</div>\n");
+         }
+         html.append("</section>\n");
+      }
+      html.append("</main>\n</body>\n</html>\n");
+      return utf8(html.toString());
+   }
+
+   private static String htmlText(String text) {
+      String line = XmindOutlineExporter.oneLine(text);
+      StringBuilder out = new StringBuilder(line.length() + 16);
+      for (int offset = 0; offset < line.length(); ) {
+         int codePoint = line.codePointAt(offset);
+         offset += Character.charCount(codePoint);
+         switch (codePoint) {
+            case '&' -> out.append("&amp;");
+            case '<' -> out.append("&lt;");
+            case '>' -> out.append("&gt;");
+            case '"' -> out.append("&quot;");
+            case '\'' -> out.append("&#39;");
+            default -> out.appendCodePoint(codePoint);
+         }
+      }
+      return out.toString();
+   }
+
+   private static String json(Object value) {
+      return MAPPER.writeValueAsString(value) + "\n";
+   }
+
+   private static byte[] utf8(String text) {
+      return text.getBytes(StandardCharsets.UTF_8);
+   }
+}

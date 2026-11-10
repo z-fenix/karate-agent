@@ -7,6 +7,7 @@ import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.TestFlowMode;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.export.XmindOutlineExporter;
 import io.karatelabs.ext.testflow.stage.StageContext;
 import io.karatelabs.ext.testflow.stage.StageResult;
 import io.karatelabs.ext.testflow.stage.TestFlowStageExecutor;
@@ -18,12 +19,15 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Assume;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.junit.rules.TestName;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -55,11 +59,28 @@ public class DesignSkillBehaviorIT {
       "META-INF/karate/skills/prd-to-xmind-testcases/references/api-testcases-standard.md";
    private static final String PERFORMANCE =
       "META-INF/karate/skills/prd-to-xmind-testcases/references/performance-testcases-standard.md";
+   private static final String XMIND_REFERENCE =
+      "META-INF/karate/skills/prd-to-xmind-testcases/references/xmind-outline-format.md";
 
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
    @Rule
    public TemporaryFolder temp = new TemporaryFolder();
+
+   @Rule
+   public TestName testName = new TestName();
+
+   @Before
+   public void applyScenarioFilter() {
+      String scenario = System.getProperty("test.flow.scenario", "").trim().toLowerCase(Locale.ROOT);
+      if (scenario.isEmpty()) {
+         return;
+      }
+      boolean xmindTest =
+         testName.getMethodName().toLowerCase(Locale.ROOT).contains("xmind");
+      Assume.assumeTrue("scenario filter " + scenario,
+         scenario.contains("xmind") ? xmindTest : !xmindTest);
+   }
 
    @Test
    public void baselineDoesNotShipTheDesignSkillsAndRecordsTheActualOmissions()
@@ -332,6 +353,43 @@ public class DesignSkillBehaviorIT {
       assertFalse(task, task.contains("RAW-ONLY-MARKER"));
       assertEquals(harness.workspace().resolve("approvals"),
          harness.executor.lastContext.inputDir());
+   }
+
+   @Test
+   public void xmindBaselineShipsNoNormalizedImportHierarchyContract() throws Exception {
+      String mode = System.getProperty("test.flow.skill.mode", "application");
+      if (!"baseline".equals(mode)) {
+         return;
+      }
+      assertNull("baseline must not load the XMind outline reference",
+         resource(XMIND_REFERENCE));
+      // The live-model hierarchy-pressure outcome remains NOT_RUN; this records the actual
+      // no-skill baseline: the normalized import contract is simply absent.
+   }
+
+   @Test
+   public void xmindApplicationShipsTheNormalizedHierarchyAndDeterministicOutline()
+      throws Exception {
+      Assume.assumeFalse("baseline mode deliberately has no skill content",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      String reference = resource(XMIND_REFERENCE);
+      assertNotNull("application mode must ship the XMind outline reference", reference);
+      for (String token : List.of("root/module/group/case/detail", "## 需求模块",
+         "### 功能/测试组", "#### CASE-ID｜", "OPML", "UTF-8", "文件 → 导入 → Markdown",
+         "一个 `####` 节点只承载一个 case")) {
+         assertTrue("XMind outline reference must contain " + token,
+            reference.contains(token));
+      }
+
+      XmindOutlineExporter exporter = new XmindOutlineExporter();
+      String markdown = exporter.render(DesignFixtures.groupedOneCase());
+      assertTrue(markdown,
+         markdown.contains("# Shop 测试用例\n## 订单\n### 创建订单\n#### TC-001｜创建成功"));
+      assertTrue(markdown, markdown.contains("\n- 步骤："));
+      assertTrue(markdown, markdown.contains("\n- 预期："));
+      assertFalse(markdown, markdown.contains("\t"));
+      assertEquals(markdown, exporter.render(DesignFixtures.groupedOneCase()));
    }
 
    @Test

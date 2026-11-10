@@ -308,6 +308,60 @@ public final class DesignFixtures {
          candidateCase("CAND-001", MODULE_ORDER, "等待产品确认退款规则", "TP-GEN-NEG"));
    }
 
+   /**
+    * One formal case whose module is the canonical hierarchy path
+    * {@code Shop/订单/创建订单}. The product/root is {@code Shop}, the module node is
+    * {@code 订单}, the group node is {@code 创建订单} and the case title is the scenario.
+    */
+   public static GroupedCases groupedOneCase() {
+      ObjectNode document = CanonicalCaseFixtures.oneFormalCase();
+      ObjectNode value = CanonicalCaseFixtures.caseAt(document, 0);
+      value.put("caseId", "TC-001")
+         .put("module", "Shop/订单/创建订单")
+         .put("title", "创建成功")
+         .put("preconditions", "已登录且拥有订单编辑权限")
+         .put("steps", "1. 打开创建订单页面\n2. 输入有效订单数据\n3. 提交")
+         .put("expectedResult", "1. 返回可观察的订单创建成功结果\n2. 订单可在列表中查询");
+      return new CaseGrouper().group(List.of(CANONICAL.read(document).get(0)));
+   }
+
+   /** One formal case plus one explicit candidate with a visible gap in the same group. */
+   public static GroupedCases groupedOneCaseWithCandidateGap() {
+      GroupedCases formal = groupedOneCase();
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("TC-C-001"));
+      ObjectNode value = CanonicalCaseFixtures.caseAt(document, 0);
+      value.put("module", "Shop/订单/创建订单")
+         .put("title", "金额阈值未知")
+         .put("gap", "等待产品确认金额阈值与错误提示");
+      CanonicalCase candidate = CANONICAL.read(document).get(0);
+      return new CaseGrouper().group(
+         List.of(formal.cases().get(0), candidate));
+   }
+
+   /** Untrusted case text containing markup, JSON/XML metacharacters, tabs and newlines. */
+   public static GroupedCases groupedOneCaseWithUntrustedText() {
+      ObjectNode document = CanonicalCaseFixtures.oneFormalCase();
+      ObjectNode value = CanonicalCaseFixtures.caseAt(document, 0);
+      value.put("caseId", "TC-002")
+         .put("module", "Shop/订单/创建订单")
+         .put("title", "注入<script>alert('x')</script> & <b>粗体</b>")
+         .put("preconditions", "前置 <img src=x onerror=alert(1)>")
+         .put("steps", "1. 打开 </outline><script>evil()</script>\n2.\t提交 & 确认 < >")
+         .put("expectedResult", "1. 返回 \"安全\" & <结果>");
+      return new CaseGrouper().group(List.of(CANONICAL.read(document).get(0)));
+   }
+
+   /** Normalized analysis-only document: analysis rows are retained but are never cases. */
+   public static GroupedCases groupedAnalysisOnly() {
+      return new CaseGrouper().group(analysisOnlyDocument());
+   }
+
+   /** No canonical cases at all; exporters must still produce a valid root-only view. */
+   public static GroupedCases groupedNoCases() {
+      return new CaseGrouper().group(List.of());
+   }
+
    public static MergeSupplement supplementWithExistingId() {
       return MergeSupplement.fromDocument(CanonicalCaseFixtures.document(
          CanonicalCaseFixtures.formalCase("BASE-001", "P1")));
