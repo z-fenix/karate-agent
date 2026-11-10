@@ -293,6 +293,163 @@ public class DesignExportServiceTest {
       }
    }
 
+   @Test
+   public void staticHtmlIsParsedStructureWithSafeEmbeddedJson() throws Exception {
+      install();
+      List<ArtifactRef> artifacts = exports.export(
+         DesignFixtures.withTitle("<img src=x onerror=alert(1)>"));
+      String html = Files.readString(workspace.resolve(
+         artifact(artifacts, "test-cases.html").path()), StandardCharsets.UTF_8);
+
+      assertTrue(html.startsWith("<!DOCTYPE html>"));
+      java.util.Set<String> tags = htmlTags(html);
+      for (String tag : List.of("html", "head", "body", "h1", "table")) {
+         assertTrue("missing parsed tag " + tag + " in " + tags, tags.contains(tag));
+      }
+      assertTrue(html.contains("<main"));
+      assertTrue(html.contains("<section"));
+      assertFalse("the offline report must not contain executable script",
+         tags.contains("script"));
+      assertFalse(html.contains("<script"));
+
+      Map<String, Object> payload = embeddedJson(html);
+      assertEquals("karate-test-flow-design-report/v1", payload.get("schema"));
+      assertEquals(DesignFixtures.FLOW_ID, payload.get("flowId"));
+      @SuppressWarnings("unchecked")
+      List<Map<String, Object>> cases = (List<Map<String, Object>>) payload.get("cases");
+      assertEquals(3, cases.size());
+      assertTrue(cases.stream().anyMatch(row -> "GEN-C-001".equals(row.get("caseId"))
+         && "等待产品确认金额阈值".equals(row.get("gap"))));
+      Map<String, Object> first = cases.get(0);
+      assertEquals("<img src=x onerror=alert(1)>", first.get("title"));
+      String data = embeddedJsonText(html);
+      assertTrue("embedded JSON must escape raw markup", data.contains("\\u003c"));
+      assertFalse(data.contains("<img src=x onerror=alert(1)>"));
+   }
+
+   @Test
+   public void hostileEvidenceTextAndUrlsCannotInjectMarkdown() throws Exception {
+      install();
+      List<ArtifactRef> artifacts = exports.export(DesignFixtures.withHostileEvidence());
+      Map<String, Object> report = readObject(artifact(artifacts, "design-report.json").path());
+      @SuppressWarnings("unchecked")
+      List<Map<String, Object>> links = (List<Map<String, Object>>) report.get("evidenceLinks");
+      assertTrue(links.stream().anyMatch(link -> "docs/ok.md".equals(link.get("sourceId"))
+         && Boolean.TRUE.equals(link.get("safe"))));
+      assertTrue(links.stream().anyMatch(link -> "javascript:alert(1)".equals(
+         link.get("sourceId")) && !Boolean.TRUE.equals(link.get("safe"))));
+      assertTrue(links.stream().anyMatch(link -> "../../etc/passwd".equals(
+         link.get("sourceId")) && !Boolean.TRUE.equals(link.get("safe"))));
+
+      String markdown = Files.readString(
+         workspace.resolve(artifact(artifacts, "design-report.md").path()), StandardCharsets.UTF_8);
+      assertTrue(markdown.contains("../../../../docs/ok.md"));
+      assertFalse(markdown.contains("](javascript:"));
+      assertFalse(markdown.contains("](../../etc/passwd"));
+      assertTrue("parentheses in a safe path must be encoded",
+         markdown.contains("docs/a%29b.md"));
+      assertFalse("a newline must not create a Markdown heading line",
+         markdown.matches("(?s).*\\n### injected.*"));
+      assertTrue("table pipes must be escaped", markdown.contains("\\|"));
+      assertFalse(markdown.contains("\n| fake | row |"));
+      assertTrue(markdown.contains("unsafe link omitted"));
+
+      String html = Files.readString(workspace.resolve(
+         artifact(artifacts, "test-cases.html").path()), StandardCharsets.UTF_8);
+      assertFalse("HTML must not link a scheme", html.contains("href=\"javascript:"));
+      assertTrue(html.contains("Content-Security-Policy"));
+   }
+
+   @Test
+   public void explicitOpmlAndStagingCleanupStaysConfined() throws Exception {
+      install();
+      DesignExportRequest request = DesignExportRequest.of(workspace,
+         DesignFixtures.approvals().requirementsApproval(DesignFixtures.FLOW_ID),
+         "reports/opml", Set.of(DesignExportRequest.Format.OUTLINE,
+            DesignExportRequest.Format.OPML));
+      List<ArtifactRef> artifacts = exports.export(request);
+
+      assertEquals(Set.of("xmind-outline.md", "xmind-outline.opml"), names(artifacts));
+      String opml = Files.readString(
+         workspace.resolve("reports/opml/xmind-outline.opml"), StandardCharsets.UTF_8);
+      assertTrue(opml.startsWith("<?xml"));
+      assertTrue(opml.contains("<opml"));
+      assertTrue(opml.contains("<outline"));
+
+      try (var stream = Files.list(workspace.resolve("reports"))) {
+         assertTrue("staging directories must be cleaned up",
+            stream.noneMatch(path -> path.getFileName().toString()
+               .startsWith(".design-export-")));
+      }
+   }
+
+   @Test
+   public void refusesSymlinkedOutputDirectoriesAndFilesWithoutPartialPublication()
+      throws Exception {
+      install();
+      Path outside = temp.newFolder("outside-" + System.nanoTime()).toPath();
+      Files.createSymbolicLink(workspace.resolve("reports/linkout"), outside);
+      DesignExportRequest linked = DesignExportRequest.of(workspace,
+         DesignFixtures.approvals().requirementsApproval(DesignFixtures.FLOW_ID),
+         "reports/linkout", Set.of(DesignExportRequest.Format.JSON,
+            DesignExportRequest.Format.HTML));
+      assertThrows(RuntimeException.class, () -> exports.export(linked));
+      try (var stream = Files.list(outside)) {
+         assertEquals("nothing may be published through a symlinked directory",
+            0, stream.count());
+      }
+
+      exports.export(DesignFixtures.exportRequest());
+      Path html = workspace.resolve("reports/design/test-cases.html");
+      byte[] previousReport = Files.readAllBytes(
+         workspace.resolve("reports/design/design-report.json"));
+      Path outsideFile = outside.resolve("outside.html");
+      Files.writeString(outsideFile, "outside", StandardCharsets.UTF_8);
+      Files.delete(html);
+      Files.createSymbolicLink(html, outsideFile);
+      assertThrows(IllegalStateException.class,
+         () -> exports.export(DesignFixtures.exportRequest()));
+      assertEquals("outside", Files.readString(outsideFile, StandardCharsets.UTF_8));
+      assertEquals("a refused symlink must not trigger partial publication",
+         Sha256.a(previousReport), Sha256.a(Files.readAllBytes(
+            workspace.resolve("reports/design/design-report.json"))));
+   }
+
+   private static Set<String> htmlTags(String html) throws Exception {
+      java.util.Set<String> tags = new java.util.HashSet<>();
+      javax.swing.text.html.parser.ParserDelegator parser =
+         new javax.swing.text.html.parser.ParserDelegator();
+      parser.parse(new java.io.StringReader(html),
+         new javax.swing.text.html.HTMLEditorKit.ParserCallback() {
+            @Override
+            public void handleStartTag(javax.swing.text.html.HTML.Tag tag,
+                                       javax.swing.text.MutableAttributeSet attributes,
+                                       int position) {
+               tags.add(tag.toString());
+            }
+         }, true);
+      return tags;
+   }
+
+   private static String embeddedJsonText(String html) {
+      String start = "<pre id=\"design-report-data\" hidden>";
+      int from = html.indexOf(start);
+      int to = html.indexOf("</pre>", from);
+      assertTrue("embedded JSON data block is missing", from >= 0 && to > from);
+      return html.substring(from + start.length(), to).trim();
+   }
+
+   private static Map<String, Object> embeddedJson(String html) throws Exception {
+      String json = embeddedJsonText(html)
+         .replace("\\u003c", "<").replace("\\u003e", ">")
+         .replace("\\u0026", "&").replace("\\u2028", " ")
+         .replace("\\u2029", " ");
+      Object parsed = Json.parseStrict(json);
+      @SuppressWarnings("unchecked")
+      Map<String, Object> value = (Map<String, Object>) parsed;
+      return new LinkedHashMap<>(value);
+   }
+
    private ArtifactRef artifact(List<ArtifactRef> artifacts, String suffix) {
       for (ArtifactRef ref : artifacts) {
          if (ref.path().endsWith("/" + suffix) || ref.path().equals(suffix)) {

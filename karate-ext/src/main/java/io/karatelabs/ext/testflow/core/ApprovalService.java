@@ -8,6 +8,7 @@ import io.karatelabs.ext.testflow.design.CaseAudit;
 import io.karatelabs.ext.testflow.design.CaseAuditService;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.design.CanonicalCaseValidator;
+import io.karatelabs.ext.testflow.design.DesignAttemptArchive;
 import io.karatelabs.ext.testflow.intake.EvidenceManifest;
 import io.karatelabs.ext.testflow.intake.ImageInspectionLedger;
 import java.io.IOException;
@@ -611,6 +612,10 @@ public final class ApprovalService {
          }
          return next.withData(data);
       });
+      DesignAttemptArchive.archive(workspace, store,
+         requirementsCurrent
+            ? DesignAttemptArchive.Scope.REPORTS_ONLY
+            : DesignAttemptArchive.Scope.FULL);
    }
 
    private boolean requirementsCurrent(Workspace workspace) {
@@ -1137,22 +1142,22 @@ public final class ApprovalService {
          return false;
       }
       if (flow.state() == TestFlowState.CLARIFYING) {
-         invalidate(store, approval.approvalId());
+         invalidate(workspace, store, approval.approvalId());
          return false;
       }
       if (!snapshotIntact(workspace, approval)) {
-         invalidate(store, approval.approvalId());
+         invalidate(workspace, store, approval.approvalId());
          return false;
       }
       String current;
       try {
          current = ApprovalDigest.requirements(workspace).digest();
       } catch (RuntimeException e) {
-         invalidate(store, approval.approvalId());
+         invalidate(workspace, store, approval.approvalId());
          return false;
       }
       if (!current.equals(approval.digest())) {
-         invalidate(store, approval.approvalId());
+         invalidate(workspace, store, approval.approvalId());
          return false;
       }
       return true;
@@ -1183,7 +1188,7 @@ public final class ApprovalService {
       }
    }
 
-   private void invalidate(FlowStore store, String approvalId) {
+   private void invalidate(Workspace workspace, FlowStore store, String approvalId) {
       store.update(current -> {
          TestFlowSnapshot next = current;
          if (current.state() != TestFlowState.CLARIFYING
@@ -1198,7 +1203,10 @@ public final class ApprovalService {
          Map<String, Object> data = new LinkedHashMap<>(next.data());
          data.remove("requirementsApproval");
          data.remove("designBinding");
-         data.remove("designAudit");
+         Object designAudit = data.remove("designAudit");
+         if (designAudit instanceof Map<?, ?> auditMap && auditMap.get("admission") != null) {
+            data.put("designAuditInvalidated", auditMap);
+         }
          data.remove("designExport");
          boolean clearedCases = data.remove("casesApproval") != null;
          Map<String, Object> marker = new LinkedHashMap<>();
@@ -1212,6 +1220,7 @@ public final class ApprovalService {
          }
          return next.withData(data);
       });
+      DesignAttemptArchive.archive(workspace, store, DesignAttemptArchive.Scope.FULL);
    }
 
    private ClarificationReport loadReport(Workspace workspace) throws ApprovalRequiredException {

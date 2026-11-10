@@ -367,7 +367,9 @@ public final class DesignExportService {
             row.put("section", section);
             row.put("changeId", changeId);
             row.put("effective", Boolean.TRUE.equals(citation.get("effective")));
-            row.put("href", relativeHref(reportDir, projectRoot, sourceId));
+            String href = relativeHref(reportDir, projectRoot, sourceId);
+            row.put("safe", href != null);
+            row.put("href", href == null ? "" : href);
             links.add(row);
          }
       }
@@ -375,19 +377,68 @@ public final class DesignExportService {
    }
 
    private String relativeHref(Path reportDir, Path projectRoot, String sourceId) {
-      if (sourceId.isBlank()) {
-         return "";
+      if (sourceId.isBlank() || !safeSourcePath(sourceId)) {
+         return null;
       }
       try {
          Path target = Path.of(sourceId);
          if (!target.isAbsolute()) {
             target = projectRoot.resolve(sourceId);
          }
-         return reportDir.relativize(target.toAbsolutePath().normalize())
+         String href = reportDir.relativize(target.toAbsolutePath().normalize())
             .toString().replace('\\', '/');
+         return encodeHref(href);
       } catch (RuntimeException e) {
-         return sourceId;
+         return null;
       }
+   }
+
+   /**
+    * Rejects URL schemes, absolute paths, file/classpath references, control characters, Windows
+    * separators and traversal segments. The caller renders only a confined relative link.
+    */
+   private static boolean safeSourcePath(String sourceId) {
+      if (sourceId.startsWith("/") || sourceId.startsWith("\\")
+         || sourceId.startsWith("file:") || sourceId.startsWith("classpath:")
+         || sourceId.contains("\\")
+         || sourceId.matches("^[A-Za-z][A-Za-z0-9+.-]*:.*")
+         || sourceId.chars().anyMatch(Character::isISOControl)) {
+         return false;
+      }
+      try {
+         Path path = Path.of(sourceId);
+         if (path.isAbsolute()) {
+            return false;
+         }
+         for (Path segment : path) {
+            if ("..".equals(segment.toString())) {
+               return false;
+            }
+         }
+         return true;
+      } catch (RuntimeException e) {
+         return false;
+      }
+   }
+
+   /** Percent-encodes Markdown-link metacharacters without changing the confined relative path. */
+   private static String encodeHref(String href) {
+      StringBuilder encoded = new StringBuilder(href.length() + 8);
+      for (int index = 0; index < href.length(); index++) {
+         char ch = href.charAt(index);
+         switch (ch) {
+            case ' ' -> encoded.append("%20");
+            case '(' -> encoded.append("%28");
+            case ')' -> encoded.append("%29");
+            case '|' -> encoded.append("%7C");
+            case '<' -> encoded.append("%3C");
+            case '>' -> encoded.append("%3E");
+            case '"' -> encoded.append("%22");
+            case '`' -> encoded.append("%60");
+            default -> encoded.append(ch);
+         }
+      }
+      return encoded.toString();
    }
 
    private List<Map<String, Object>> caseRows(List<CanonicalCase> cases) {
@@ -732,9 +783,14 @@ public final class DesignExportService {
       List<?> links = list(payload.get("evidenceLinks"));
       for (Object element : links) {
          Map<String, Object> link = map(element);
-         out.append("- [").append(md(text(link.get("sourceId")))).append("](")
-            .append(md(text(link.get("href")))).append(") ")
-            .append(md(text(link.get("section"))));
+         out.append("- ").append(md(text(link.get("sourceId"))));
+         String href = text(link.get("href"));
+         if (Boolean.TRUE.equals(link.get("safe")) && !href.isBlank()) {
+            out.append(" [link](").append(mdUrl(href)).append(')');
+         } else {
+            out.append(" [unsafe link omitted]");
+         }
+         out.append(' ').append(md(text(link.get("section"))));
          String changeId = text(link.get("changeId"));
          if (!changeId.isEmpty()) {
             out.append(" (").append(md(changeId)).append(')');
@@ -812,10 +868,33 @@ public final class DesignExportService {
    }
 
    private static String md(String value) {
-      return value == null ? "" : value
-         .replace("&", "&amp;")
-         .replace("<", "&lt;")
-         .replace(">", "&gt;");
+      if (value == null) {
+         return "";
+      }
+      StringBuilder out = new StringBuilder(value.length());
+      for (int index = 0; index < value.length(); index++) {
+         char ch = value.charAt(index);
+         if (ch == '\r' || ch == '\n') {
+            out.append(' ');
+         } else if (!Character.isISOControl(ch)) {
+            switch (ch) {
+               case '\\' -> out.append("\\\\");
+               case '&' -> out.append("&amp;");
+               case '<' -> out.append("&lt;");
+               case '>' -> out.append("&gt;");
+               case '|' -> out.append("\\|");
+               case '[' -> out.append("\\[");
+               case ']' -> out.append("\\]");
+               default -> out.append(ch);
+            }
+         }
+      }
+      return out.toString();
+   }
+
+   /** A confined relative link produced by {@link #encodeHref}; only entity-escape it. */
+   private static String mdUrl(String href) {
+      return href.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
    }
 
    // ---- helpers ----

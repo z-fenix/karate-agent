@@ -88,9 +88,16 @@ public final class StaticHtmlWriter {
          out.append("<h3>相对证据链接</h3>\n<ul>\n");
          for (Object element : links) {
             Map<String, Object> link = map(element);
-            out.append("<li><a href=\"").append(attr(text(link.get("href")))).append("\">")
-               .append(html(text(link.get("sourceId")))).append("</a> ")
-               .append(html(text(link.get("section"))));
+            String href = text(link.get("href"));
+            out.append("<li>");
+            if (Boolean.TRUE.equals(link.get("safe")) && !href.isBlank()) {
+               out.append("<a href=\"").append(attr(href)).append("\">")
+                  .append(html(text(link.get("sourceId")))).append("</a>");
+            } else {
+               out.append("<span>").append(html(text(link.get("sourceId"))))
+                  .append("</span> <em>unsafe link omitted</em>");
+            }
+            out.append(' ').append(html(text(link.get("section"))));
             String changeId = text(link.get("changeId"));
             if (!changeId.isEmpty()) {
                out.append(" (").append(html(changeId)).append(")");

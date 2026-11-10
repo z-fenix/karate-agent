@@ -214,10 +214,12 @@ public final class CaseRevisionService {
             data.remove("designAudit");
             return advanced.withData(data);
          });
+         DesignAttemptArchive.archive(workspace, store,
+            DesignAttemptArchive.Scope.REPORTS_ONLY);
          return new RevisionResult(revisionId, workspace.flowId(), previousDigest,
             canonicalDigest, audit.digest(), mappings, audit, target);
       } catch (RuntimeException | Error e) {
-         restore.rollback(workspace, store);
+         restore.rollback(workspace, store, e);
          throw e;
       }
    }
@@ -239,8 +241,8 @@ public final class CaseRevisionService {
       return DesignBinding.create(workspace, approval, attemptId, canonicalBytes);
    }
 
-   private record RestorePoint(TestFlowSnapshot flow, byte[] canonical, byte[] auditJson,
-                               byte[] auditMd, byte[] revisions, byte[] binding) {
+   record RestorePoint(TestFlowSnapshot flow, byte[] canonical, byte[] auditJson,
+                       byte[] auditMd, byte[] revisions, byte[] binding) {
 
       static RestorePoint capture(Workspace workspace, TestFlowSnapshot flow) {
          return new RestorePoint(flow,
@@ -251,13 +253,21 @@ public final class CaseRevisionService {
             readBytes(workspace, DesignBinding.PATH));
       }
 
-      void rollback(Workspace workspace, FlowStore store) {
-         restore(workspace, "design/canonical-cases.json", canonical);
-         restore(workspace, "design/case-audit.json", auditJson);
-         restore(workspace, "design/case-audit.md", auditMd);
-         restore(workspace, "design/case-revisions.json", revisions);
-         restore(workspace, DesignBinding.PATH, binding);
-         store.update(current -> current.withState(flow.state()).withData(flow.data()));
+      /**
+       * Attempts every restore even when one fails; the original revision exception is always
+       * preserved and secondary rollback failures are attached as suppressed.
+       */
+      void rollback(Workspace workspace, FlowStore store, Throwable original) {
+         restore(workspace, "design/canonical-cases.json", canonical, original);
+         restore(workspace, "design/case-audit.json", auditJson, original);
+         restore(workspace, "design/case-audit.md", auditMd, original);
+         restore(workspace, "design/case-revisions.json", revisions, original);
+         restore(workspace, DesignBinding.PATH, binding, original);
+         try {
+            store.update(current -> current.withState(flow.state()).withData(flow.data()));
+         } catch (Throwable rollbackFailure) {
+            original.addSuppressed(rollbackFailure);
+         }
       }
 
       private static byte[] readBytes(Workspace workspace, String relative) {
@@ -272,20 +282,20 @@ public final class CaseRevisionService {
          }
       }
 
-      private static void restore(Workspace workspace, String relative, byte[] bytes) {
-         Path path = workspace.resolve(relative);
-         if (bytes != null) {
-            workspace.replaceAtomic(relative, bytes);
-            return;
-         }
-         if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
-            && !Files.isSymbolicLink(path)) {
-            try {
-               Files.delete(path);
-            } catch (IOException e) {
-               throw new UncheckedIOException(
-                  "cannot remove partially written revision artifact: " + path, e);
+      private static void restore(Workspace workspace, String relative, byte[] bytes,
+                                  Throwable original) {
+         try {
+            Path path = workspace.resolve(relative);
+            if (bytes != null) {
+               workspace.replaceAtomic(relative, bytes);
+               return;
             }
+            if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+               && !Files.isSymbolicLink(path)) {
+               Files.delete(path);
+            }
+         } catch (Throwable rollbackFailure) {
+            original.addSuppressed(rollbackFailure);
          }
       }
    }

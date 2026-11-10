@@ -767,8 +767,34 @@ public final class DesignFixtures {
       installBase(root, true);
    }
 
-   public static void installL0Auditing(Path root) {
+   /**
+    * Installs a real R approval and a canonical design whose audit is deterministically
+    * {@code 修订后可执行} (a formal case omits an approved coverage minimum) without running the
+    * design coverage gate. Used only to pin non-admissible resume idempotence.
+    */
+   public static void installNonAdmissibleAuditing(Path root) {
       ApprovalFixtures.install(root);
+      projectRoot = root.toAbsolutePath().normalize();
+      workspace = ApprovalFixtures.workspace();
+      approvals = ApprovalFixtures.approvals();
+      ApprovalRecord approval;
+      try {
+         approval = approvals.approveRequirements(FLOW_ID,
+            ApprovalFixtures.validRWithDesignEvidence(generalDesignEvidence()));
+      } catch (Exception e) {
+         throw new IllegalStateException("cannot install non-admissible audit fixture", e);
+      }
+      FlowStore store = new FlowStore(workspace);
+      TestFlowStateMachine machine = new TestFlowStateMachine();
+      store.update(flow -> machine.transition(flow, TestFlowState.DESIGNING));
+      store.update(flow -> machine.transition(flow, TestFlowState.AUDITING));
+      writeCanonicalDocument(List.of(
+         formalCase("REV-001", MODULE_ORDER, "functional",
+            "TP-MODULE-" + MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG")), "L2");
+      installDesignBindingAndData(approval);
+   }
+
+   public static void installL0Auditing(Path root) {      ApprovalFixtures.install(root);
       projectRoot = root.toAbsolutePath().normalize();
       workspace = ApprovalFixtures.workspace();
       approvals = ApprovalFixtures.approvals();
@@ -1003,6 +1029,61 @@ public final class DesignFixtures {
          throw new IllegalStateException("the export fixture lost its R approval");
       }
       return DesignExportRequest.all(workspace, approval);
+   }
+
+   /**
+    * Adds hostile source/evidence text to the export fixture: newlines, Markdown link/table
+    * metacharacters, a scheme and a path escape. The canonical schema is unchanged; only the
+    * renderer must neutralise these values. The binding and audit are refreshed for the new bytes.
+    */
+   public static DesignExportRequest withHostileEvidence() {
+      if (workspace == null || approvals == null) {
+         throw new IllegalStateException("installExport must be called before withHostileEvidence");
+      }
+      Map<String, Object> document = readJson("design/canonical-cases.json");
+      @SuppressWarnings("unchecked")
+      List<Map<String, Object>> cases = (List<Map<String, Object>>) document.get("cases");
+      @SuppressWarnings("unchecked")
+      Map<String, Object> metadata = (Map<String, Object>) cases.get(0).get("metadata");
+      metadata.put("sourceCitations", List.of(
+         citation("docs/ok.md", "v1", "safe section", "CHG-001", true),
+         citation("javascript:alert(1)", "v1", "scheme", "CHG-002", true),
+         citation("../../etc/passwd", "v1", "escape", "CHG-003", true),
+         citation("docs/line\n### injected | pipe", "v1\n## heading | pipe",
+            "section | pipe\n### injected", "CHG-004\n| ---", true),
+         citation("docs/a)b.md", "v1", "paren", "CHG-005", true)));
+      metadata.put("sourceVersions", List.of("v1", "v1\n## heading | pipe"));
+      metadata.put("changeIds", List.of("CHG-001", "CHG-002", "CHG-003",
+         "CHG-004\n| ---", "CHG-005"));
+      @SuppressWarnings("unchecked")
+      List<Map<String, Object>> analysis =
+         (List<Map<String, Object>>) document.get("analysis");
+      Map<String, Object> hostile = new LinkedHashMap<>();
+      hostile.put("sheet", "分析 | sheet\n### injected");
+      hostile.put("row", 9);
+      hostile.put("column", "列 | col");
+      hostile.put("value", "值 | value\n| fake | row |");
+      analysis.add(hostile);
+      writeJson("design/canonical-cases.json", document);
+      ApprovalRecord approval = approvals.requirementsApproval(FLOW_ID);
+      if (approval == null) {
+         throw new IllegalStateException("the export fixture lost its R approval");
+      }
+      persistExportBinding(approval);
+      new CaseAuditService().audit(AuditRequest.of(workspace, true));
+      return DesignExportRequest.all(workspace, approval);
+   }
+
+   private static Map<String, Object> citation(String sourceId, String version, String section,
+                                               String changeId, boolean effective) {
+      Map<String, Object> citation = new LinkedHashMap<>();
+      citation.put("sourceId", sourceId);
+      citation.put("version", version);
+      citation.put("section", section);
+      citation.put("changeId", changeId);
+      citation.put("rule", "fixture rule");
+      citation.put("effective", effective);
+      return citation;
    }
 
    private static void persistExportBinding(ApprovalRecord approval) {

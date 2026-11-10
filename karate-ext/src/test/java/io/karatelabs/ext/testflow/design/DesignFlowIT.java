@@ -11,8 +11,11 @@ import io.karatelabs.ext.testflow.core.ApprovalRequiredException;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.core.FlowStore;
+import io.karatelabs.ext.testflow.core.StaleApprovalException;
 import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.export.DesignExportRequest;
+import io.karatelabs.ext.testflow.export.DesignExportService;
 import io.karatelabs.ext.testflow.stage.StageContext;
 import io.karatelabs.ext.testflow.stage.StageResult;
 import io.karatelabs.ext.testflow.stage.TestFlowStageExecutor;
@@ -31,6 +34,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -260,6 +264,219 @@ public class DesignFlowIT {
       assertFalse(Files.exists(workspace.resolve("runs/formal")));
    }
 
+   @Test
+   public void everyPublishedFormatIsRevalidatedAfterExternalTAndRestorable() throws Exception {
+      for (String file : List.of(
+         "design-report.json", "design-report.md", "test-cases.html", "test-cases.xlsx",
+         "xmind-outline.md", "mindmap.xmind", "mindmap.mm", "mindmap.html")) {
+         for (boolean missing : List.of(false, true)) {
+            setUp();
+            ApprovedT approved = reachApprovedT();
+            Path artifact = approved.workspace().resolve("reports/design/" + file);
+            byte[] original = Files.readAllBytes(artifact);
+            if (missing) {
+               Files.delete(artifact);
+            } else {
+               byte[] tampered = original.clone();
+               tampered[tampered.length / 2] ^= 0x5a;
+               Files.write(artifact, tampered);
+            }
+            long settled = service.status(FLOW_ID).version();
+
+            assertThrows(StaleApprovalException.class, () -> service.resume(FLOW_ID));
+
+            assertEquals(TestFlowState.AWAITING_CASE_APPROVAL,
+               service.status(FLOW_ID).state());
+            assertEquals("report damage must not advance or rewrite the flow",
+               settled, service.status(FLOW_ID).version());
+            assertTrue("report damage alone must not invalidate current T",
+               service.approvals().isCurrent(approved.caseApproval()));
+            assertArrayEquals("report damage must not rewrite canonical cases",
+               approved.canonical(), Files.readAllBytes(
+                  approved.workspace().resolve("design/canonical-cases.json")));
+            assertFalse(Files.exists(approved.workspace().resolve("runs/formal")));
+            assertFalse(Files.exists(
+               approved.workspace().resolve("runs/execution-results.json")));
+
+            Files.write(artifact, original);
+            assertEquals(TestFlowState.AUTHORING, service.resume(FLOW_ID).state());
+            assertFalse(Files.exists(approved.workspace().resolve("runs/formal")));
+         }
+      }
+   }
+
+   @Test
+   public void missingArtifactCanBeReExportedWithoutRewritingCanonicalOrInvalidatingT()
+      throws Exception {
+      ApprovedT approved = reachApprovedT();
+      Path artifact = approved.workspace().resolve("reports/design/test-cases.xlsx");
+      byte[] original = Files.readAllBytes(artifact);
+      Files.delete(artifact);
+      assertThrows(StaleApprovalException.class, () -> service.resume(FLOW_ID));
+
+      DesignExportService exports = new DesignExportService();
+      exports.export(DesignExportRequest.all(approved.workspace(),
+         service.approvals().requirementsApproval(FLOW_ID)));
+
+      assertArrayEquals(original, Files.readAllBytes(artifact));
+      assertArrayEquals(approved.canonical(), Files.readAllBytes(
+         approved.workspace().resolve("design/canonical-cases.json")));
+      assertTrue(service.approvals().isCurrent(approved.caseApproval()));
+      assertEquals(TestFlowState.AUTHORING, service.resume(FLOW_ID).state());
+      assertFalse(Files.exists(approved.workspace().resolve("runs/formal")));
+   }
+
+   @Test
+   public void missingOrAlteredDesignExportMetadataBlocksAuthoringWithoutInvalidatingT()
+      throws Exception {
+      for (String mutation : List.of("missing", "attempt", "artifact")) {
+         setUp();
+         ApprovedT approved = reachApprovedT();
+         Workspace workspace = approved.workspace();
+         FlowStore store = new FlowStore(workspace);
+         Map<String, Object> original = deepCopy(store.load().data().get("designExport"));
+         Map<String, Object> data = new LinkedHashMap<>(store.load().data());
+         if ("missing".equals(mutation)) {
+            data.remove("designExport");
+         } else {
+            Map<String, Object> export = deepCopy(original);
+            if ("attempt".equals(mutation)) {
+               export.put("attemptId", "other-attempt");
+            } else {
+               @SuppressWarnings("unchecked")
+               List<Map<String, Object>> artifacts =
+                  (List<Map<String, Object>>) export.get("artifacts");
+               artifacts.get(0).put("sha256", "0".repeat(64));
+            }
+            data.put("designExport", export);
+         }
+         store.update(flow -> flow.withData(data));
+
+         assertThrows(StaleApprovalException.class, () -> service.resume(FLOW_ID));
+         assertEquals(TestFlowState.AWAITING_CASE_APPROVAL,
+            service.status(FLOW_ID).state());
+         assertTrue(service.approvals().isCurrent(approved.caseApproval()));
+         assertArrayEquals(approved.canonical(), Files.readAllBytes(
+            workspace.resolve("design/canonical-cases.json")));
+         assertFalse(Files.exists(workspace.resolve("runs/formal")));
+
+         store.update(flow -> {
+            Map<String, Object> restored = new LinkedHashMap<>(flow.data());
+            restored.put("designExport", original);
+            return flow.withData(restored);
+         });
+         assertEquals(TestFlowState.AUTHORING, service.resume(FLOW_ID).state());
+      }
+   }
+
+   @Test
+   public void repeatedNonAdmissibleAuditResumeIsVersionAndContentIdempotent()
+      throws Exception {
+      Path root = temp.newFolder("non-admissible-" + System.nanoTime()).toPath();
+      DesignFixtures.installNonAdmissibleAuditing(root);
+      Workspace workspace = DesignFixtures.workspace();
+      TestFlowService flow = new TestFlowService(root);
+
+      TestFlowService.Status first = flow.resume(DesignFixtures.FLOW_ID);
+      assertEquals(TestFlowState.AUDITING, first.state());
+      assertEquals(CaseAudit.REVISION_ADMISSIBLE, first.caseAuditAdmission());
+      long version = first.version();
+      Map<String, Object> audit = deepCopy(
+         new FlowStore(workspace).load().data().get("designAudit"));
+
+      TestFlowService.Status second = flow.resume(DesignFixtures.FLOW_ID);
+
+      assertEquals(TestFlowState.AUDITING, second.state());
+      assertEquals("a repeated non-admissible resume must not bump the version",
+         version, second.version());
+      assertEquals(audit, deepCopy(
+         new FlowStore(workspace).load().data().get("designAudit")));
+   }
+
+   @Test
+   public void flowLevelLaterFormatExportFailureStaysAtReviewWithNoReferencesOrRun()
+      throws Exception {
+      Workspace workspace = startToDesignGateAfterDesign();
+      assertEquals(TestFlowState.AUDITING, service.resume(FLOW_ID).state());
+      assertEquals(TestFlowState.AWAITING_CASE_REVIEW, service.resume(FLOW_ID).state());
+      Path directory = workspace.resolve("reports/design");
+      Files.createDirectories(directory);
+      Files.createDirectory(directory.resolve("mindmap.html"));
+
+      assertThrows(IllegalStateException.class, () -> service.resume(FLOW_ID));
+
+      assertEquals(TestFlowState.AWAITING_CASE_REVIEW, service.status(FLOW_ID).state());
+      assertNull("a failed export must not publish a current reference",
+         new FlowStore(workspace).load().data().get("designExport"));
+      assertFalse(Files.exists(directory.resolve("design-report.json")));
+      assertFalse(Files.exists(directory.resolve("test-cases.xlsx")));
+      assertFalse(Files.exists(workspace.resolve("runs/formal")));
+
+      Files.delete(directory.resolve("mindmap.html"));
+      assertEquals(TestFlowState.AWAITING_CASE_APPROVAL, service.resume(FLOW_ID).state());
+      assertTrue(Files.isRegularFile(directory.resolve("mindmap.html")));
+      assertFalse(Files.exists(workspace.resolve("runs/formal")));
+   }
+
+   @Test
+   public void invalidationSurfacesArchiveFailureWhileRemainingFailClosed() throws Exception {
+      Workspace workspace = startToDesignGateAfterDesign();
+      assertEquals(TestFlowState.AUDITING, service.resume(FLOW_ID).state());
+      assertEquals(TestFlowState.AWAITING_CASE_REVIEW, service.resume(FLOW_ID).state());
+      Files.writeString(workspace.resolve("requirements/ledger.md"),
+         Files.readString(workspace.resolve("requirements/ledger.md"))
+            + "\n\nA changed accepted requirement.\n",
+         StandardCharsets.UTF_8);
+
+      DesignAttemptArchive.TEST_MOVE_OBSERVER = (index, source, target) -> {
+         throw new IllegalStateException("forced archive failure");
+      };
+      try {
+         assertThrows(IllegalStateException.class, () -> service.resume(FLOW_ID));
+      } finally {
+         DesignAttemptArchive.TEST_MOVE_OBSERVER = null;
+      }
+
+      assertEquals(TestFlowState.CLARIFYING, service.status(FLOW_ID).state());
+      assertNull("R must already be invalidated even when cleanup fails",
+         service.approvals().requirementsApproval(FLOW_ID));
+      assertFalse(Files.exists(workspace.resolve("runs/formal")));
+
+      // Retrying the controlled transition archives the restored current attempt without
+      // duplicate history and proceeds to the R gate.
+      assertEquals(TestFlowState.AWAITING_REQUIREMENTS_APPROVAL,
+         service.resume(FLOW_ID).state());
+      assertFalse(Files.exists(workspace.resolve("design/design-binding.json")));
+      assertFalse(Files.exists(workspace.resolve("reports/design")));
+      try (var stream = Files.list(workspace.resolve("design/attempts"))) {
+         assertEquals(1, stream.count());
+      }
+   }
+
+   private ApprovedT reachApprovedT() throws Exception {
+      Workspace workspace = startToDesignGateAfterDesign();
+      assertEquals(TestFlowState.AUDITING, service.resume(FLOW_ID).state());
+      assertEquals(TestFlowState.AWAITING_CASE_REVIEW, service.resume(FLOW_ID).state());
+      assertEquals(TestFlowState.AWAITING_CASE_APPROVAL, service.resume(FLOW_ID).state());
+      CaseAudit audit = readAudit(workspace);
+      ApprovalRecord approval = service.approvals().approveCases(FLOW_ID,
+         tRequest(audit, workspace));
+      assertTrue(service.approvals().isCurrent(approval));
+      return new ApprovedT(workspace, approval,
+         Files.readAllBytes(workspace.resolve("design/canonical-cases.json")));
+   }
+
+   private static Map<String, Object> deepCopy(Object value) {
+      @SuppressWarnings("unchecked")
+      Map<String, Object> copy = (Map<String, Object>) Json.parseStrict(
+         Json.of(value).toStringPretty());
+      return copy;
+   }
+
+   private record ApprovedT(Workspace workspace, ApprovalRecord caseApproval,
+                            byte[] canonical) {
+   }
+
    private Workspace startToAuditing() throws Exception {
       startToDesignGateAfterDesign();
       Workspace workspace = Workspace.open(projectRoot, FLOW_ID);
@@ -354,14 +571,16 @@ public class DesignFlowIT {
 
    private boolean archivedReportMatches(Workspace workspace, String expectedHtmlSha)
       throws IOException {
-      Path history = workspace.resolve("reports/history");
-      if (!Files.isDirectory(history)) {
-         return false;
-      }
-      try (var stream = Files.walk(history)) {
-         for (Path path : stream.filter(Files::isRegularFile).toList()) {
-            if (path.getFileName().toString().equals("test-cases.html")) {
-               return expectedHtmlSha.equals(Sha256Hex.of(path));
+      for (Path root : List.of(workspace.resolve("reports/history"),
+         workspace.resolve("design/attempts"))) {
+         if (!Files.isDirectory(root)) {
+            continue;
+         }
+         try (var stream = Files.walk(root)) {
+            for (Path path : stream.filter(Files::isRegularFile).toList()) {
+               if (path.getFileName().toString().equals("test-cases.html")) {
+                  return expectedHtmlSha.equals(Sha256Hex.of(path));
+               }
             }
          }
       }
