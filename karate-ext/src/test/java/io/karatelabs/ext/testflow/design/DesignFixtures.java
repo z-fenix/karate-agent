@@ -277,6 +277,175 @@ public final class DesignFixtures {
       return List.of(cases);
    }
 
+   // ---- grouping, merge and analysis-projection fixtures ----
+
+   /**
+    * One formal API case that is simultaneously in a primary suite, an explicit smoke suite and
+    * an automation reference view. These are three views of one unique case, not three cases.
+    */
+   public static CaseGrouper.Input oneApiCaseInPrimarySmokeAndAutomationViews() {
+      CanonicalCase api = formalCase("API-001", MODULE_USER, "api", "TP-API-SUCCESS");
+      return new CaseGrouper.Input(List.of(api),
+         List.of(new CaseGrouper.SuiteReference("smoke",
+            List.of("API-001"), Map.of("API-001", "critical API path selected for smoke"))));
+   }
+
+   /** Five formal verification targets plus one candidate for primary-partition assertions. */
+   public static List<CanonicalCase> primaryPartitionCases() {
+      return List.of(
+         formalCase("FUN-001", MODULE_ORDER, "functional", "TP-GEN-MAIN"),
+         formalCase("API-001", MODULE_USER, "api", "TP-API-SUCCESS"),
+         formalCase("PERF-001", MODULE_LOGIN, "performance", "TP-PERF-LOGIN"),
+         formalCase("UI-001", MODULE_ORDER, "ui", "TP-GEN-MAIN"),
+         formalCase("UNC-001", MODULE_ORDER, "unclassified", "TP-GEN-MAIN"),
+         candidateCase("CAND-001", MODULE_ORDER, "等待产品确认退款规则", "TP-GEN-NEG"));
+   }
+
+   /** Stable base list: one formal, one candidate, no duplicate IDs. */
+   public static List<CanonicalCase> baseCases() {
+      return List.of(
+         formalCase("BASE-001", MODULE_ORDER, "functional", "TP-GEN-MAIN"),
+         candidateCase("CAND-001", MODULE_ORDER, "等待产品确认退款规则", "TP-GEN-NEG"));
+   }
+
+   public static MergeSupplement supplementWithExistingId() {
+      return MergeSupplement.fromDocument(CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.formalCase("BASE-001", "P1")));
+   }
+
+   public static MergeSupplement supplementWithDuplicateWithin() {
+      return MergeSupplement.fromDocument(CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.formalCase("SUP-001", "P1"),
+         CanonicalCaseFixtures.candidateCase("SUP-001")));
+   }
+
+   public static MergeSupplement supplementWithNewCases() {
+      return MergeSupplement.fromDocument(CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.formalCase("SUP-001", "P1"),
+         CanonicalCaseFixtures.candidateCase("SUP-C-001")));
+   }
+
+   /** Candidate supplement missing a metadata value that the caller explicitly defaults. */
+   public static MergeSupplement supplementWithDefaults() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-C-001"));
+      CanonicalCaseFixtures.metadataAt(document, 0).remove("mockPolicy");
+      return MergeSupplement.fromDocument(document).withMetadataDefault("mockPolicy", "none");
+   }
+
+   /** A default never overwrites a value the supplement already declares. */
+   public static MergeSupplement supplementWithExistingMetadataValue() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-C-001"));
+      CanonicalCaseFixtures.metadataAt(document, 0).put("mockPolicy", "existing-policy");
+      return MergeSupplement.fromDocument(document).withMetadataDefault("mockPolicy", "none");
+   }
+
+   /** Two absent metadata keys, only one default: the other still fails closed. */
+   public static MergeSupplement supplementWithUnspecifiedMetadataGap() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-C-001"));
+      ObjectNode metadata = CanonicalCaseFixtures.metadataAt(document, 0);
+      metadata.remove("mockPolicy");
+      metadata.remove("protocol");
+      return MergeSupplement.fromDocument(document).withMetadataDefault("mockPolicy", "none");
+   }
+
+   /**
+    * Supplement analysis rows: one new correlation plus one extra value at the same
+    * sheet/row/column as a base legacy extra, which must both survive the merge.
+    */
+   public static MergeSupplement supplementWithAnalysis() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-A-001"));
+      ArrayNode analysis = document.putArray("analysis");
+      ObjectNode extra = analysis.addObject();
+      extra.put("sheet", "补充分析");
+      extra.put("row", 2);
+      extra.put("column", "备注");
+      extra.put("value", "补充保留值");
+      ObjectNode sameCell = analysis.addObject();
+      sameCell.put("sheet", "");
+      sameCell.put("row", 1);
+      sameCell.put("column", "附加列1");
+      sameCell.put("value", "supplement-value");
+      return MergeSupplement.fromDocument(document);
+   }
+
+   /** An exact duplicate of a base analysis row must not be double-counted. */
+   public static MergeSupplement supplementWithDuplicateAnalysisRow() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-A-002"));
+      ObjectNode row = document.putArray("analysis").addObject();
+      row.put("sheet", "");
+      row.put("row", 1);
+      row.put("column", "附加列1");
+      row.put("value", "legacy-8");
+      return MergeSupplement.fromDocument(document);
+   }
+
+   public static ObjectNode staleIndexSupplementDocument() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-C-001"));
+      document.put("uniqueFormalCount", 99);
+      return document;
+   }
+
+   public static ObjectNode staleIndexViewsDocument() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-C-001"));
+      document.putArray("views").addObject().put("name", "api").put("count", 99);
+      return document;
+   }
+
+   public static MergeSupplement malformedSupplement() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-C-001"));
+      CanonicalCaseFixtures.caseAt(document, 0).remove("expectedResult");
+      return MergeSupplement.fromDocument(document);
+   }
+
+   /** Validated normalized legacy document for 10/11-column extra-column tests. */
+   public static ObjectNode normalizedLegacy(int columnCount) {
+      return CANONICAL.normalizeLegacy(CanonicalCaseFixtures.legacyCandidateDocument(columnCount));
+   }
+
+   public static ObjectNode dividerLegacyDocument() {
+      ObjectNode legacy = CanonicalCaseFixtures.legacyCandidateDocument(10);
+      ArrayNode rows = (ArrayNode) legacy.get("rows");
+      rows.addObject().put("divider", true);
+      return CANONICAL.normalizeLegacy(legacy);
+   }
+
+   public static ObjectNode analysisOnlyDocument() {
+      ObjectNode document = MAPPER.createObjectNode();
+      document.put("schema", CanonicalCaseValidator.SCHEMA);
+      document.putArray("cases");
+      ObjectNode row = document.putArray("analysis").addObject();
+      row.put("sheet", "分析");
+      row.put("row", 3);
+      row.put("column", "备注");
+      row.put("value", "只有分析行");
+      return document;
+   }
+
+   public static ObjectNode malformedNormalizedDocument() {
+      ObjectNode document = normalizedLegacy(10);
+      ObjectNode row = (ObjectNode) document.get("analysis").get(0);
+      row.remove("value");
+      return document;
+   }
+
+   /** Normalized legacy formal rows stay invalid until explicitly imported as candidates. */
+   public static ObjectNode invalidNormalizedFormalDocument() {
+      return CANONICAL.normalizeLegacy(CanonicalCaseFixtures.legacyCaseDocument(8));
+   }
+
+   public static ObjectNode withStaleIndex(ObjectNode document) {
+      document.put("uniqueFormalCount", 99);
+      return document;
+   }
+
    public static String candidateJson(String evidenceLevel, List<CanonicalCase> cases) {
       ObjectNode document = MAPPER.createObjectNode();
       document.put("schema", DESIGN_CANDIDATE_SCHEMA);
