@@ -121,6 +121,34 @@ public final class CanonicalCaseFixtures {
     * width is rejected by the unified normalizer.
     */
    public static ObjectNode legacyCaseDocument(int columnCount) {
+      return legacyTable(columnCount);
+   }
+
+   /** Legacy candidate table; candidates must carry an explicit gap before they can be read. */
+   public static ObjectNode legacyCandidateDocument(int columnCount) {
+      ObjectNode document = legacyTable(columnCount);
+      document.put("case_set", "candidate");
+      row(document, 0).put("case_set", "candidate")
+         .put("gap", "等待产品确认阈值");
+      return document;
+   }
+
+   /** Report-shaped legacy input used to exercise sheet names and row numbers. */
+   public static ObjectNode legacySheetDocument(String sheetName, int columnCount,
+                                                boolean withGap) {
+      ObjectNode document = MAPPER.createObjectNode();
+      ArrayNode sheets = document.putArray("sheets");
+      ObjectNode sheet = legacyTable(columnCount);
+      sheet.put("name", sheetName);
+      sheet.put("kind", "test_cases");
+      if (withGap) {
+         row(sheet, 0).put("gap", "等待产品确认阈值");
+      }
+      sheets.add(sheet);
+      return document;
+   }
+
+   public static ObjectNode legacyTable(int columnCount) {
       ObjectNode document = MAPPER.createObjectNode();
       ArrayNode columns = document.putArray("columns");
       for (String column : EXTERNAL_COLUMNS) {
@@ -144,6 +172,10 @@ public final class CanonicalCaseFixtures {
          values.add("legacy-" + index);
       }
       return document;
+   }
+
+   public static ObjectNode row(ObjectNode table, int index) {
+      return (ObjectNode) table.get("rows").get(index);
    }
 
    public static ObjectNode caseAt(ObjectNode document, int index) {

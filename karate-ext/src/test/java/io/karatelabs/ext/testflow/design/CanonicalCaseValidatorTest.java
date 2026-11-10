@@ -94,7 +94,7 @@ public class CanonicalCaseValidatorTest {
    @Test
    public void normalizesLegacyTenAndElevenColumnInputsToEightCanonicalFields() {
       for (int columnCount : List.of(8, 10, 11)) {
-         ObjectNode legacy = CanonicalCaseFixtures.legacyCaseDocument(columnCount);
+         ObjectNode legacy = CanonicalCaseFixtures.legacyCandidateDocument(columnCount);
          List<CanonicalCase> cases = validator.read(legacy);
 
          assertEquals(insert(columnCount), 1, cases.size());
@@ -107,11 +107,172 @@ public class CanonicalCaseValidatorTest {
          assertEquals("1. 返回可观察结果", value.expectedResult());
          assertEquals("P1", value.priority());
          assertEquals("未执行", value.executionResult());
-         assertEquals("formal", value.caseSet());
+         assertEquals("candidate", value.caseSet());
+         assertEquals("等待产品确认阈值", value.gap());
       }
 
       ObjectNode nine = CanonicalCaseFixtures.legacyCaseDocument(9);
       assertTrue(codes(validator.validate(nine)).contains("legacy.columns.invalid"));
+   }
+
+   @Test
+   public void legacyFormalRowsFailClosedUntilExplicitlyImportedAsCandidate() {
+      ObjectNode formal = CanonicalCaseFixtures.legacyCaseDocument(8);
+
+      List<String> codes = codes(validator.validate(formal));
+      assertTrue(codes.toString(), codes.contains("requirementCriteria.required"));
+      assertTrue(codes.toString(), codes.contains("sourceCitations.required"));
+      assertTrue(codes.toString(), codes.contains("sourceVersions.required"));
+      assertTrue(codes.toString(), codes.contains("changeIds.required"));
+      assertTrue(codes.toString(), codes.contains("oracle.required"));
+      assertTrue(codes.toString(), codes.contains("evidencePlan.required"));
+      assertThrows(IllegalArgumentException.class, () -> validator.read(formal));
+
+      ObjectNode normalized = validator.normalizeLegacy(formal);
+      assertEquals(new LinkedHashSet<>(CanonicalCaseValidator.METADATA_KEYS),
+         keys(CanonicalCaseFixtures.caseAt(normalized, 0).get("metadata")));
+      assertTrue(codes(validator.validate(normalized)).contains("sourceCitations.required"));
+   }
+
+   @Test
+   public void legacyCandidateRoundTripsWithExactMetadataKeys() {
+      ObjectNode legacy = CanonicalCaseFixtures.legacyCandidateDocument(8);
+      ObjectNode normalized = validator.normalizeLegacy(legacy);
+
+      assertEquals(List.of(), validator.validate(normalized));
+      List<CanonicalCase> fromLegacy = validator.read(legacy);
+      List<CanonicalCase> fromNormalized = validator.read(normalized);
+      assertEquals(fromLegacy, fromNormalized);
+      assertEquals(1, fromLegacy.size());
+      assertEquals(new LinkedHashSet<>(CanonicalCaseValidator.METADATA_KEYS),
+         keys(CanonicalCaseFixtures.caseAt(normalized, 0).get("metadata")));
+      assertEquals(new LinkedHashSet<>(CanonicalCaseValidator.METADATA_KEYS),
+         new LinkedHashSet<>(fromLegacy.get(0).metadata().keySet()));
+   }
+
+   @Test
+   public void legacyTenAndElevenColumnExtrasSurviveNormalizationAndRead() {
+      for (int columnCount : List.of(10, 11)) {
+         ObjectNode legacy = CanonicalCaseFixtures.legacyCandidateDocument(columnCount);
+         ObjectNode normalized = validator.normalizeLegacy(legacy);
+
+         ArrayNode analysis = (ArrayNode) normalized.get("analysis");
+         assertEquals(insert(columnCount), columnCount - 8, analysis.size());
+         for (int index = 0; index < analysis.size(); index++) {
+            JsonNode row = analysis.get(index);
+            assertEquals(Set.of("sheet", "row", "column", "value"), keys(row));
+            assertEquals("", row.get("sheet").asText());
+            assertEquals(1, row.get("row").asInt());
+            assertEquals("附加列" + (index + 1), row.get("column").asText());
+            assertEquals("legacy-" + (8 + index), row.get("value").asText());
+         }
+         assertEquals(List.of(), validator.validate(normalized));
+         assertEquals(validator.read(legacy), validator.read(normalized));
+      }
+   }
+
+   @Test
+   public void legacySheetExtrasPreserveSheetNameAndSourceRow() {
+      ObjectNode legacy = CanonicalCaseFixtures.legacySheetDocument("候选用例", 10, true);
+      ObjectNode normalized = validator.normalizeLegacy(legacy);
+
+      ArrayNode analysis = (ArrayNode) normalized.get("analysis");
+      assertEquals(2, analysis.size());
+      assertEquals("候选用例", analysis.get(0).get("sheet").asText());
+      assertEquals(1, analysis.get(0).get("row").asInt());
+      assertEquals("附加列1", analysis.get(0).get("column").asText());
+      assertEquals(List.of(), validator.validate(normalized));
+      assertEquals("candidate", validator.read(normalized).get(0).caseSet());
+   }
+
+   @Test
+   public void sheetsNamedCandidateInferCandidateAndRequireGap() {
+      ObjectNode missingGap = CanonicalCaseFixtures.legacySheetDocument("候选用例", 8, false);
+      assertTrue(codes(validator.validate(missingGap)).contains("candidate.gap.required"));
+
+      ObjectNode withGap = CanonicalCaseFixtures.legacySheetDocument("candidate cases", 8, true);
+      assertEquals(List.of(), validator.validate(withGap));
+      assertEquals("candidate", validator.read(withGap).get(0).caseSet());
+
+      ObjectNode formalDocumentDefault =
+         CanonicalCaseFixtures.legacySheetDocument("候选用例", 8, false);
+      formalDocumentDefault.put("case_set", "formal");
+      assertTrue(codes(validator.validate(formalDocumentDefault))
+         .contains("candidate.gap.required"));
+   }
+
+   @Test
+   public void legacyNonTextGapAndCaseSetAreRejectedInsteadOfDefaulted() {
+      ObjectNode nonTextGap = CanonicalCaseFixtures.legacyCandidateDocument(8);
+      CanonicalCaseFixtures.row(nonTextGap, 0).putArray("gap");
+      assertTrue(codes(validator.validate(nonTextGap)).contains("legacy.gap.type"));
+
+      ObjectNode nonTextRowCaseSet = CanonicalCaseFixtures.legacyCandidateDocument(8);
+      CanonicalCaseFixtures.row(nonTextRowCaseSet, 0).put("case_set", 7);
+      assertTrue(codes(validator.validate(nonTextRowCaseSet))
+         .contains("legacy.case_set.type"));
+
+      ObjectNode nonTextDocumentCaseSet = CanonicalCaseFixtures.legacyCandidateDocument(8);
+      nonTextDocumentCaseSet.put("case_set", 7);
+      assertTrue(codes(validator.validate(nonTextDocumentCaseSet))
+         .contains("legacy.case_set.type"));
+   }
+
+   @Test
+   public void sourceCitationsRequireRuleAndExplicitNoneChangeMarker() {
+      ObjectNode noRule = CanonicalCaseFixtures.oneFormalCase();
+      CanonicalCaseFixtures.citationAt(noRule, 0).remove("rule");
+      assertTrue(codes(validator.validate(noRule)).contains("sourceCitation.rule.required"));
+
+      ObjectNode arbitrarySentinel = CanonicalCaseFixtures.oneFormalCase();
+      CanonicalCaseFixtures.citationAt(arbitrarySentinel, 0).put("changeId", "none");
+      CanonicalCaseFixtures.metadataAt(arbitrarySentinel, 0)
+         .putArray("changeIds").add("none");
+      assertTrue(codes(validator.validate(arbitrarySentinel))
+         .contains("sourceCitation.changeId.marker"));
+
+      ObjectNode explicitNone = CanonicalCaseFixtures.oneFormalCase();
+      CanonicalCaseFixtures.citationAt(explicitNone, 0).put("changeId", "NONE");
+      CanonicalCaseFixtures.metadataAt(explicitNone, 0)
+         .putArray("changeIds").add("NONE");
+      assertEquals(List.of(), validator.validate(explicitNone));
+   }
+
+   @Test
+   public void conflictingEvidenceLevelsFailAndNeverDiluteL0() {
+      ObjectNode conflict = CanonicalCaseFixtures.legacyCaseDocument(8);
+      conflict.putObject("input_quality").put("level", "L0");
+      conflict.put("evidenceLevel", "L2");
+
+      List<String> codes = codes(validator.validate(conflict));
+      assertTrue(codes.toString(), codes.contains("evidenceLevel.conflict"));
+      assertTrue(codes.toString(), codes.contains("evidenceLevel.L0.formal.forbidden"));
+
+      ObjectNode same = CanonicalCaseFixtures.legacyCaseDocument(8);
+      same.putObject("input_quality").put("level", "L1");
+      same.put("evidenceLevel", "L1");
+      assertFalse(codes(validator.validate(same)).contains("evidenceLevel.conflict"));
+   }
+
+   @Test
+   public void analysisChannelIsValidatedAndIsTheOnlyAllowedExtension() {
+      ObjectNode withAnalysis = CanonicalCaseFixtures.oneFormalCase();
+      withAnalysis.putArray("analysis");
+      assertEquals(List.of(), validator.validate(withAnalysis));
+
+      ObjectNode unknownAnalysisField = CanonicalCaseFixtures.oneFormalCase();
+      ObjectNode row = unknownAnalysisField.putArray("analysis").addObject();
+      row.put("sheet", "用例");
+      row.put("row", 1);
+      row.put("column", "备注");
+      row.put("value", "保留");
+      row.put("extra", "nope");
+      assertTrue(codes(validator.validate(unknownAnalysisField))
+         .contains("analysis.unknown-field"));
+
+      ObjectNode badAnalysis = CanonicalCaseFixtures.oneFormalCase();
+      badAnalysis.put("analysis", "not-an-array");
+      assertTrue(codes(validator.validate(badAnalysis)).contains("analysis.type"));
    }
 
    @Test
@@ -319,10 +480,31 @@ public class CanonicalCaseValidatorTest {
          enumValues(schema.get("$defs").get("metadata").get("properties").get("caseType")));
       assertEquals(CanonicalCaseValidator.EXECUTION_RESULTS,
          enumValues(schema.get("$defs").get("case").get("properties").get("executionResult")));
+      assertTrue(arrayValues(schema.get("$defs").get("sourceCitation").get("required"))
+         .contains("rule"));
+      assertEquals(Set.of("sheet", "row", "column", "value"),
+         arrayValues(schema.get("$defs").get("analysisRow").get("required")));
+      assertTrue(schema.get("properties").has("analysis"));
    }
 
    public static List<String> codes(List<ValidationIssue> issues) {
       return issues.stream().map(ValidationIssue::code).collect(Collectors.toList());
+   }
+
+   private static Set<String> keys(JsonNode node) {
+      Set<String> values = new LinkedHashSet<>();
+      for (String field : node.propertyNames()) {
+         values.add(field);
+      }
+      return values;
+   }
+
+   private static Set<String> arrayValues(JsonNode array) {
+      Set<String> values = new LinkedHashSet<>();
+      for (JsonNode value : array.values()) {
+         values.add(value.asText());
+      }
+      return values;
    }
 
    private static Set<String> enumValues(JsonNode property) {

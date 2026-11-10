@@ -6,9 +6,11 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -27,7 +29,10 @@ public final class CanonicalCaseValidator {
 
    public static final String SCHEMA = "karate-test-flow-canonical-cases/v1";
 
-   public static final List<String> TOP_LEVEL_KEYS = List.of("schema", "evidenceLevel", "cases");
+   public static final List<String> TOP_LEVEL_KEYS = List.of(
+      "schema", "evidenceLevel", "analysis", "cases");
+
+   public static final String NO_CHANGE = "NONE";
 
    public static final List<String> CASE_FIELDS = List.of(
       "caseId", "module", "title", "preconditions", "steps", "expectedResult",
@@ -59,6 +64,10 @@ public final class CanonicalCaseValidator {
       "candidate", "layer", "status", "reason", "script_ref", "evidence_ref");
    private static final List<String> CITATION_KEYS = List.of(
       "sourceId", "version", "section", "changeId", "rule", "effective");
+   private static final List<String> ANALYSIS_KEYS = List.of(
+      "sheet", "row", "column", "value");
+   private static final Set<String> NON_MARKER_SENTINELS = Set.of(
+      "none", "n/a", "na", "initial", "no-change", "no_change", "unchanged");
    private static final List<String> FORMAL_REQUIRED_LISTS = List.of(
       "requirementCriteria", "testPointIds", "sourceVersions", "changeIds", "evidencePlan");
    private static final List<String> STRING_LIST_KEYS = List.of(
@@ -69,6 +78,8 @@ public final class CanonicalCaseValidator {
    private static final Set<String> LEGACY_DOCUMENT_KEYS = Set.of(
       "columns", "rows", "sheets", "case_set", "input_quality", "evidenceLevel",
       "title", "generated_at", "skill_invocation");
+   private static final Pattern CANDIDATE_SHEET = Pattern.compile(
+      "候选|candidate", Pattern.CASE_INSENSITIVE);
 
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
@@ -83,8 +94,9 @@ public final class CanonicalCaseValidator {
          return List.copyOf(issues);
       }
       if (isLegacy(input)) {
-         LegacyDocument legacy = normalizeLegacy(input, issues);
-         validateCases(legacy.cases(), legacy.evidenceLevel(), false, issues);
+         LegacyDocument legacy = normalizeLegacyInternal(input, issues);
+         validateCases(legacy.cases(), legacy.evidenceLevel(), true, issues);
+         validateAnalysis(legacy.analysis(), issues);
          return List.copyOf(issues);
       }
       validateCanonicalDocument(input, issues);
@@ -103,8 +115,7 @@ public final class CanonicalCaseValidator {
       }
       JsonNode cases;
       if (isLegacy(input)) {
-         LegacyDocument legacy = normalizeLegacy(input, new ArrayList<>());
-         cases = legacy.cases();
+         cases = normalizeLegacy(input).get("cases");
       } else {
          cases = input.get("cases");
       }
@@ -148,6 +159,52 @@ public final class CanonicalCaseValidator {
          return;
       }
       validateCases(cases, evidenceLevel, true, issues);
+      validateAnalysis(input.get("analysis"), issues);
+   }
+
+   private void validateAnalysis(JsonNode analysis, List<ValidationIssue> issues) {
+      if (analysis == null) {
+         return;
+      }
+      if (!analysis.isArray()) {
+         issues.add(ValidationIssue.at("analysis.type", "$.analysis",
+            "analysis must be an array"));
+         return;
+      }
+      for (int index = 0; index < analysis.size(); index++) {
+         JsonNode row = analysis.get(index);
+         String path = "$.analysis[" + index + "]";
+         if (row == null || !row.isObject()) {
+            issues.add(ValidationIssue.at("analysis.row.type", path,
+               "analysis row must be an object"));
+            continue;
+         }
+         for (String field : row.propertyNames()) {
+            if (!ANALYSIS_KEYS.contains(field)) {
+               issues.add(ValidationIssue.at("analysis.unknown-field", path + "." + field,
+                  "unknown analysis field: " + field));
+            }
+         }
+         for (String field : List.of("sheet", "column", "value")) {
+            JsonNode value = row.get(field);
+            if (value == null) {
+               issues.add(ValidationIssue.at("analysis." + field + ".required",
+                  path + "." + field, field + " is required"));
+            } else if (!value.isTextual()) {
+               issues.add(ValidationIssue.at("analysis." + field + ".type",
+                  path + "." + field, field + " must be a string"));
+            }
+         }
+         JsonNode rowNumber = row.get("row");
+         if (rowNumber == null) {
+            issues.add(ValidationIssue.at("analysis.row.required", path + ".row",
+               "row is required"));
+         } else if (!rowNumber.isIntegralNumber() || !rowNumber.canConvertToInt()
+               || rowNumber.asInt() < 1) {
+            issues.add(ValidationIssue.at("analysis.row.value", path + ".row",
+               "row must be a positive integer"));
+         }
+      }
    }
 
    private void validateCases(JsonNode cases, String evidenceLevel, boolean requireMetadata,
@@ -374,10 +431,13 @@ public final class CanonicalCaseValidator {
          String version = citationField(citation, "version", citationPath, issues);
          String section = citationField(citation, "section", citationPath, issues);
          String changeId = citationField(citation, "changeId", citationPath, issues);
-         JsonNode rule = citation.get("rule");
-         if (rule != null && !rule.isTextual()) {
-            issues.add(ValidationIssue.at("sourceCitation.rule.type",
-               citationPath + ".rule", "rule must be a string"));
+         citationField(citation, "rule", citationPath, issues);
+         if (changeId != null && !NO_CHANGE.equals(changeId)
+               && NON_MARKER_SENTINELS.contains(changeId.toLowerCase(Locale.ROOT))) {
+            issues.add(ValidationIssue.at("sourceCitation.changeId.marker",
+               citationPath + ".changeId",
+               "use the explicit no-change marker " + NO_CHANGE
+                  + "; actual changes use a real change ID"));
          }
          JsonNode effectiveNode = citation.get("effective");
          if (effectiveNode == null) {
@@ -559,30 +619,40 @@ public final class CanonicalCaseValidator {
       }
    }
 
-   private LegacyDocument normalizeLegacy(JsonNode input, List<ValidationIssue> issues) {
-      List<JsonNode> tables = new ArrayList<>();
-      String evidenceLevel = null;
-      JsonNode quality = input.get("input_quality");
-      if (quality != null && quality.isObject()) {
-         JsonNode level = quality.get("level");
-         if (level != null) {
-            if (!level.isTextual() || !EVIDENCE_LEVELS.contains(level.asText())) {
-               issues.add(ValidationIssue.at("evidenceLevel.value", "$.input_quality.level",
-                  "input quality level must be one of " + EVIDENCE_LEVELS));
-            } else {
-               evidenceLevel = level.asText();
-            }
-         }
+   /**
+    * Normalize a legacy 8/10/11-column table (or report with test-case sheets) into a canonical
+    * document. Extra columns are preserved deterministically in the top-level {@code analysis}
+    * projection with source sheet, source row, column and value; no CanonicalCase field or
+    * metadata key is extended.
+    *
+    * <p>This method validates the normalizer contract only. Call {@link #validate(JsonNode)} or
+    * {@link #read(JsonNode)} afterwards: a formal row without canonical evidence fails closed and
+    * must be explicitly imported as a candidate with a nonempty gap.</p>
+    */
+   public ObjectNode normalizeLegacy(JsonNode input) {
+      if (input == null || !input.isObject() || !isLegacy(input)) {
+         throw new IllegalArgumentException("legacy table input required");
       }
-      JsonNode directLevel = input.get("evidenceLevel");
-      if (directLevel != null) {
-         if (!directLevel.isTextual() || !EVIDENCE_LEVELS.contains(directLevel.asText())) {
-            issues.add(ValidationIssue.at("evidenceLevel.value", "$.evidenceLevel",
-               "evidenceLevel must be one of " + EVIDENCE_LEVELS));
-         } else {
-            evidenceLevel = directLevel.asText();
-         }
+      List<ValidationIssue> issues = new ArrayList<>();
+      LegacyDocument legacy = normalizeLegacyInternal(input, issues);
+      if (!issues.isEmpty()) {
+         throw new IllegalArgumentException("legacy input violates the normalizer: "
+            + summarize(issues));
       }
+      ObjectNode document = MAPPER.createObjectNode();
+      document.put("schema", SCHEMA);
+      if (legacy.evidenceLevel() != null) {
+         document.put("evidenceLevel", legacy.evidenceLevel());
+      }
+      document.set("cases", legacy.cases());
+      document.set("analysis", legacy.analysis());
+      return document;
+   }
+
+   private LegacyDocument normalizeLegacyInternal(JsonNode input, List<ValidationIssue> issues) {
+      List<LegacyTable> tables = new ArrayList<>();
+      String evidenceLevel = resolveEvidenceLevel(input, issues);
+      ArrayNode analysis = MAPPER.createArrayNode();
 
       if (input.has("sheets")) {
          for (String field : input.propertyNames()) {
@@ -595,7 +665,7 @@ public final class CanonicalCaseValidator {
          if (!sheets.isArray()) {
             issues.add(ValidationIssue.at("legacy.sheets.invalid", "$.sheets",
                "sheets must be an array"));
-            return new LegacyDocument(MAPPER.createArrayNode(), evidenceLevel);
+            return new LegacyDocument(MAPPER.createArrayNode(), evidenceLevel, analysis);
          }
          for (int index = 0; index < sheets.size(); index++) {
             JsonNode sheet = sheets.get(index);
@@ -609,7 +679,7 @@ public final class CanonicalCaseValidator {
             if (kind != null && !"test_cases".equals(kind)) {
                continue;
             }
-            tables.add(sheet);
+            tables.add(new LegacyTable(sheet, path));
          }
       } else {
          for (String field : input.propertyNames()) {
@@ -618,30 +688,114 @@ public final class CanonicalCaseValidator {
                   "unknown top-level field: " + field));
             }
          }
-         tables.add(input);
+         tables.add(new LegacyTable(input, "$"));
       }
 
       ArrayNode cases = MAPPER.createArrayNode();
-      String documentCaseSet = text(input, "case_set");
-      for (JsonNode table : tables) {
-         String tableCaseSet = text(table, "case_set");
-         String caseSet = firstNonBlank(tableCaseSet, documentCaseSet, "formal");
-         normalizeLegacyTable(table, caseSet, cases, issues);
+      boolean sheetInput = input.has("sheets");
+      String documentCaseSet = sheetInput ? legacyCaseSet(input, "$", issues) : null;
+      for (LegacyTable table : tables) {
+         String explicit = legacyCaseSet(table.node(), table.path(), issues);
+         String sheetName = firstNonBlank(text(table.node(), "name"), "");
+         String caseSet = explicit;
+         if (caseSet == null && CANDIDATE_SHEET.matcher(sheetName).find()) {
+            caseSet = "candidate";
+         }
+         if (caseSet == null) {
+            caseSet = documentCaseSet;
+         }
+         if (caseSet == null) {
+            caseSet = "formal";
+         }
+         normalizeLegacyTable(table.node(), table.path(), sheetName, caseSet, cases, analysis,
+            issues);
       }
-      return new LegacyDocument(cases, evidenceLevel);
+      return new LegacyDocument(cases, evidenceLevel, analysis);
    }
 
-   private void normalizeLegacyTable(JsonNode table, String defaultCaseSet, ArrayNode cases,
+   private String resolveEvidenceLevel(JsonNode input, List<ValidationIssue> issues) {
+      JsonNode quality = input.get("input_quality");
+      String qualityLevel = null;
+      if (quality != null) {
+         if (!quality.isObject()) {
+            issues.add(ValidationIssue.at("input_quality.type", "$.input_quality",
+               "input_quality must be an object"));
+         } else {
+            qualityLevel = evidenceLevelAt(quality.get("level"), "$.input_quality.level", issues);
+         }
+      }
+      String directLevel = evidenceLevelAt(input.get("evidenceLevel"), "$.evidenceLevel", issues);
+      if (qualityLevel != null && directLevel != null && !qualityLevel.equals(directLevel)) {
+         issues.add(ValidationIssue.at("evidenceLevel.conflict", "$.evidenceLevel",
+            "input_quality.level " + qualityLevel + " conflicts with evidenceLevel "
+               + directLevel + "; the most restrictive level is used"));
+         return mostRestrictive(qualityLevel, directLevel);
+      }
+      return directLevel != null ? directLevel : qualityLevel;
+   }
+
+   private String evidenceLevelAt(JsonNode level, String path, List<ValidationIssue> issues) {
+      if (level == null) {
+         return null;
+      }
+      if (!level.isTextual() || !EVIDENCE_LEVELS.contains(level.asText())) {
+         issues.add(ValidationIssue.at("evidenceLevel.value", path,
+            "evidence level must be one of " + EVIDENCE_LEVELS));
+         return null;
+      }
+      return level.asText();
+   }
+
+   private static String mostRestrictive(String left, String right) {
+      return evidenceRank(left) <= evidenceRank(right) ? left : right;
+   }
+
+   private static int evidenceRank(String level) {
+      return switch (level) {
+         case "L0" -> 0;
+         case "L1" -> 1;
+         default -> 2;
+      };
+   }
+
+   private String legacyCaseSet(JsonNode node, String path, List<ValidationIssue> issues) {
+      if (node == null || !node.has("case_set")) {
+         return null;
+      }
+      JsonNode value = node.get("case_set");
+      if (!value.isTextual()) {
+         issues.add(ValidationIssue.at("legacy.case_set.type", path + ".case_set",
+            "case_set must be a string"));
+         return null;
+      }
+      return value.asText().isBlank() ? null : value.asText();
+   }
+
+   private String legacyGap(JsonNode row, String path, List<ValidationIssue> issues) {
+      if (row == null || !row.has("gap")) {
+         return null;
+      }
+      JsonNode value = row.get("gap");
+      if (!value.isTextual()) {
+         issues.add(ValidationIssue.at("legacy.gap.type", path + ".gap",
+            "gap must be a string"));
+         return null;
+      }
+      return value.asText();
+   }
+
+   private void normalizeLegacyTable(JsonNode table, String tablePath, String sheetName,
+                                     String defaultCaseSet, ArrayNode cases, ArrayNode analysis,
                                      List<ValidationIssue> issues) {
       JsonNode columnsNode = table.get("columns");
       JsonNode rows = table.get("rows");
       if (columnsNode == null || !columnsNode.isArray()) {
-         issues.add(ValidationIssue.at("legacy.columns.invalid", "$.columns",
+         issues.add(ValidationIssue.at("legacy.columns.invalid", tablePath + ".columns",
             "legacy columns must be an array"));
          return;
       }
       if (rows == null || !rows.isArray()) {
-         issues.add(ValidationIssue.at("legacy.rows.invalid", "$.rows",
+         issues.add(ValidationIssue.at("legacy.rows.invalid", tablePath + ".rows",
             "legacy rows must be an array"));
          return;
       }
@@ -651,30 +805,31 @@ public final class CanonicalCaseValidator {
          JsonNode column = columnsNode.get(index);
          if (column == null || !column.isTextual() || column.asText().isBlank()) {
             issues.add(ValidationIssue.at("legacy.columns.invalid",
-               "$.columns[" + index + "]", "legacy column names must be nonempty strings"));
+               tablePath + ".columns[" + index + "]",
+               "legacy column names must be nonempty strings"));
             return;
          }
          if (!unique.add(column.asText())) {
-            issues.add(ValidationIssue.at("legacy.columns.invalid", "$.columns",
+            issues.add(ValidationIssue.at("legacy.columns.invalid", tablePath + ".columns",
                "duplicate legacy column: " + column.asText()));
             return;
          }
          columns.add(column.asText());
       }
       if (columns.size() != 8 && columns.size() != 10 && columns.size() != 11) {
-         issues.add(ValidationIssue.at("legacy.columns.invalid", "$.columns",
+         issues.add(ValidationIssue.at("legacy.columns.invalid", tablePath + ".columns",
             "legacy input must have 8, 10 or 11 columns but had " + columns.size()));
          return;
       }
       if (!unique.containsAll(EXTERNAL_COLUMNS)) {
-         issues.add(ValidationIssue.at("legacy.columns.invalid", "$.columns",
+         issues.add(ValidationIssue.at("legacy.columns.invalid", tablePath + ".columns",
             "legacy columns must contain all eight canonical columns"));
          return;
       }
 
       for (int index = 0; index < rows.size(); index++) {
          JsonNode row = rows.get(index);
-         String path = "$.rows[" + index + "]";
+         String path = tablePath + ".rows[" + index + "]";
          if (row == null || (!row.isObject() && !row.isArray())) {
             issues.add(ValidationIssue.at("legacy.row.invalid", path,
                "legacy row must be an object or array"));
@@ -711,16 +866,37 @@ public final class CanonicalCaseValidator {
          value.put("priority", cell(byName, "优先级"));
          value.put("executionResult", cell(byName, "执行结果"));
          String caseSet = defaultCaseSet;
+         String gap = null;
          if (row.isObject()) {
-            caseSet = firstNonBlank(text(row, "case_set"), defaultCaseSet);
-            String gap = text(row, "gap");
-            if (gap != null) {
-               value.put("gap", gap);
+            String rowCaseSet = legacyCaseSet(row, path, issues);
+            if (rowCaseSet != null) {
+               if ("candidate".equals(defaultCaseSet) && !"candidate".equals(rowCaseSet)) {
+                  issues.add(ValidationIssue.at("legacy.case_set.conflict", path + ".case_set",
+                     "a candidate sheet/table cannot be overridden as formal by a row"));
+               } else {
+                  caseSet = rowCaseSet;
+               }
             }
+            gap = legacyGap(row, path, issues);
+         }
+         if (gap != null) {
+            value.put("gap", gap);
          }
          value.put("caseSet", caseSet);
          value.set("metadata", legacyMetadata());
          cases.add(value);
+
+         for (String column : columns) {
+            if (EXTERNAL_COLUMNS.contains(column)) {
+               continue;
+            }
+            ObjectNode extra = MAPPER.createObjectNode();
+            extra.put("sheet", sheetName);
+            extra.put("row", index + 1);
+            extra.put("column", column);
+            extra.put("value", cell(byName, column));
+            analysis.add(extra);
+         }
       }
    }
 
@@ -729,6 +905,7 @@ public final class CanonicalCaseValidator {
       for (String key : STRING_LIST_KEYS) {
          metadata.putArray(key);
       }
+      metadata.putArray("sourceCitations");
       metadata.put("priorityRationale", "");
       metadata.put("protocol", "");
       metadata.put("surface", "");
@@ -891,11 +1068,10 @@ public final class CanonicalCaseValidator {
       return !blank(first) ? first : second;
    }
 
-   private static String firstNonBlank(String first, String second, String fallback) {
-      return !blank(first) ? first : (!blank(second) ? second : fallback);
+   private record LegacyDocument(ArrayNode cases, String evidenceLevel, ArrayNode analysis) {
    }
 
-   private record LegacyDocument(ArrayNode cases, String evidenceLevel) {
+   private record LegacyTable(JsonNode node, String path) {
    }
 
    private record IdRef(String value, String path) {

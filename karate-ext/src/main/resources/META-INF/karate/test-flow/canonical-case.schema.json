@@ -15,6 +15,13 @@
       "enum": ["L0", "L1", "L2"],
       "description": "Requirement evidence level. L0 must not produce formal cases."
     },
+    "analysis": {
+      "type": "array",
+      "description": "Deterministic projection of extra legacy columns, preserving source sheet/row, extra column and value. This is the only allowed non-case top-level extension.",
+      "items": {
+        "$ref": "#/$defs/analysisRow"
+      }
+    },
     "cases": {
       "type": "array",
       "items": {
@@ -23,6 +30,29 @@
     }
   },
   "$defs": {
+    "analysisRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sheet", "row", "column", "value"],
+      "properties": {
+        "sheet": {
+          "type": "string",
+          "description": "Source sheet name, or an empty string for a compact legacy table."
+        },
+        "row": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "One-based row position in the source table."
+        },
+        "column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {
+          "type": "string"
+        }
+      }
+    },
     "case": {
       "type": "object",
       "additionalProperties": false,
@@ -196,7 +226,7 @@
     "sourceCitation": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["sourceId", "version", "section", "changeId", "effective"],
+      "required": ["sourceId", "version", "section", "changeId", "rule", "effective"],
       "properties": {
         "sourceId": {
           "type": "string",
@@ -212,10 +242,12 @@
         },
         "changeId": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Use the exact marker NONE when the current source has no effective change; actual changes use their real change ID."
         },
         "rule": {
           "type": "string",
+          "minLength": 1,
           "description": "The effective rule or observable expectation recorded for this citation."
         },
         "effective": {
