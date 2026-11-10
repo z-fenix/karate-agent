@@ -46,6 +46,7 @@ public final class CaseMerger {
       Objects.requireNonNull(supplement, "supplement");
       MergeSupplement.rejectDerivedIndexes(baseDocument);
       JsonNode canonical = canonicalDocument(baseDocument);
+      requireSchema(canonical, "base");
       List<ValidationIssue> issues = VALIDATOR.validate(canonical);
       if (!issues.isEmpty()) {
          throw new IllegalArgumentException("canonical cases violate the contract: "
@@ -58,17 +59,18 @@ public final class CaseMerger {
    private MergeResult mergeInternal(JsonNode baseDocument, List<CanonicalCase> base,
                                      MergeSupplement supplement) {
       Set<String> ids = new LinkedHashSet<>();
-      ArrayNode mergedCases = MAPPER.createArrayNode();
+      ArrayNode baseCases = MAPPER.createArrayNode();
       for (CanonicalCase value : base) {
          if (!ids.add(value.caseId())) {
             throw new DuplicateCaseException("duplicate case ID: " + value.caseId());
          }
-         mergedCases.add(toNode(value));
+         baseCases.add(toNode(value));
       }
 
+      ArrayNode supplementCases = MAPPER.createArrayNode();
       for (JsonNode raw : supplement.casesDocument()) {
          if (!raw.isObject()) {
-            mergedCases.add(raw.deepCopy());
+            supplementCases.add(raw.deepCopy());
             continue;
          }
          ObjectNode value = prepareSupplementCase(raw, supplement.metadataDefaults());
@@ -77,26 +79,44 @@ public final class CaseMerger {
                && !ids.add(idNode.asText())) {
             throw new DuplicateCaseException("duplicate case ID: " + idNode.asText());
          }
-         mergedCases.add(value);
+         supplementCases.add(value);
+      }
+
+      String baseLevel = baseDocument == null ? null
+         : textOrNull(baseDocument.get("evidenceLevel"));
+      String supplementLevel = supplement.evidenceLevel();
+      if (baseLevel != null && supplementLevel != null
+            && !baseLevel.equals(supplementLevel)) {
+         throw new IllegalArgumentException("base and supplement evidenceLevel disagree: base="
+            + baseLevel + ", supplement=" + supplementLevel);
+      }
+      String evidenceLevel = baseLevel != null ? baseLevel : supplementLevel;
+
+      // Validate the prepared supplement on its own before any analysis dedup/combine.
+      ObjectNode supplementDocument = buildDocument(supplementLevel, supplementCases,
+         supplement.analysisDocument());
+      List<ValidationIssue> supplementIssues = VALIDATOR.validate(supplementDocument);
+      if (!supplementIssues.isEmpty()) {
+         throw new IllegalArgumentException("merge supplement violates the contract: "
+            + summarize(supplementIssues));
       }
 
       List<JsonNode> analysis = combineAnalysis(
          baseDocument == null ? null : baseDocument.get("analysis"),
-         supplement.analysisDocument());
+         supplementDocument.get("analysis"));
 
-      ObjectNode document = MAPPER.createObjectNode();
-      document.put("schema", CanonicalCaseValidator.SCHEMA);
-      String evidenceLevel = baseDocument == null ? null
-         : textOrNull(baseDocument.get("evidenceLevel"));
-      if (evidenceLevel != null) {
-         document.put("evidenceLevel", evidenceLevel);
+      ArrayNode mergedCases = MAPPER.createArrayNode();
+      for (JsonNode value : baseCases) {
+         mergedCases.add(value.deepCopy());
       }
-      document.set("cases", mergedCases);
-      ArrayNode analysisNode = document.putArray("analysis");
+      for (JsonNode value : supplementCases) {
+         mergedCases.add(value.deepCopy());
+      }
+      ArrayNode mergedAnalysis = MAPPER.createArrayNode();
       for (JsonNode row : analysis) {
-         analysisNode.add(row.deepCopy());
+         mergedAnalysis.add(row.deepCopy());
       }
-
+      ObjectNode document = buildDocument(evidenceLevel, mergedCases, mergedAnalysis);
       List<ValidationIssue> issues = VALIDATOR.validate(document);
       if (!issues.isEmpty()) {
          throw new IllegalArgumentException("merged cases violate the contract: "
@@ -104,8 +124,34 @@ public final class CaseMerger {
       }
       List<CanonicalCase> merged = VALIDATOR.read(document);
       GroupedCases grouped = grouper.group(
-         new CaseGrouper.Input(merged, List.of(), analysisNode));
-      return new MergeResult(merged, grouped, grouped.analysis());
+         new CaseGrouper.Input(merged, List.of(), document.get("analysis")));
+      return new MergeResult(merged, grouped, grouped.analysis(), evidenceLevel);
+   }
+
+   private static ObjectNode buildDocument(String evidenceLevel, ArrayNode cases,
+                                      JsonNode analysis) {
+      ObjectNode document = MAPPER.createObjectNode();
+      document.put("schema", CanonicalCaseValidator.SCHEMA);
+      if (evidenceLevel != null) {
+         document.put("evidenceLevel", evidenceLevel);
+      }
+      document.set("cases", cases.deepCopy());
+      ArrayNode analysisNode = document.putArray("analysis");
+      if (analysis != null && analysis.isArray()) {
+         for (JsonNode row : analysis) {
+            analysisNode.add(row.deepCopy());
+         }
+      }
+      return document;
+   }
+
+   private static void requireSchema(JsonNode document, String role) {
+      JsonNode schema = document.get("schema");
+      if (schema == null || !schema.isTextual()
+            || !CanonicalCaseValidator.SCHEMA.equals(schema.asText())) {
+         throw new IllegalArgumentException(role + " schema must be "
+            + CanonicalCaseValidator.SCHEMA);
+      }
    }
 
    private static ObjectNode prepareSupplementCase(JsonNode raw,
@@ -161,7 +207,7 @@ public final class CaseMerger {
          && (input.has("columns") || input.has("rows") || input.has("sheets"));
    }
 
-   private static ObjectNode toNode(CanonicalCase value) {
+   static ObjectNode toNode(CanonicalCase value) {
       ObjectNode node = MAPPER.createObjectNode();
       node.put("caseId", value.caseId());
       node.put("module", value.module());

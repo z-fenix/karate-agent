@@ -10,6 +10,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -155,6 +156,108 @@ public class CaseMergerTest {
       assertEquals(first, second);
       assertEquals(first.analysis(), second.analysis());
       assertEquals(first.grouped(), second.grouped());
+   }
+
+   @Test
+   public void malformedSupplementAnalysisCannotHideBehindBaseCollision() {
+      ObjectNode base = DesignFixtures.normalizedLegacy(10);
+
+      IllegalArgumentException unknown = assertThrows(IllegalArgumentException.class,
+         () -> merger.merge(base,
+            DesignFixtures.supplementWithUnknownAnalysisFieldCollision()));
+      assertTrue(unknown.getMessage(),
+         unknown.getMessage().contains("analysis.unknown-field"));
+
+      IllegalArgumentException textual = assertThrows(IllegalArgumentException.class,
+         () -> merger.merge(base,
+            DesignFixtures.supplementWithTextualRowCollision()));
+      assertTrue(textual.getMessage(),
+         textual.getMessage().contains("analysis.row.value"));
+   }
+
+   @Test
+   public void l0SupplementCannotContributeFormalCases() {
+      IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+         () -> merger.merge(DesignFixtures.baseCases(),
+            DesignFixtures.supplementWithL0FormalCase()));
+      assertTrue(failure.getMessage(),
+         failure.getMessage().contains("evidenceLevel.L0.formal.forbidden"));
+   }
+
+   @Test
+   public void differingBaseAndSupplementEvidenceLevelsAreRejected() {
+      IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+         () -> merger.merge(DesignFixtures.baseDocumentWithEvidenceLevel("L2"),
+            DesignFixtures.supplementWithEvidenceLevel("L1")));
+      assertTrue(failure.getMessage(),
+         failure.getMessage().contains("evidenceLevel"));
+      assertTrue(failure.getMessage(), failure.getMessage().contains("L2"));
+      assertTrue(failure.getMessage(), failure.getMessage().contains("L1"));
+   }
+
+   @Test
+   public void soleDeclaredEvidenceLevelIsCarriedIntoTheMergedDocument() {
+      assertEquals("L1", merger.merge(DesignFixtures.baseCases(),
+         DesignFixtures.supplementWithEvidenceLevel("L1")).evidenceLevel());
+      assertNull(merger.merge(DesignFixtures.baseCases(),
+         DesignFixtures.supplementWithoutEvidenceLevel()).evidenceLevel());
+      assertEquals("L2", merger.merge(
+         DesignFixtures.baseDocumentWithEvidenceLevel("L2"),
+         DesignFixtures.supplementWithoutEvidenceLevel()).evidenceLevel());
+      assertEquals("L1", merger.merge(DesignFixtures.normalizedLegacy(10),
+         DesignFixtures.supplementWithEvidenceLevel("L1")).evidenceLevel());
+   }
+
+   @Test
+   public void invalidSchemasFailClosed() {
+      IllegalArgumentException supplement = assertThrows(IllegalArgumentException.class,
+         () -> MergeSupplement.fromDocument(
+            DesignFixtures.invalidSchemaSupplementDocument()));
+      assertTrue(supplement.getMessage(),
+         supplement.getMessage().contains("schema"));
+
+      IllegalArgumentException base = assertThrows(IllegalArgumentException.class,
+         () -> merger.merge(DesignFixtures.invalidSchemaBaseDocument(),
+            DesignFixtures.supplementWithNewCases()));
+      assertTrue(base.getMessage(), base.getMessage().contains("schema"));
+   }
+
+   @Test
+   public void multiSheetProvenanceSurvivesMerge() {
+      ObjectNode base = DesignFixtures.multiSheetLegacyDocument();
+      MergeResult result = merger.merge(base,
+         DesignFixtures.supplementWithMultiSheetAnalysis());
+
+      List<JsonNode> rows = result.analysis();
+      assertEquals(8, rows.size());
+      assertEquals(result.analysis(), result.grouped().analysis());
+      assertAnalysisRow(rows.get(0), "订单用例", 1, "附加列1", "order-a1");
+      assertAnalysisRow(rows.get(1), "订单用例", 1, "附加列2", "order-a2");
+      assertAnalysisRow(rows.get(2), "订单用例", 3, "附加列1", "order-b1");
+      assertAnalysisRow(rows.get(3), "订单用例", 3, "附加列2", "order-b2");
+      assertAnalysisRow(rows.get(4), "候选用例", 1, "附加列1", "cand-c1");
+      assertAnalysisRow(rows.get(5), "候选用例", 1, "附加列2", "cand-c2");
+      assertAnalysisRow(rows.get(6), "补充", 7, "备注", "补7");
+      assertAnalysisRow(rows.get(7), "订单用例", 1, "附加列1", "supplement-order-a1");
+
+      List<String> sameCell = new ArrayList<>();
+      for (JsonNode row : rows) {
+         if ("订单用例".equals(row.get("sheet").asText())
+               && row.get("row").asInt() == 1
+               && "附加列1".equals(row.get("column").asText())) {
+            sameCell.add(row.get("value").asText());
+         }
+      }
+      assertEquals(List.of("order-a1", "supplement-order-a1"), sameCell);
+   }
+
+   private static void assertAnalysisRow(JsonNode row, String sheet, int rowNumber,
+                                         String column, String value) {
+      assertEquals(sheet, row.get("sheet").asText());
+      assertEquals(rowNumber, row.get("row").asInt());
+      assertEquals(column, row.get("column").asText());
+      assertEquals(value, row.get("value").asText());
+      assertEquals(4, row.propertyNames().size());
    }
 
    private static List<String> ids(List<CanonicalCase> cases) {

@@ -2,7 +2,6 @@ package io.karatelabs.ext.testflow.design;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -13,15 +12,16 @@ import tools.jackson.databind.node.ArrayNode;
 /**
  * Deterministic supplement for {@link CaseMerger}.
  *
- * <p>The supplement is a canonical or normalized Jackson document. It may contain new cases and
- * analysis rows but it can never replace a base case: reusing a base ID fails with
- * {@link DuplicateCaseException}. Only defaults explicitly declared through
+ * <p>The supplement is a canonical or normalized Jackson document with the exact canonical
+ * schema. It may contain new cases and analysis rows but it can never replace a base case: reusing
+ * a base ID fails with {@link DuplicateCaseException}. Only defaults explicitly declared through
  * {@link #withMetadataDefault(String, Object)} are applied, and only to supplement cases whose
  * metadata value is absent or null; an existing value is never overwritten.</p>
  *
  * <p>A supplement must not carry derived indexes (counts, groups or views). Those are rebuilt from
  * validated merged canonical input; trusting a stale snapshot would let a caller inflate or
- * corrupt totals.</p>
+ * corrupt totals. Its declared {@code evidenceLevel}, if present, is validated and carried into
+ * the merged document when the base does not declare one.</p>
  */
 public final class MergeSupplement {
 
@@ -37,12 +37,14 @@ public final class MergeSupplement {
 
    private final ArrayNode cases;
    private final ArrayNode analysis;
+   private final String evidenceLevel;
    private final Map<String, JsonNode> metadataDefaults;
 
-   private MergeSupplement(ArrayNode cases, ArrayNode analysis,
+   private MergeSupplement(ArrayNode cases, ArrayNode analysis, String evidenceLevel,
                            Map<String, JsonNode> metadataDefaults) {
       this.cases = cases;
       this.analysis = analysis;
+      this.evidenceLevel = evidenceLevel;
       this.metadataDefaults = metadataDefaults;
    }
 
@@ -56,6 +58,22 @@ public final class MergeSupplement {
             throw new IllegalArgumentException(
                "merge supplement has unsupported field: " + field);
          }
+      }
+      JsonNode schema = document.get("schema");
+      if (schema == null || !schema.isTextual()
+            || !CanonicalCaseValidator.SCHEMA.equals(schema.asText())) {
+         throw new IllegalArgumentException("merge supplement schema must be "
+            + CanonicalCaseValidator.SCHEMA);
+      }
+      JsonNode levelNode = document.get("evidenceLevel");
+      String level = null;
+      if (levelNode != null && !levelNode.isNull()) {
+         if (!levelNode.isTextual()
+               || !CanonicalCaseValidator.EVIDENCE_LEVELS.contains(levelNode.asText())) {
+            throw new IllegalArgumentException("merge supplement evidenceLevel must be one of "
+               + CanonicalCaseValidator.EVIDENCE_LEVELS);
+         }
+         level = levelNode.asText();
       }
       JsonNode casesNode = document.get("cases");
       if (casesNode == null || !casesNode.isArray()) {
@@ -75,7 +93,7 @@ public final class MergeSupplement {
             analysisCopy.add(row.deepCopy());
          }
       }
-      return new MergeSupplement(casesCopy, analysisCopy,
+      return new MergeSupplement(casesCopy, analysisCopy, level,
          Collections.emptyMap());
    }
 
@@ -88,7 +106,7 @@ public final class MergeSupplement {
       }
       Map<String, JsonNode> copy = new LinkedHashMap<>(metadataDefaults);
       copy.put(key, MAPPER.valueToTree(value));
-      return new MergeSupplement(cases.deepCopy(), analysis.deepCopy(),
+      return new MergeSupplement(cases.deepCopy(), analysis.deepCopy(), evidenceLevel,
          Collections.unmodifiableMap(copy));
    }
 
@@ -98,6 +116,10 @@ public final class MergeSupplement {
 
    ArrayNode analysisDocument() {
       return analysis.deepCopy();
+   }
+
+   String evidenceLevel() {
+      return evidenceLevel;
    }
 
    Map<String, JsonNode> metadataDefaults() {

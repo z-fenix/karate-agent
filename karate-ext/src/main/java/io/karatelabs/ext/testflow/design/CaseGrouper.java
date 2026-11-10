@@ -12,6 +12,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Deterministic grouping of canonical cases into primary suites, automation reference views and
@@ -47,7 +49,9 @@ public final class CaseGrouper {
 
    public GroupedCases group(Input input) {
       Objects.requireNonNull(input, "input");
-      return build(input.cases(), input.suites(), analysisRows(input.analysis()));
+      List<JsonNode> analysis = analysisRows(input.analysis());
+      validateCases(input.cases(), analysis);
+      return build(input.cases(), input.suites(), analysis);
    }
 
    /**
@@ -72,6 +76,35 @@ public final class CaseGrouper {
          return VALIDATOR.normalizeLegacy(document);
       }
       return document;
+   }
+
+   /**
+    * The List/Input APIs have no document to validate, so serialize through the same canonical
+    * contract used for persistence. This closes bypasses such as an invalid {@code caseSet} or a
+    * malformed {@code Input.analysis} row reaching view/accounting logic.
+    */
+   private void validateCases(List<CanonicalCase> cases, List<JsonNode> analysis) {
+      Set<String> ids = new LinkedHashSet<>();
+      for (CanonicalCase value : cases) {
+         if (!ids.add(value.caseId())) {
+            throw new DuplicateCaseException("duplicate case ID: " + value.caseId());
+         }
+      }
+      ObjectNode document = MAPPER.createObjectNode();
+      document.put("schema", CanonicalCaseValidator.SCHEMA);
+      ArrayNode caseArray = document.putArray("cases");
+      for (CanonicalCase value : cases) {
+         caseArray.add(CaseMerger.toNode(value));
+      }
+      ArrayNode analysisArray = document.putArray("analysis");
+      for (JsonNode row : analysis) {
+         analysisArray.add(row.deepCopy());
+      }
+      List<ValidationIssue> issues = VALIDATOR.validate(document);
+      if (!issues.isEmpty()) {
+         throw new IllegalArgumentException("canonical cases violate the contract: "
+            + summarize(issues));
+      }
    }
 
    private GroupedCases build(List<CanonicalCase> cases, List<SuiteReference> suites,
@@ -142,11 +175,14 @@ public final class CaseGrouper {
          }
          Set<String> ids = new LinkedHashSet<>();
          for (String caseId : reference.caseIds()) {
+            if (!ids.add(caseId)) {
+               throw new IllegalArgumentException("suite view " + reference.name()
+                  + " contains duplicate case ID: " + caseId);
+            }
             if (!byId.containsKey(caseId)) {
                throw new IllegalArgumentException("suite view " + reference.name()
                   + " references unknown case ID: " + caseId);
             }
-            ids.add(caseId);
          }
          for (String caseId : reference.selectionReasons().keySet()) {
             if (!ids.contains(caseId)) {

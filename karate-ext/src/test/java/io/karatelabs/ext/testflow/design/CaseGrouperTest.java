@@ -10,6 +10,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -153,6 +154,72 @@ public class CaseGrouperTest {
       IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
          () -> grouper.group(input));
       assertTrue(failure.getMessage(), failure.getMessage().contains("MISSING-001"));
+   }
+
+   @Test
+   public void multiSheetLegacyProvenanceSurvivesGrouping() {
+      GroupedCases grouped = grouper.group(DesignFixtures.multiSheetLegacyDocument());
+
+      assertEquals(3, grouped.uniqueCandidateCount());
+      assertEquals(0, grouped.uniqueFormalCount());
+      List<JsonNode> rows = grouped.analysis();
+      assertEquals(6, rows.size());
+      assertAnalysisRow(rows.get(0), "订单用例", 1, "附加列1", "order-a1");
+      assertAnalysisRow(rows.get(1), "订单用例", 1, "附加列2", "order-a2");
+      assertAnalysisRow(rows.get(2), "订单用例", 3, "附加列1", "order-b1");
+      assertAnalysisRow(rows.get(3), "订单用例", 3, "附加列2", "order-b2");
+      assertAnalysisRow(rows.get(4), "候选用例", 1, "附加列1", "cand-c1");
+      assertAnalysisRow(rows.get(5), "候选用例", 1, "附加列2", "cand-c2");
+      for (JsonNode row : rows) {
+         assertFalse("divider row leaked into analysis",
+            "订单用例".equals(row.get("sheet").asText()) && row.get("row").asInt() == 2);
+      }
+   }
+
+   @Test
+   public void canonicalListAndInputAnalysisAreValidatedBeforeGrouping() {
+      IllegalArgumentException invalidCaseSet = assertThrows(IllegalArgumentException.class,
+         () -> grouper.group(List.of(DesignFixtures.invalidCaseSetCase())));
+      assertTrue(invalidCaseSet.getMessage(),
+         invalidCaseSet.getMessage().contains("caseSet.value"));
+
+      IllegalArgumentException malformedAnalysis = assertThrows(IllegalArgumentException.class,
+         () -> grouper.group(DesignFixtures.groupingInputWithMalformedAnalysis()));
+      assertTrue(malformedAnalysis.getMessage(),
+         malformedAnalysis.getMessage().contains("analysis.unknown-field"));
+   }
+
+   @Test
+   public void duplicateIdsInsideSuiteReferenceAreRejected() {
+      CanonicalCase api = DesignFixtures.formalCase("API-001", DesignFixtures.MODULE_USER,
+         "api", "TP-API-SUCCESS");
+      CaseGrouper.SuiteReference reference = new CaseGrouper.SuiteReference("smoke",
+         List.of("API-001", "API-001"), Map.of());
+
+      IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+         () -> grouper.group(new CaseGrouper.Input(List.of(api), List.of(reference))));
+      assertTrue(failure.getMessage(), failure.getMessage().contains("duplicate"));
+   }
+
+   @Test
+   public void automationEligibleCandidateStaysOutOfAutomationViews() {
+      GroupedCases grouped = grouper.group(DesignFixtures.automationEligibleCandidateInput());
+
+      assertEquals(0, grouped.uniqueFormalCount());
+      assertEquals(1, grouped.uniqueCandidateCount());
+      assertEquals(List.of("CAND-AUTO-001"), grouped.view("functional").caseIds());
+      assertFalse(grouped.viewNames().contains("ui-e2e"));
+      assertFalse(grouped.viewNames().contains("ui-e2e-api"));
+      assertThrows(IllegalArgumentException.class, () -> grouped.view("ui-e2e"));
+   }
+
+   private static void assertAnalysisRow(JsonNode row, String sheet, int rowNumber,
+                                         String column, String value) {
+      assertEquals(sheet, row.get("sheet").asText());
+      assertEquals(rowNumber, row.get("row").asInt());
+      assertEquals(column, row.get("column").asText());
+      assertEquals(value, row.get("value").asText());
+      assertEquals(4, row.propertyNames().size());
    }
 
    @Test

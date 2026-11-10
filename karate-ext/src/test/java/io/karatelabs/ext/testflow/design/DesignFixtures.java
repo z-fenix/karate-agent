@@ -446,6 +446,165 @@ public final class DesignFixtures {
       return document;
    }
 
+   /** Two sheets, multiple rows and a divider, with nonempty sheet/row provenance. */
+   public static ObjectNode multiSheetLegacyDocument() {
+      ObjectNode document = MAPPER.createObjectNode();
+      document.put("case_set", "candidate");
+      ArrayNode sheets = document.putArray("sheets");
+
+      ObjectNode orders = sheets.addObject();
+      orders.put("name", "订单用例");
+      orders.put("kind", "test_cases");
+      ArrayNode orderColumns = orders.putArray("columns");
+      for (String column : CanonicalCaseFixtures.EXTERNAL_COLUMNS) {
+         orderColumns.add(column);
+      }
+      orderColumns.add("附加列1");
+      orderColumns.add("附加列2");
+      ArrayNode orderRows = orders.putArray("rows");
+      candidateRow(orderRows, "PAY-001", "order-a1", "order-a2");
+      orderRows.addObject().put("divider", true);
+      candidateRow(orderRows, "PAY-002", "order-b1", "order-b2");
+
+      ObjectNode candidates = sheets.addObject();
+      candidates.put("name", "候选用例");
+      candidates.put("kind", "test_cases");
+      ArrayNode candidateColumns = candidates.putArray("columns");
+      for (String column : CanonicalCaseFixtures.EXTERNAL_COLUMNS) {
+         candidateColumns.add(column);
+      }
+      candidateColumns.add("附加列1");
+      candidateColumns.add("附加列2");
+      ArrayNode candidateRows = candidates.putArray("rows");
+      candidateRow(candidateRows, "CAND-001", "cand-c1", "cand-c2");
+
+      return CANONICAL.normalizeLegacy(document);
+   }
+
+   private static void candidateRow(ArrayNode rows, String caseId, String extra1,
+                                    String extra2) {
+      ObjectNode row = rows.addObject();
+      row.put("case_set", "candidate");
+      row.put("gap", "等待产品确认");
+      ArrayNode values = row.putArray("values");
+      values.add(caseId).add("订单").add("创建订单").add("已登录").add("1. 提交订单")
+         .add("1. 返回可观察结果").add("P1").add("未执行").add(extra1).add(extra2);
+   }
+
+   /** Nonempty supplement provenance plus an extra value at a base sheet/row/column. */
+   public static MergeSupplement supplementWithMultiSheetAnalysis() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-M-001"));
+      ArrayNode analysis = document.putArray("analysis");
+      ObjectNode supplementRow = analysis.addObject();
+      supplementRow.put("sheet", "补充");
+      supplementRow.put("row", 7);
+      supplementRow.put("column", "备注");
+      supplementRow.put("value", "补7");
+      ObjectNode sameCell = analysis.addObject();
+      sameCell.put("sheet", "订单用例");
+      sameCell.put("row", 1);
+      sameCell.put("column", "附加列1");
+      sameCell.put("value", "supplement-order-a1");
+      return MergeSupplement.fromDocument(document);
+   }
+
+   /** A malformed supplement row must not hide behind an exact base row during dedup. */
+   public static MergeSupplement supplementWithUnknownAnalysisFieldCollision() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-X-001"));
+      ObjectNode row = document.putArray("analysis").addObject();
+      row.put("sheet", "");
+      row.put("row", 1);
+      row.put("column", "附加列1");
+      row.put("value", "legacy-8");
+      row.put("extra", "bypass");
+      return MergeSupplement.fromDocument(document);
+   }
+
+   /** A textual row stringifies like a valid integral row and must still fail validation. */
+   public static MergeSupplement supplementWithTextualRowCollision() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-X-002"));
+      ObjectNode row = document.putArray("analysis").addObject();
+      row.put("sheet", "");
+      row.put("row", "1");
+      row.put("column", "附加列1");
+      row.put("value", "legacy-8");
+      return MergeSupplement.fromDocument(document);
+   }
+
+   public static MergeSupplement supplementWithL0FormalCase() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.formalCase("L0-F-001", "P1"));
+      document.put("evidenceLevel", "L0");
+      return MergeSupplement.fromDocument(document);
+   }
+
+   public static ObjectNode baseDocumentWithEvidenceLevel(String level) {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("BASE-E-001"));
+      document.put("evidenceLevel", level);
+      return document;
+   }
+
+   public static MergeSupplement supplementWithEvidenceLevel(String level) {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-E-001"));
+      document.put("evidenceLevel", level);
+      return MergeSupplement.fromDocument(document);
+   }
+
+   public static MergeSupplement supplementWithoutEvidenceLevel() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-E-002"));
+      document.remove("evidenceLevel");
+      return MergeSupplement.fromDocument(document);
+   }
+
+   public static ObjectNode invalidSchemaSupplementDocument() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("SUP-S-001"));
+      document.put("schema", "wrong/v1");
+      return document;
+   }
+
+   public static ObjectNode invalidSchemaBaseDocument() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("BASE-S-001"));
+      document.put("schema", "wrong/v1");
+      return document;
+   }
+
+   public static CanonicalCase invalidCaseSetCase() {
+      CanonicalCase valid = formalCase("BAD-001", MODULE_ORDER, "functional", "TP-GEN-MAIN");
+      return new CanonicalCase(valid.caseId(), valid.module(), valid.title(),
+         valid.preconditions(), valid.steps(), valid.expectedResult(), valid.priority(),
+         valid.executionResult(), "not-a-case-set", valid.gap(), valid.metadata());
+   }
+
+   public static CaseGrouper.Input groupingInputWithMalformedAnalysis() {
+      CanonicalCase api = formalCase("API-001", MODULE_USER, "api", "TP-API-SUCCESS");
+      ArrayNode analysis = MAPPER.createArrayNode();
+      ObjectNode row = analysis.addObject();
+      row.put("sheet", "分析");
+      row.put("row", 1);
+      row.put("column", "备注");
+      row.put("value", "保留");
+      row.put("extra", "bypass");
+      return new CaseGrouper.Input(List.of(api), List.of(), analysis);
+   }
+
+   public static CaseGrouper.Input automationEligibleCandidateInput() {
+      ObjectNode document = CanonicalCaseFixtures.document(
+         CanonicalCaseFixtures.candidateCase("CAND-AUTO-001"));
+      CanonicalCaseFixtures.metadataAt(document, 0).set("automation",
+         CanonicalCaseFixtures.automation("yes", "ui", "not_implemented",
+            "candidate automation exploration", "", ""));
+      CanonicalCase candidate = CANONICAL.read(document).get(0);
+      return new CaseGrouper.Input(List.of(candidate), List.of());
+   }
+
    public static String candidateJson(String evidenceLevel, List<CanonicalCase> cases) {
       ObjectNode document = MAPPER.createObjectNode();
       document.put("schema", DESIGN_CANDIDATE_SCHEMA);

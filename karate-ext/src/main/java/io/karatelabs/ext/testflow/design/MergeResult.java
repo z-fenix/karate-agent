@@ -9,12 +9,15 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>{@code cases} preserves base order followed by supplement order. {@code grouped} is always
  * rebuilt from the validated merged canonical input; callers must not reuse a stale grouping.
- * {@code analysis} combines base and supplement legacy-extra rows with source correlation.</p>
+ * {@code analysis} combines base and supplement legacy-extra rows with source correlation.
+ * {@code evidenceLevel} is the common declared level, or the sole level declared by either
+ * input; it is carried into the validated merged document.</p>
  */
 public record MergeResult(
    List<CanonicalCase> cases,
    GroupedCases grouped,
-   List<JsonNode> analysis
+   List<JsonNode> analysis,
+   String evidenceLevel
 ) {
 
    public MergeResult {
