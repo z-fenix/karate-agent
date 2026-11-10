@@ -250,6 +250,10 @@ public record ReportRequest(
       boolean complete,
       String classification,
       String diagnosisRunId,
+      String failedAssertionId,
+      String expected,
+      String actual,
+      List<String> evidenceRefs,
       String beforeSourceDigest,
       String afterSourceDigest,
       List<String> followUps,
@@ -264,6 +268,10 @@ public record ReportRequest(
          decision = text(decision);
          classification = text(classification);
          diagnosisRunId = text(diagnosisRunId);
+         failedAssertionId = text(failedAssertionId);
+         expected = text(expected);
+         actual = text(actual);
+         evidenceRefs = copy("evidenceRefs", evidenceRefs);
          beforeSourceDigest = text(beforeSourceDigest);
          afterSourceDigest = text(afterSourceDigest);
          followUps = copy("followUps", followUps);

@@ -294,6 +294,10 @@ public final class BugDraftService {
                issues.add(ValidationIssue.of("bug.assertion.not-approved",
                   "the Bug assertion is not in the approved unit mapping"));
             }
+            if (!verifyArtifact(workspace, draft.scriptRef(), draft.sourceDigest())) {
+               issues.add(ValidationIssue.of("bug.script.bytes",
+                  "the saved script bytes do not match the approved source digest"));
+            }
          }
       }
       RunEvidence evidence = persistedRun(workspace, draft.runId(), issues);
@@ -345,6 +349,7 @@ public final class BugDraftService {
          }
       }
       boolean runArtifactTraced = false;
+      Map<String, String> runArtifacts = runArtifactSet(workspace, draft.runId(), evidence, issues);
       for (String type : BugEvidence.REQUIRED_EVIDENCE_TYPES) {
          BugEvidence.Evidence item = null;
          for (BugEvidence.Evidence candidate : draft.evidence()) {
@@ -370,6 +375,10 @@ public final class BugDraftService {
          if (!verifyArtifact(workspace, item.relativePath(), item.sha256())) {
             issues.add(ValidationIssue.of("bug.evidence.artifact:" + type,
                "the required " + type + " artifact is missing or changed"));
+         }
+         if (!item.sha256().equals(runArtifacts.get(item.relativePath()))) {
+            issues.add(ValidationIssue.of("bug.evidence.membership:" + type,
+               "the required " + type + " artifact is not an original artifact of the run"));
          }
          if (item.relativePath().equals("runs/" + draft.runId()
             + "/testflow-run-evidence.json")) {
@@ -442,7 +451,13 @@ public final class BugDraftService {
          return null;
       }
       try {
-         return MAPPER.readValue(Files.readAllBytes(path), RunEvidence.class);
+         RunEvidence evidence = MAPPER.readValue(Files.readAllBytes(path), RunEvidence.class);
+         if (!runId.equals(evidence.runId())) {
+            issues.add(ValidationIssue.of("bug.run.identity",
+               "the persisted run evidence belongs to another run id"));
+            return null;
+         }
+         return evidence;
       } catch (IOException | RuntimeException e) {
          issues.add(ValidationIssue.of("bug.run.evidence", "the saved run evidence is unreadable"));
          return null;
@@ -492,6 +507,53 @@ public final class BugDraftService {
          return provider;
       }
       return "";
+   }
+
+   private static Map<String, String> runArtifactSet(Workspace workspace, String runId,
+                                                     RunEvidence evidence,
+                                                     List<ValidationIssue> issues) {
+      Map<String, String> artifacts = new LinkedHashMap<>();
+      String evidencePath = "runs/" + runId + "/testflow-run-evidence.json";
+      Path evidenceFile = workspace.resolve(evidencePath);
+      if (safeRegular(evidenceFile)) {
+         try {
+            byte[] bytes = Files.readAllBytes(evidenceFile);
+            artifacts.put(evidencePath, Sha256.a(bytes));
+         } catch (IOException e) {
+            issues.add(ValidationIssue.of("bug.run.evidence",
+               "the exact run evidence is unreadable"));
+         }
+      }
+      if (evidence != null) {
+         for (io.karatelabs.ext.testflow.core.ArtifactRef artifact : evidence.artifacts()) {
+            artifacts.put(artifact.path(), artifact.sha256());
+         }
+      }
+      Path link = workspace.resolve("execution/formal/" + runId + ".json");
+      if (safeRegular(link)) {
+         try {
+            Map<String, Object> document = new LinkedHashMap<>();
+            Object parsed = Json.parseStrict(Files.readString(link, StandardCharsets.UTF_8));
+            if (parsed instanceof Map<?, ?> map) {
+               map.forEach((key, value) -> document.put(String.valueOf(key), value));
+            }
+            if (document.get("artifacts") instanceof List<?> list) {
+               for (Object element : list) {
+                  if (element instanceof Map<?, ?> artifact) {
+                     String path = string(artifact.get("path"));
+                     String sha = string(artifact.get("sha256"));
+                     if (!path.isBlank() && !sha.isBlank()) {
+                        artifacts.put(path, sha);
+                     }
+                  }
+               }
+            }
+         } catch (IOException | RuntimeException e) {
+            issues.add(ValidationIssue.of("bug.run.link",
+               "the exact formal link is unreadable"));
+         }
+      }
+      return artifacts;
    }
 
    private static boolean verifyArtifact(Workspace workspace, String relative, String sha) {
@@ -637,6 +699,9 @@ public final class BugDraftService {
 
    private static List<Map<String, Object>> loadBugs(Workspace workspace) {
       java.nio.file.Path path = workspace.resolve(BUGS_FILE);
+      if (java.nio.file.Files.isSymbolicLink(path)) {
+         throw new IllegalArgumentException("Bug index is a symbolic link: " + BUGS_FILE);
+      }
       if (!safeRegular(path)) {
          return new ArrayList<>();
       }
@@ -645,7 +710,7 @@ public final class BugDraftService {
          parsed = Json.parseStrict(java.nio.file.Files.readString(path,
             StandardCharsets.UTF_8));
       } catch (java.io.IOException e) {
-         throw new java.io.UncheckedIOException("cannot read Bug drafts", e);
+         throw new IllegalArgumentException("Bug index is unreadable: " + BUGS_FILE, e);
       }
       if (!(parsed instanceof Map<?, ?> document)) {
          throw new IllegalStateException("Bug drafts are not a JSON object: " + path);

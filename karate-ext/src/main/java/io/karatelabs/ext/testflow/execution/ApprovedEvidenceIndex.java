@@ -174,7 +174,6 @@ public final class ApprovedEvidenceIndex {
          }
          String caseId = manifest.caseId();
          if (!selected.contains(caseId)) {
-            issues.add("approved-manifest.unselected:" + caseId);
             continue;
          }
          CanonicalCase canonical = cases.get(caseId);
