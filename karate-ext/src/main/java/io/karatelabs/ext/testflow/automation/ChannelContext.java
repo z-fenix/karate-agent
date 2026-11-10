@@ -62,6 +62,39 @@ public record ChannelContext(
       return new ChannelContext(Map.of(), Map.of(), Set.of(), List.of());
    }
 
+   /**
+    * Strict, shared raw-secret recognition used by channels and candidate-source validation.
+    * Returns true for a value that is itself a recognized raw credential shape.
+    */
+   public static boolean isRecognizedRawSecret(String value) {
+      return looksLikeRawSecret(value);
+   }
+
+   /**
+    * Scans text for any recognized raw credential shape, including embedded values. This is the
+    * same recognition used by {@link #ChannelContext} construction; channels must not keep a
+    * narrower duplicate list.
+    */
+   public static boolean containsRawSecret(String text) {
+      if (text == null || text.isEmpty()) {
+         return false;
+      }
+      if (looksLikeRawSecret(text)) {
+         return true;
+      }
+      for (String prefix : RAW_SECRET_PREFIXES) {
+         if (text.contains(prefix)) {
+            return true;
+         }
+      }
+      return JWT.matcher(text).find() || text.contains("PRIVATE KEY-----");
+   }
+
+   /** True only for an explicit {@code secret://...} reference. */
+   public static boolean isExplicitSecretReference(String value) {
+      return value != null && SECRET_REFERENCE.matcher(value).matches();
+   }
+
    public static ChannelContext of(Map<String, Object> protocolAssets,
                                    Map<String, Object> targetEvidence,
                                    Set<String> availableExtensions,

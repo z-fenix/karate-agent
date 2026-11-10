@@ -250,6 +250,120 @@ public class RestApiChannelTest {
          api.jsGet("saveCandidate")).invoke(ApiFixtures.approvedFeature().text());
       assertEquals("automation/features/USR-001.feature", saved.get("path"));
       assertEquals(AutomationManifest.NOT_VALIDATED, saved.get("technicalValidation"));
+
+      String secretSource = ApiFixtures.approvedFeature().text()
+         .replace("request {\"name\":\"alice\"}",
+            "request {\"name\":\"alice\",\"token\":\"AIzaSyD-1234567890\"}");
+      Map<?, ?> secretValidation = (Map<?, ?>) ((io.karatelabs.js.JavaInvokable)
+         api.jsGet("validateCandidate")).invoke(secretSource);
+      assertEquals(Boolean.FALSE, secretValidation.get("passed"));
+      assertTrue(secretValidation.get("issues").toString().contains("source.rawSecret"));
+
+      String variableTarget = ApiFixtures.approvedFeature().text()
+         .replace("url '/api/users/USR-001'", "url '${baseUrl}/api/users/USR-001'");
+      Map<?, ?> targetValidation = (Map<?, ?>) ((io.karatelabs.js.JavaInvokable)
+         api.jsGet("validateCandidate")).invoke(variableTarget);
+      assertEquals(Boolean.FALSE, targetValidation.get("passed"));
+      assertTrue(targetValidation.get("issues").toString()
+         .contains("request.path.unresolved"));
+   }
+
+   @Test
+   public void commentOnlyNoOpSourceIsNeverSavedAsImplemented() throws Exception {
+      ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+         temp.newFolder("comment-only").toPath());
+      AuthoringResult result = new RestApiChannel().author(withFeatureAsset(
+         fixture.context(), ApiFixtures.commentsOnlyNoOpFeature().text()));
+
+      assertEquals(AutomationManifest.NOT_IMPLEMENTED, result.manifest().automationStatus());
+      assertEquals(List.of(), ApiFixtures.fileNames(
+         fixture.workspace().root().resolve("automation/features")));
+   }
+
+   @Test
+   public void sourceWithoutRealStableIdsIsNotSavedOrSynthesized() throws Exception {
+      ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+         temp.newFolder("no-stable-ids").toPath());
+      AuthoringResult result = new RestApiChannel().author(withFeatureAsset(
+         fixture.context(), ApiFixtures.featureWithoutStableIds().text()));
+
+      assertEquals(AutomationManifest.NOT_IMPLEMENTED, result.manifest().automationStatus());
+      assertTrue(result.manifest().scenarioStableIds().isEmpty());
+      assertTrue(result.manifest().assertionIds().isEmpty());
+      assertEquals(List.of(), ApiFixtures.fileNames(
+         fixture.workspace().root().resolve("automation/features")));
+   }
+
+   @Test
+   public void wrongApprovedBodyLiteralIsNeverSaved() throws Exception {
+      ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+         temp.newFolder("wrong-literal").toPath());
+      AuthoringResult result = new RestApiChannel().author(withFeatureAsset(
+         fixture.context(), ApiFixtures.wrongBodyLiteralFeature().text()));
+
+      assertEquals(AutomationManifest.NOT_IMPLEMENTED, result.manifest().automationStatus());
+      assertEquals(List.of(), ApiFixtures.fileNames(
+         fixture.workspace().root().resolve("automation/features")));
+   }
+
+   @Test
+   public void taskOneRecognizedRawSecretShapesAreRejectedInCandidateSource() throws Exception {
+      for (String secret : List.of("AIzaSyD-1234567890abcdef",
+         "pk_live_1234567890abcdef", "github_pat_1234567890")) {
+         ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+            temp.newFolder("secret-" + Math.abs(secret.hashCode())).toPath());
+         String source = ApiFixtures.approvedFeature().text()
+            .replace("request {\"name\":\"alice\"}",
+               "request {\"name\":\"alice\",\"token\":\"" + secret + "\"}");
+
+         assertThrows(SecurityException.class,
+            () -> new RestApiChannel().author(withFeatureAsset(fixture.context(), source)));
+      }
+   }
+
+   @Test
+   public void unresolvedVariableBuiltTargetsFailClosed() throws Exception {
+      ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+         temp.newFolder("variable-target").toPath());
+      String source = ApiFixtures.approvedFeature().text()
+         .replace("url '/api/users/USR-001'", "url '${baseUrl}/api/users/USR-001'");
+
+      assertThrows(SecurityException.class,
+         () -> new RestApiChannel().author(withFeatureAsset(fixture.context(), source)));
+   }
+
+   @Test
+   public void authoringPreservesApprovedExecutionResultAndPinsActualSourceIds()
+      throws Exception {
+      ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+         temp.newFolder("execution-result").toPath());
+      AuthoringResult result = new RestApiChannel().author(fixture.context());
+
+      assertEquals("未执行", ApiFixtures.approvedCase().executionResult());
+      assertEquals("未执行", ApiFixtures.currentCase(fixture.workspace()).executionResult());
+      assertEquals(List.of("USR-001-main"), result.manifest().scenarioStableIds());
+      assertEquals(result.manifest().assertionIds(),
+         List.of("USR-001-A1", "USR-001-A2", "USR-001-A3", "USR-001-A4"));
+   }
+
+   @Test
+   public void selfConsistentButDoctoredApprovalPolicyFailsTRecomputation() throws Exception {
+      ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+         temp.newFolder("doctored-policy").toPath());
+      CaseApprovalRequest.ExecutionPolicy doctored =
+         new CaseApprovalRequest.ExecutionPolicy("staging", List.of("api.example.test"),
+            List.of("rest"), List.of(), List.of("qa"), List.of("secret://qa/user"),
+            List.of(), List.of(), "none", 99, 2);
+      ApiFixtures.doctorPersistedPolicy(fixture.workspace(), fixture.approval(), doctored);
+      List<String> selected = ApiFixtures.currentSelectedCaseIds(fixture.workspace());
+      AuthoringContext context = new AuthoringContext(fixture.workspace(), fixture.approval(),
+         selected, doctored, ApiFixtures.approvedCase(),
+         AutomationManifest.caseDigest(ApiFixtures.approvedCase()), ApiFixtures.channelContext());
+
+      assertThrows(SecurityException.class,
+         () -> new RestApiChannel().author(context));
+      assertEquals(List.of(), ApiFixtures.fileNames(
+         fixture.workspace().root().resolve("automation/features")));
    }
 
    private AuthoringContext withFeatureAsset(AuthoringContext context, String feature) {

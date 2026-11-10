@@ -132,6 +132,156 @@ public class ApiAssertionMapperTest {
          .review(ApiFixtures.approvedCase(), source).passed());
    }
 
+   @Test
+   public void commentsAndNoOpStepsCannotSatisfyApprovedAssertions() {
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(ApiFixtures.approvedCase(), ApiFixtures.commentsOnlyNoOpFeature());
+
+      assertFalse(result.passed());
+      Set<String> codes = codes(result.issues());
+      assertTrue(codes.toString(), codes.contains("expectation.status.required")
+         || codes.contains("assertion.weak"));
+   }
+
+   @Test
+   public void wrongApprovedBodyLiteralOrPresenceMarkerCannotPass() {
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(ApiFixtures.approvedCase(), ApiFixtures.wrongBodyLiteralFeature());
+
+      assertFalse(result.passed());
+      Set<String> codes = codes(result.issues());
+      assertTrue(codes.toString(), codes.contains("expectation.body.mismatch")
+         || codes.contains("expectation.body.unparseable"));
+   }
+
+   @Test
+   public void stableScenarioAndAssertionIdsMustOccurInTheSource() {
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(ApiFixtures.approvedCase(), ApiFixtures.featureWithoutStableIds());
+
+      assertFalse(result.passed());
+      Set<String> codes = codes(result.issues());
+      assertTrue(codes.toString(), codes.contains("scenario.id.required"));
+      assertTrue(codes.toString(), codes.contains("assertion.id.required"));
+   }
+
+   @Test
+   public void allRequestsAreValidatedAndASecondInventedRequestFails() {
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(ApiFixtures.approvedCase(),
+            ApiFixtures.featureWithSecondInventedRequest());
+
+      assertFalse(result.passed());
+      Set<String> codes = codes(result.issues());
+      assertTrue(codes.toString(), codes.contains("request.method.extra")
+         || codes.contains("request.path.extra")
+         || codes.contains("request.body.extra")
+         || codes.contains("expectation.unapproved"));
+   }
+
+   @Test
+   public void unparseableApprovedRequestEvidenceIsRejectedNotSkipped() {
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(ApiFixtures.caseWithUnparseableRequestEvidence(),
+            ApiFixtures.featureWithExpectationsOnly());
+
+      assertFalse(result.passed());
+      assertTrue(codes(result.issues()).toString(),
+         codes(result.issues()).contains("approved.expectation.unparseable"));
+   }
+
+   @Test
+   public void approvedRequestJsonPreservesNestedObjectsAndStringWhitespace() {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+         ApiFixtures.caseWithNestedSpacedRequestBody();
+      String generated = new ApiAssertionMapper().renderFeature(testCase);
+
+      assertTrue(generated, generated.contains("\"alice smith\""));
+      assertFalse(generated, generated.contains("alicesmith"));
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(testCase, FeatureSource.of(generated));
+      assertTrue(result.issues().toString(), result.passed());
+
+      TechnicalReviewResult changed = new ApiTechnicalReviewGate()
+         .review(testCase, FeatureSource.of(generated.replace("alice smith", "alicesmith")));
+      assertFalse(changed.passed());
+      assertTrue(codes(changed.issues()).toString(),
+         codes(changed.issues()).contains("request.body.mismatch"));
+   }
+
+   @Test
+   public void negativeOrAmbiguousApprovedProseIsRejectedForClarification() {
+      TechnicalReviewResult negative = new ApiTechnicalReviewGate()
+         .review(ApiFixtures.caseWithNegativeExpectation(), ApiFixtures.approvedFeature());
+      assertFalse(negative.passed());
+      assertTrue(codes(negative.issues()).toString(),
+         codes(negative.issues()).contains("approved.expectation.unparseable"));
+
+      TechnicalReviewResult ambiguous = new ApiTechnicalReviewGate()
+         .review(ApiFixtures.caseWithUnparseableRequestEvidence(),
+            ApiFixtures.approvedFeature());
+      assertFalse(ambiguous.passed());
+      assertTrue(codes(ambiguous.issues()).toString(),
+         codes(ambiguous.issues()).contains("approved.expectation.unparseable"));
+   }
+
+   @Test
+   public void approvedBareParentCriterionIsRejectedNotSilentlyDropped() {
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(ApiFixtures.caseWithBareParentCriterion(), ApiFixtures.approvedFeature());
+
+      assertFalse(result.passed());
+      assertTrue(codes(result.issues()).toString(),
+         codes(result.issues()).contains("approved.expectation.unparseable"));
+      assertThrows(IllegalArgumentException.class, () -> new ApiAssertionMapper()
+         .map(ApiFixtures.caseWithBareParentCriterion(), ApiFixtures.approvedFeature()));
+   }
+
+   @Test
+   public void hostileBusinessCodeMagicReturnsFailClosedIssuesInsteadOfThrowing() {
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(ApiFixtures.approvedCase(), ApiFixtures.featureWithHugeBusinessCode());
+
+      assertFalse(result.passed());
+      assertTrue(result.issues().toString(), result.issues().size() > 0);
+   }
+
+   @Test
+   public void onlyExactScenarioAssertionAndLeafCriterionSyntaxCounts() {
+      TechnicalReviewResult aliases = new ApiTechnicalReviewGate()
+         .review(ApiFixtures.approvedCase(), ApiFixtures.featureWithAliasTagsOnly());
+      assertFalse(aliases.passed());
+      assertTrue(codes(aliases.issues()).toString(),
+         codes(aliases.issues()).contains("scenario.id.required"));
+
+      TechnicalReviewResult extra = new ApiTechnicalReviewGate()
+         .review(ApiFixtures.approvedCase(), ApiFixtures.featureWithExtraAssertionTag());
+      assertFalse(extra.passed());
+      assertTrue(codes(extra.issues()).toString(),
+         codes(extra.issues()).contains("assertion.id.unapproved"));
+
+      TechnicalReviewResult foreign = new ApiTechnicalReviewGate()
+         .review(ApiFixtures.approvedCase(), ApiFixtures.featureWithForeignAssertionTag());
+      assertFalse(foreign.passed());
+      assertTrue(codes(foreign.issues()).toString(),
+         codes(foreign.issues()).contains("assertion.id.unapproved"));
+   }
+
+   @Test
+   public void nestedApprovedBodyOracleIsRejectedForClarification() {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase = ApiFixtures.withMetadata(
+         ApiFixtures.approvedCase(), java.util.Map.of("assertionPlan", List.of(
+            "GET /api/users/USR-001", "request body {\"name\":\"alice\"}", "status 200",
+            "business.code 0", "body.user.id USR-001",
+            ApiFixtures.CRITERION_1, ApiFixtures.CRITERION_2)));
+
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(testCase, ApiFixtures.approvedFeature());
+      assertFalse(result.passed());
+      assertTrue(codes(result.issues()).toString(),
+         codes(result.issues()).contains("approved.expectation.unparseable"));
+   }
+
    private static Set<String> codes(List<ValidationIssue> issues) {
       Set<String> codes = new TreeSet<>();
       for (ValidationIssue issue : issues) {

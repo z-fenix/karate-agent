@@ -7,13 +7,24 @@ import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.automation.AuthoringContext;
 import io.karatelabs.ext.testflow.automation.ChannelContext;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
+import io.karatelabs.ext.testflow.core.ApprovalService;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.TestFlowMode;
 import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.TestFlowService;
+import io.karatelabs.ext.testflow.design.AuditRequest;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.design.CaseAudit;
+import io.karatelabs.ext.testflow.design.CaseAuditService;
+import io.karatelabs.ext.testflow.design.DesignBinding;
+import io.karatelabs.ext.testflow.export.DesignExportRequest;
+import io.karatelabs.ext.testflow.export.DesignExportService;
+import io.karatelabs.ext.testflow.design.DesignFixtures;
+import io.karatelabs.ext.testflow.design.CanonicalCaseValidator;
+import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -41,6 +52,8 @@ public final class ApiFixtures {
    public static final String APPROVAL_DIGEST = "a".repeat(64);
    public static final String FEATURE_ASSET = "feature";
 
+   private static final JsonMapper MAPPER = JsonMapper.builder().build();
+
    private static final String METHOD_PATH = "GET /api/users/USR-001";
    private static final String REQUEST_BODY = "{\"name\":\"alice\"}";
 
@@ -62,7 +75,7 @@ public final class ApiFixtures {
    private static CanonicalCase caseWithExpectedResult(String expectedResult) {
       Map<String, Object> metadata = new LinkedHashMap<>();
       metadata.put("requirementCriteria", List.of(CRITERION_1, CRITERION_2));
-      metadata.put("testPointIds", List.of("TP-API-001"));
+      metadata.put("testPointIds", List.of("TP-MODULE-订单", "TP-GEN-MAIN"));
       metadata.put("sourceCitations", List.of(citation()));
       metadata.put("sourceVersions", List.of("v1"));
       metadata.put("changeIds", List.of("CHG-001"));
@@ -101,6 +114,63 @@ public final class ApiFixtures {
       citation.put("rule", "查询返回已批准的用户");
       citation.put("effective", true);
       return citation;
+   }
+
+   // ---- approved-case regressions ----
+
+   /** Approved case whose prose never pins a method or path: must be rejected, not guessed. */
+   public static CanonicalCase caseWithUnparseableRequestEvidence() {
+      return withTexts(approvedCase(),
+         "1. 响应状态 200\n2. 业务码 0\n3. 响应体 id 等于 USR-001\n4. 响应体 name 等于 alice",
+         "1. 按业务描述调用接口",
+         List.of("status 200", "business.code 0", "body.id USR-001", "body.name alice",
+            CRITERION_1, CRITERION_2));
+   }
+
+   /** Approved request JSON with nested objects and whitespace inside a string literal. */
+   public static CanonicalCase caseWithNestedSpacedRequestBody() {
+      String body = "{\"filter\":{\"name\":\"alice smith\"}}";
+      return withTexts(approvedCase(),
+         "1. 响应状态 200\n2. 业务码 0\n3. 响应体 id 等于 USR-001\n4. 响应体 name 等于 alice",
+         "1. 发送 GET /api/users/USR-001\n2. 请求体 " + body,
+         List.of(METHOD_PATH, "request body " + body, "status 200", "business.code 0",
+            "body.id USR-001", "body.name alice", CRITERION_1, CRITERION_2));
+   }
+
+   /** Negated prose must never become an approved positive oracle. */
+   public static CanonicalCase caseWithNegativeExpectation() {
+      return withTexts(approvedCase(),
+         "1. 响应状态 200\n2. 业务码 0\n3. 响应体 id 等于 USR-001\n"
+            + "4. 不应返回响应状态 500",
+         "1. 发送 " + METHOD_PATH + "\n2. 请求体 " + REQUEST_BODY,
+         List.of(METHOD_PATH, "request body " + REQUEST_BODY, "status 200",
+            "business.code 0", "body.id USR-001", "should not return status 500",
+            CRITERION_1, CRITERION_2));
+   }
+
+   /** An approved bare parent next to a leaf sibling must be rejected, not silently dropped. */
+   public static CanonicalCase caseWithBareParentCriterion() {
+      Map<String, Object> changes = new LinkedHashMap<>();
+      changes.put("requirementCriteria", List.of("REQ-001", CRITERION_1));
+      return withMetadata(approvedCase(), changes);
+   }
+
+   public static CanonicalCase withTexts(CanonicalCase base, String expectedResult, String steps,
+                                         List<String> assertionPlan) {
+      Map<String, Object> changes = new LinkedHashMap<>();
+      changes.put("assertionPlan", assertionPlan);
+      CanonicalCase changed = withMetadata(base, changes);
+      return new CanonicalCase(changed.caseId(), changed.module(), changed.title(),
+         changed.preconditions(), steps, expectedResult, changed.priority(),
+         changed.executionResult(), changed.caseSet(), changed.gap(), changed.metadata());
+   }
+
+   public static CanonicalCase withMetadata(CanonicalCase base, Map<String, Object> changes) {
+      Map<String, Object> metadata = new LinkedHashMap<>(base.metadata());
+      metadata.putAll(changes);
+      return new CanonicalCase(base.caseId(), base.module(), base.title(), base.preconditions(),
+         base.steps(), base.expectedResult(), base.priority(), base.executionResult(),
+         base.caseSet(), base.gap(), metadata);
    }
 
    // ---- feature sources ----
@@ -161,6 +231,100 @@ public final class ApiFixtures {
       return featureAssertingInvented500().text();
    }
 
+   /** Comments and a no-op step contain every approved-looking token but assert nothing. */
+   public static FeatureSource commentsOnlyNoOpFeature() {
+      return FeatureSource.of("""
+         Feature: USR-001 comment-only false green
+
+           @scenario=USR-001-main
+           @req=REQ-001/criterion-1 @req=REQ-001/criterion-2
+           @assertion=USR-001-A1 @assertion=USR-001-A2 @assertion=USR-001-A3
+             @assertion=USR-001-A4
+           Scenario: no assertions at all
+             # * method get
+             # * url '/api/users/USR-001'
+             # * request {"name":"alice"}
+             # * status 200
+             # * match response.code == 0
+             # * match response.id == 'USR-001'
+             # * match response.name == 'alice'
+             * print 'noop'
+         """);
+   }
+
+   /** A wrong approved body literal must not pass; presence markers are not the oracle. */
+   public static FeatureSource wrongBodyLiteralFeature() {
+      return FeatureSource.of(approvedFeature().text()
+         .replace("match response.id == 'USR-001'", "match response.id == 'WRONG'")
+         .replace("match response.name == 'alice'", "match response.name == '#notnull'"));
+   }
+
+   /** Stable ids must be in the source; they are never synthesized for the manifest. */
+   public static FeatureSource featureWithoutStableIds() {
+      String source = approvedFeature().text();
+      StringBuilder text = new StringBuilder();
+      for (String line : source.split("\\R")) {
+         if (!line.trim().startsWith("@scenario=")
+            && !line.trim().startsWith("@assertion=")) {
+            text.append(line).append('\n');
+         }
+      }
+      return FeatureSource.of(text.toString());
+   }
+
+   /** A second request in the same scenario is an extra, unapproved observation. */
+   public static FeatureSource featureWithSecondInventedRequest() {
+      return FeatureSource.of(approvedFeature().text().replace(
+         "    * status 200\n",
+         "    * method post\n"
+            + "    * url '/api/admin/delete'\n"
+            + "    * request {\"target\":\"all\"}\n"
+            + "    * status 200\n"));
+   }
+
+   /** Assertions without request evidence: must fail closed when approval has no method/path. */
+   public static FeatureSource featureWithExpectationsOnly() {
+      return FeatureSource.of("""
+         Feature: USR-001 expectations without a request
+
+           @scenario=USR-001-main
+           @req=REQ-001/criterion-1 @req=REQ-001/criterion-2
+           @assertion=USR-001-A1 @assertion=USR-001-A2 @assertion=USR-001-A3
+             @assertion=USR-001-A4
+           Scenario: no request
+             * status 200
+             * match response.code == 0
+             * match response.id == 'USR-001'
+             * match response.name == 'alice'
+         """);
+   }
+
+   public static FeatureSource featureWithHugeBusinessCode() {
+      return FeatureSource.of(approvedFeature().text()
+         .replace("match response.code == 0",
+            "match response.code == 999999999999999999999999"));
+   }
+
+   /** @id/@criterion aliases are not the specified stable-id/anchor syntax. */
+   public static FeatureSource featureWithAliasTagsOnly() {
+      return FeatureSource.of(approvedFeature().text()
+         .replace("@scenario=", "@id=")
+         .replace("@assertion=", "@assertionAlias="));
+   }
+
+   /** More assertion ids than approved observable assertions is an inconsistent mapping. */
+   public static FeatureSource featureWithExtraAssertionTag() {
+      return FeatureSource.of(approvedFeature().text().replace(
+         "@assertion=USR-001-A4\n",
+         "@assertion=USR-001-A4 @assertion=USR-001-A5\n"));
+   }
+
+   /** An unapproved assertion id must not appear in the manifest. */
+   public static FeatureSource featureWithForeignAssertionTag() {
+      return FeatureSource.of(approvedFeature().text().replace(
+         "@assertion=USR-001-A4", "@assertion=OTHER-999-A1"));
+   }
+
    private static String feature(boolean bareParentAnchor, boolean strong) {
       String anchors = bareParentAnchor
          ? "    @req=REQ-001" : "    @req=" + CRITERION_1 + " @req=" + CRITERION_2;
@@ -169,6 +333,7 @@ public final class ApiFixtures {
       text.append("  @scenario=USR-001-main\n");
       text.append(anchors).append('\n');
       text.append("  @assertion=USR-001-A1 @assertion=USR-001-A2 @assertion=USR-001-A3\n");
+      text.append("  @assertion=USR-001-A4\n");
       text.append("  Scenario: approved user lookup\n");
       text.append("    * method get\n");
       text.append("    * url '/api/users/USR-001'\n");
@@ -194,41 +359,40 @@ public final class ApiFixtures {
    public static Fixture installAuthoringWorkspace(Path root, CanonicalCase approvedCase,
                                                    CaseApprovalRequest.ExecutionPolicy policy) {
       Path projectRoot = root.toAbsolutePath().normalize();
-      Workspace workspace = Workspace.create(projectRoot, FLOW_ID);
-      FlowStore store = new FlowStore(workspace);
-      store.create(TestFlowMode.REQUIREMENT_TO_AUTOMATION);
-      store.update(flow -> flow.withState(TestFlowState.AUTHORING));
-      writeCanonicalCases(workspace, approvedCase);
+      DesignFixtures.installCaseReview(projectRoot);
+      Workspace workspace = DesignFixtures.workspace();
+      ApprovalService approvals = new ApprovalService(projectRoot);
 
-      byte[] snapshotBytes = pretty(map(
-         "schema", "karate-test-flow-approval/v1",
-         "kind", ApprovalRecord.KIND_CASES,
-         "digest", APPROVAL_DIGEST,
-         "flowId", FLOW_ID));
-      ArtifactRef snapshot = workspace.writeNew(
-         "approvals/cases-" + APPROVAL_ID + ".snapshot.json", snapshotBytes);
-      ApprovalRecord approval = new ApprovalRecord(APPROVAL_ID, ApprovalRecord.KIND_CASES,
-         "qa", "cli", "2026-11-10T00:00:00Z", APPROVAL_DIGEST, snapshot);
-
-      List<String> selected = List.of(approvedCase.caseId());
-      Map<String, Object> record = new LinkedHashMap<>();
-      record.put("approvalId", APPROVAL_ID);
-      record.put("kind", ApprovalRecord.KIND_CASES);
-      record.put("actor", approval.actor());
-      record.put("origin", approval.origin());
-      record.put("approvedAt", approval.approvedAt());
-      record.put("digest", approval.digest());
-      record.put("snapshot", artifactMap(snapshot));
-      record.put("selectedCaseIds", selected);
-      record.put("executionPolicy", policyMap(policy));
-      workspace.writeNew("approvals/cases-" + APPROVAL_ID + ".json", pretty(record));
-
-      Map<String, Object> flowApproval = new LinkedHashMap<>(record);
-      store.update(flow -> {
-         Map<String, Object> data = new LinkedHashMap<>(flow.data());
-         data.put("casesApproval", flowApproval);
-         return flow.withData(data);
-      });
+      List<CanonicalCase> cases = new ArrayList<>(DesignFixtures.generalCases());
+      cases.add(approvedCase);
+      DesignFixtures.writeCanonicalDocument(cases, "L2", List.of());
+      DesignBinding binding = refreshDesignBinding(workspace, approvals);
+      CaseAudit audit = new CaseAuditService().audit(AuditRequest.of(workspace, true));
+      if (!audit.admissible()) {
+         throw new IllegalStateException("REST authoring fixture audit is not admissible: "
+            + audit.toMap());
+      }
+      refreshDesignExport(workspace, approvals, binding, audit);
+      List<String> selected = new ArrayList<>();
+      List<String> candidates = new ArrayList<>();
+      for (CanonicalCase value : cases) {
+         if (value.formal()) {
+            selected.add(value.caseId());
+         } else if (value.candidate()) {
+            candidates.add(value.caseId());
+         }
+      }
+      ApprovalRecord approval;
+      try {
+         String digest = approvals.currentCasesDigest(FLOW_ID, selected, policy);
+         CaseApprovalRequest request = new CaseApprovalRequest("tester", "cli", digest,
+            audit.nonBlockingFindingIds(), candidates, selected, policy,
+            "fixture T approval of the REST authoring case");
+         approval = approvals.approveCases(FLOW_ID, request);
+         new TestFlowService(projectRoot).resume(FLOW_ID);
+      } catch (Exception e) {
+         throw new IllegalStateException("cannot install the full REST authoring fixture", e);
+      }
 
       AuthoringContext context = new AuthoringContext(workspace, approval, selected, policy,
          approvedCase, AutomationManifest.caseDigest(approvedCase), channelContext());
@@ -240,23 +404,111 @@ public final class ApiFixtures {
          List.of("secret://qa/user"));
    }
 
+   public static CanonicalCase currentCase(Workspace workspace) {
+      Map<String, Object> document = parseObject(read(workspace,
+         "design/canonical-cases.json"));
+      List<CanonicalCase> cases = new CanonicalCaseValidator().read(MAPPER.valueToTree(document));
+      for (CanonicalCase value : cases) {
+         if (CASE_ID.equals(value.caseId())) {
+            return value;
+         }
+      }
+      throw new IllegalStateException("fixture case is missing from canonical cases");
+   }
+
+   public static List<String> currentSelectedCaseIds(Workspace workspace) {
+      Map<String, Object> flow = parseObject(read(workspace, FlowStore.FLOW_FILE));
+      Map<String, Object> data = asMap(flow.get("data"));
+      Map<String, Object> approval = asMap(data.get("casesApproval"));
+      List<String> selected = new ArrayList<>();
+      if (approval.get("selectedCaseIds") instanceof List<?> list) {
+         for (Object item : list) {
+            selected.add(String.valueOf(item));
+         }
+      }
+      return List.copyOf(selected);
+   }
+
+   private static Map<String, Object> asMap(Object value) {
+      if (!(value instanceof Map<?, ?> map)) {
+         return Map.of();
+      }
+      Map<String, Object> copy = new LinkedHashMap<>();
+      map.forEach((key, item) -> copy.put(String.valueOf(key), item));
+      return copy;
+   }
+
    public static void writeCanonicalCases(Workspace workspace, CanonicalCase value) {
-      Map<String, Object> document = new LinkedHashMap<>();
-      document.put("schema", "karate-test-flow-canonical-cases/v1");
-      document.put("evidenceLevel", "L2");
-      document.put("cases", List.of(caseMap(value)));
-      document.put("analysis", List.of());
-      workspace.replaceAtomic("design/canonical-cases.json", pretty(document));
+      List<CanonicalCase> cases = new ArrayList<>(DesignFixtures.generalCases());
+      cases.add(value);
+      DesignFixtures.writeCanonicalDocument(cases, "L2", List.of());
    }
 
    public static void changeCurrentExpectedResult(Workspace workspace, String expectedResult) {
-      CanonicalCase current = approvedCase();
-      Map<String, Object> metadata = new LinkedHashMap<>(current.metadata());
-      CanonicalCase changed = new CanonicalCase(current.caseId(), current.module(),
-         current.title(), current.preconditions(), current.steps(), expectedResult,
-         current.priority(), current.executionResult(), current.caseSet(), current.gap(),
-         metadata);
+      CanonicalCase changed = withTexts(approvedCase(), expectedResult,
+         approvedCase().steps(), approvedCase().metadataStrings("assertionPlan"));
       writeCanonicalCases(workspace, changed);
+   }
+
+   /**
+    * Rewrites the persisted record and flow pointer with a doctored policy while keeping the
+    * original approval digest/snapshot. A recomputed T digest must reject this.
+    */
+   public static void doctorPersistedPolicy(Workspace workspace, ApprovalRecord approval,
+                                            CaseApprovalRequest.ExecutionPolicy policy) {
+      Path recordPath = workspace.resolve("approvals/cases-" + approval.approvalId() + ".json");
+      Map<String, Object> record = parseObject(read(workspace,
+         "approvals/cases-" + approval.approvalId() + ".json"));
+      record.put("executionPolicy", policyMap(policy));
+      workspace.replaceAtomic("approvals/cases-" + approval.approvalId() + ".json",
+         pretty(record));
+      Map<String, Object> flowApproval = new LinkedHashMap<>(record);
+      FlowStore store = new FlowStore(workspace);
+      store.update(flow -> {
+         Map<String, Object> data = new LinkedHashMap<>(flow.data());
+         data.put("casesApproval", flowApproval);
+         return flow.withData(data);
+      });
+   }
+
+   private static DesignBinding refreshDesignBinding(Workspace workspace,
+                                                     ApprovalService approvals) {
+      ApprovalRecord requirements = approvals.requirementsApproval(FLOW_ID);
+      byte[] canonical = read(workspace, "design/canonical-cases.json");
+      DesignBinding binding = DesignBinding.create(workspace, requirements,
+         "rest-authoring-fixture", canonical);
+      binding.write(workspace);
+      FlowStore store = new FlowStore(workspace);
+      store.update(flow -> {
+         Map<String, Object> data = new LinkedHashMap<>(flow.data());
+         data.put("designBinding", binding.toMap());
+         return flow.withData(data);
+      });
+      return binding;
+   }
+
+   private static void refreshDesignExport(Workspace workspace, ApprovalService approvals,
+                                           DesignBinding binding, CaseAudit audit) {
+      ApprovalRecord requirements = approvals.requirementsApproval(FLOW_ID);
+      DesignExportRequest request = DesignExportRequest.all(workspace, requirements);
+      List<ArtifactRef> exported = new DesignExportService().export(request);
+      FlowStore store = new FlowStore(workspace);
+      store.update(flow -> {
+         Map<String, Object> data = new LinkedHashMap<>(flow.data());
+         data.put("designExport", DesignExportService.exportState(request, binding, audit,
+            exported));
+         return flow.withData(data);
+      });
+   }
+
+   private static Map<String, Object> parseObject(byte[] bytes) {
+      Object parsed = Json.parseStrict(new String(bytes, StandardCharsets.UTF_8));
+      if (!(parsed instanceof Map<?, ?> map)) {
+         throw new IllegalStateException("expected a JSON object");
+      }
+      Map<String, Object> copy = new LinkedHashMap<>();
+      map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+      return copy;
    }
 
    public static byte[] pretty(Object value) {

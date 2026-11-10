@@ -108,11 +108,14 @@ public final class ApiAuthoringExtension implements AgentExtension {
       String candidate = text == null ? "" : text;
       FeatureSource source = FeatureSource.of(candidate);
       TechnicalReviewResult review = reviewGate.review(context.testCase(), source);
+      List<ValidationIssue> issues = new java.util.ArrayList<>(review.issues());
+      issues.addAll(RestApiChannel.candidatePolicyIssues(context.testCase(),
+         context.channelContext(), context.executionPolicy(), candidate));
       Map<String, Object> value = new LinkedHashMap<>();
-      value.put("passed", review.passed());
+      value.put("passed", issues.isEmpty());
       value.put("sourceDigest", review.sourceDigest());
       value.put("apiTest", apiTestView(candidate));
-      value.put("issues", issueViews(review.issues()));
+      value.put("issues", issueViews(issues));
       return value;
    }
 

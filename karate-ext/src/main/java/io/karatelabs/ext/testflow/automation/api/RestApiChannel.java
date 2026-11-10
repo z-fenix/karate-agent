@@ -36,6 +36,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -61,15 +62,10 @@ public final class RestApiChannel implements AutomationChannel {
 
    private static final Pattern CASE_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
    private static final Pattern APPROVAL_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
-   private static final Pattern REQUIREMENT_CRITERION =
-      Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:-]*");
-   private static final Pattern JWT =
-      Pattern.compile("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+");
    private static final Pattern ABSOLUTE_URL =
       Pattern.compile("(?i)https?://([^/\\s'\"?#]+)");
-   private static final List<String> RAW_SECRET_PREFIXES = List.of(
-      "Bearer ", "Basic ", "sk-", "sk_live_", "sk_test_", "AKIA", "ghp_", "xoxb-",
-      "-----BEGIN ");
+   private static final Pattern VARIABLE_TARGET = Pattern.compile(
+      "(?i)\\b(?:url|path)\\s+['\"]?[^'\"\\n]*(\\$\\{|#\\(|\\$\\()");
    private static final Set<String> MOBILE_PROTOCOLS = Set.of("mobile", "appium");
    private static final Set<String> MOBILE_SURFACES = Set.of(
       "mobile", "native", "native-mobile", "appium", "ios", "android");
@@ -162,8 +158,11 @@ public final class RestApiChannel implements AutomationChannel {
          return notImplemented(current, candidate, List.of(ValidationIssue.of(
             "source.uneditable", source.notEditable())));
       }
-      rejectRawSecrets(source.text());
-      validateExecutionTargets(source.text(), context.executionPolicy());
+      List<ValidationIssue> policyIssues = candidatePolicyIssues(current,
+         context.channelContext(), context.executionPolicy(), source.text());
+      if (!policyIssues.isEmpty()) {
+         throw new SecurityException(policyIssues.get(0).message());
+      }
 
       TechnicalReviewResult preReview = reviewGate.review(current, source);
       if (!preReview.passed()) {
@@ -172,6 +171,21 @@ public final class RestApiChannel implements AutomationChannel {
 
       String relative = FEATURE_DIRECTORY + "/" + current.caseId() + ".feature";
       byte[] finalBytes = source.bytes();
+      String sourceDigest = Sha256.a(finalBytes);
+      List<String> criteria = approvedCriteria(current);
+      AutomationManifest manifest = new AutomationManifest(current.caseId(),
+         AutomationManifest.caseDigest(current), relative,
+         mapper.scenarioStableIds(current, source), criteria,
+         mapper.assertionIds(current, source), sourceDigest,
+         AutomationManifest.IMPLEMENTED, AutomationManifest.NOT_VALIDATED, "", List.of(),
+         List.of(), AutomationManifest.RunProjection.empty());
+      List<ValidationIssue> manifestIssues = new AutomationManifestValidator()
+         .validate(manifest);
+      if (!manifestIssues.isEmpty()) {
+         throw new IllegalStateException("the authored manifest is invalid: "
+            + AutomationManifestValidator.class.getSimpleName() + " " + codes(manifestIssues));
+      }
+
       ArtifactRef written = context.workspace().replaceAtomic(relative, finalBytes);
       byte[] saved = read(context.workspace(), relative);
       if (!Arrays.equals(finalBytes, saved)) {
@@ -190,20 +204,6 @@ public final class RestApiChannel implements AutomationChannel {
             "the exact final saved bytes do not pass the built-in technical review: " + relative);
       }
       ArtifactRef reviewArtifact = review.persist(context.workspace());
-
-      List<String> criteria = approvedCriteria(current);
-      AutomationManifest manifest = new AutomationManifest(current.caseId(),
-         AutomationManifest.caseDigest(current), relative,
-         mapper.scenarioStableIds(current, finalSource), criteria,
-         mapper.assertionIds(current, finalSource), written.sha256(),
-         AutomationManifest.IMPLEMENTED, AutomationManifest.NOT_VALIDATED, "", List.of(),
-         List.of(), AutomationManifest.RunProjection.empty());
-      List<ValidationIssue> manifestIssues = new AutomationManifestValidator()
-         .validate(manifest);
-      if (!manifestIssues.isEmpty()) {
-         throw new IllegalStateException("the authored manifest is invalid: "
-            + AutomationManifestValidator.class.getSimpleName() + " " + codes(manifestIssues));
-      }
       return new AuthoringResult(manifest,
          List.of(written, reviewArtifact), false, candidate);
    }
@@ -232,9 +232,13 @@ public final class RestApiChannel implements AutomationChannel {
          throw new SecurityException(
             "the supplied case approval is not the current persisted T approval");
       }
-      verifyApprovalSnapshot(workspace, context.approval());
+      verifyApprovalSnapshot(workspace, context.approval(), context);
       Map<String, Object> record = approvalRecord(workspace, context.approval());
       validateSelectionAndPolicy(context, record);
+      if (!approvals.isCurrentCases(context.approval())) {
+         throw new SecurityException(
+            "the persisted T definition digest does not recompute to the supplied approval");
+      }
 
       CanonicalCase current = currentCase(workspace, context.testCase().caseId());
       String currentDigest = AutomationManifest.caseDigest(current);
@@ -262,7 +266,8 @@ public final class RestApiChannel implements AutomationChannel {
       return current;
    }
 
-   private void verifyApprovalSnapshot(Workspace workspace, ApprovalRecord approval) {
+   private void verifyApprovalSnapshot(Workspace workspace, ApprovalRecord approval,
+                                       AuthoringContext context) {
       Path snapshot;
       try {
          snapshot = workspace.resolve(approval.snapshot().path());
@@ -283,9 +288,22 @@ public final class RestApiChannel implements AutomationChannel {
          throw new SecurityException("the case approval snapshot bytes have changed");
       }
       Map<String, Object> snapshotValue = parseObject(bytes, snapshot);
-      if (!ApprovalRecord.KIND_CASES.equals(snapshotValue.get("kind"))
-         || !approval.digest().equals(snapshotValue.get("digest"))) {
+      if (!"karate-test-flow-approval/v1".equals(snapshotValue.get("schema"))
+         || !ApprovalRecord.KIND_CASES.equals(snapshotValue.get("kind"))
+         || !approval.digest().equals(snapshotValue.get("digest"))
+         || !workspace.flowId().equals(snapshotValue.get("flowId"))) {
          throw new SecurityException("the case approval snapshot does not match the approval");
+      }
+      Set<String> snapshotSelected = new LinkedHashSet<>(
+         strings(snapshotValue.get("selectedCaseIds")));
+      if (!snapshotSelected.equals(new LinkedHashSet<>(context.selectedCaseIds()))) {
+         throw new SecurityException(
+            "the approval snapshot selection does not match the authoring context");
+      }
+      if (!asMap(snapshotValue.get("executionPolicy"))
+         .equals(policyMap(context.executionPolicy()))) {
+         throw new SecurityException(
+            "the approval snapshot execution policy does not match the authoring context");
       }
    }
 
@@ -375,9 +393,34 @@ public final class RestApiChannel implements AutomationChannel {
       }
    }
 
-   private void validateExecutionTargets(String source,
-                                         CaseApprovalRequest.ExecutionPolicy policy) {
-      java.util.regex.Matcher matcher = ABSOLUTE_URL.matcher(source);
+   /** Shared by authoring, model save and model validation so all paths apply one policy. */
+   static List<ValidationIssue> candidatePolicyIssues(CanonicalCase testCase,
+                                                      ChannelContext channelContext,
+                                                      CaseApprovalRequest.ExecutionPolicy policy,
+                                                      String source) {
+      List<ValidationIssue> issues = new ArrayList<>();
+      if (ChannelContext.containsRawSecret(source)) {
+         issues.add(ValidationIssue.of("source.rawSecret",
+            "the candidate source contains a recognized raw secret value; use a secret:// "
+               + "reference"));
+      }
+      if (VARIABLE_TARGET.matcher(source).find()) {
+         issues.add(ValidationIssue.of("request.path.unresolved",
+            "the candidate target is variable-built and cannot be resolved from approved "
+               + "evidence"));
+      }
+      String approvedPath;
+      try {
+         approvedPath = new ApiAssertionMapper().approved(testCase).path();
+      } catch (RuntimeException e) {
+         approvedPath = "";
+      }
+      if (!approvedPath.isBlank() && !approvedPath.startsWith("http://")
+         && !approvedPath.startsWith("https://") && !approvedTargetKnown(testCase, channelContext)) {
+         issues.add(ValidationIssue.of("request.target.unresolved",
+            "a relative approved path needs explicit approved target evidence"));
+      }
+      Matcher matcher = ABSOLUTE_URL.matcher(source);
       while (matcher.find()) {
          String host = matcher.group(1).toLowerCase(Locale.ROOT);
          int colon = host.indexOf(':');
@@ -385,11 +428,26 @@ public final class RestApiChannel implements AutomationChannel {
             host = host.substring(0, colon);
          }
          if (!hostAllowed(host, policy.allowedHosts())) {
-            throw new SecurityException(
+            issues.add(ValidationIssue.of("request.target.notAllowed",
                "the candidate source targets a host outside the approved execution policy: "
-                  + host);
+                  + host));
          }
       }
+      return issues;
+   }
+
+   private static boolean approvedTargetKnown(CanonicalCase testCase,
+                                              ChannelContext channelContext) {
+      if (!testCase.metadataText("target").isBlank()) {
+         return true;
+      }
+      for (String key : List.of("target", "baseUrl", "base_url", "host")) {
+         Object value = channelContext.targetEvidence().get(key);
+         if (value instanceof String text && !text.isBlank()) {
+            return true;
+         }
+      }
+      return false;
    }
 
    private static boolean hostAllowed(String host, List<String> allowedHosts) {
@@ -406,23 +464,10 @@ public final class RestApiChannel implements AutomationChannel {
       return false;
    }
 
-   private static void rejectRawSecrets(String source) {
-      for (String prefix : RAW_SECRET_PREFIXES) {
-         if (source.contains(prefix)) {
-            throw new SecurityException(
-               "the candidate source contains a raw secret value; use a secret:// reference");
-         }
-      }
-      if (JWT.matcher(source).find()) {
-         throw new SecurityException(
-            "the candidate source contains a raw token; use a secret:// reference");
-      }
-   }
-
    private void validateSecretReferences(AuthoringContext context) {
       Set<String> supplied = new LinkedHashSet<>(context.channelContext().secretReferences());
       for (String reference : context.executionPolicy().secretReferences()) {
-         if (looksLikeRawSecret(reference)) {
+         if (ChannelContext.isRecognizedRawSecret(reference)) {
             throw new SecurityException(
                "the execution policy carries a raw secret value; only references are allowed");
          }
@@ -435,7 +480,7 @@ public final class RestApiChannel implements AutomationChannel {
          }
       }
       for (String reference : supplied) {
-         if (!reference.startsWith("secret://")) {
+         if (!ChannelContext.isExplicitSecretReference(reference)) {
             throw new SecurityException(
                "channel secret references must be explicit secret:// references");
          }
@@ -467,14 +512,8 @@ public final class RestApiChannel implements AutomationChannel {
          limitation.toString()), List.of(), false, candidate);
    }
 
-   private static List<String> approvedCriteria(CanonicalCase testCase) {
-      List<String> criteria = new ArrayList<>();
-      for (String criterion : testCase.metadataStrings("requirementCriteria")) {
-         if (REQUIREMENT_CRITERION.matcher(criterion).matches()) {
-            criteria.add(criterion);
-         }
-      }
-      return List.copyOf(criteria);
+   private List<String> approvedCriteria(CanonicalCase testCase) {
+      return mapper.approved(testCase).criteria();
    }
 
    private static String automationCandidate(CanonicalCase testCase) {
@@ -559,18 +598,6 @@ public final class RestApiChannel implements AutomationChannel {
       return codes;
    }
 
-   private static boolean looksLikeRawSecret(String value) {
-      if (value == null || value.isBlank()) {
-         return false;
-      }
-      for (String prefix : RAW_SECRET_PREFIXES) {
-         if (value.startsWith(prefix)) {
-            return true;
-         }
-      }
-      return JWT.matcher(value).matches() || value.contains("PRIVATE KEY-----")
-         || value.chars().anyMatch(Character::isWhitespace);
-   }
 
    private static String mask(String reference) {
       int slash = reference.lastIndexOf('/');
