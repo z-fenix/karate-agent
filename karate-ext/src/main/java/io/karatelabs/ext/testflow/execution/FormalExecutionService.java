@@ -309,8 +309,18 @@ public final class FormalExecutionService {
                   runIssues.add("evidence.unreadable:" + record.runId());
                }
             }
-            ExecutionEvidenceLinker.Linked link = linker.link(workspace, testCase.caseId(),
-               record, evidence, manifest.approvedCaseDigest(), manifest.sourceDigest());
+            // Settlement is already durable. A link-document write failure is disclosed as an
+            // issue and must never abort the batch or erase/release the terminal record.
+            ExecutionEvidenceLinker.Linked link;
+            try {
+               link = linker.link(workspace, testCase.caseId(), record, evidence,
+                  manifest.approvedCaseDigest(), manifest.sourceDigest());
+            } catch (RuntimeException e) {
+               String issue = "evidence.link:" + message(e);
+               issues.add(issue);
+               link = new ExecutionEvidenceLinker.Linked(false, "", record, evidence,
+                  List.of(issue));
+            }
             List<String> linkedIssues = new ArrayList<>(link.issues());
             linkedIssues.addAll(runIssues);
             runs.add(new FormalRunBatch.FormalRun(testCase.caseId(), unit.scriptRef(),

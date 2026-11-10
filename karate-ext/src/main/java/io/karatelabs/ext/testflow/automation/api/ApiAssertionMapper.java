@@ -1015,8 +1015,11 @@ public final class ApiAssertionMapper {
     * Removes a trailing comment outside quotes. {@code #} starts a comment only at the beginning
     * of the text or when preceded by whitespace, so URL fragments ({@code /path#frag}) and
     * {@code #} inside a quoted literal survive unchanged.
+    *
+    * <p>This is the shared restricted-source grammar: the formal executor reuses it so a statically
+    * approved request step with a trailing comment resolves to exactly the same target.</p>
     */
-   private static String stripTrailingComment(String raw) {
+   public static String stripTrailingComment(String raw) {
       if (raw == null || raw.isEmpty()) {
          return "";
       }

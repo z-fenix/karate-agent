@@ -245,6 +245,43 @@ public class FormalExecutionServiceTest {
    }
 
    @Test
+   public void linkPersistenceFailureAfterSettlementKeepsTerminalRunAndConsumedKey()
+      throws Exception {
+      AutomationManifest manifest = installProductRed(caseOne);
+      String runId = "formal-red-link-failure";
+      gateway.enqueue(formalProductRedFor(manifest, runId));
+      Path occupied = workspace.resolve(
+         ExecutionEvidenceLinker.DIRECTORY + "/" + runId + ".json");
+      Files.createDirectories(occupied);
+      Files.writeString(occupied.resolve("keep"), "occupied", StandardCharsets.UTF_8);
+
+      FormalRunBatch first = service().execute(request(List.of(manifest)));
+
+      assertEquals(1, first.executed());
+      assertEquals(1, first.runs().size());
+      FormalRunBatch.FormalRun run = first.runs().get(0);
+      assertEquals(runId, run.runId());
+      assertEquals(RunEvidence.STATUS_FAILED, run.terminalStatus());
+      assertEquals("consumed", run.confirmationState());
+      assertEquals("", run.evidenceRef());
+      assertEquals(manifest.sourceDigest(), run.record().sourceDigest());
+      assertTrue("a link write failure must be a batch issue: " + first.issues(),
+         first.issues().stream().anyMatch(issue -> issue.contains("evidence.link")));
+      assertTrue("a link write failure must be a run issue: " + run.issues(),
+         run.issues().stream().anyMatch(issue -> issue.contains("evidence.link")));
+      assertTrue("the terminal batch must still be persisted",
+         Files.isRegularFile(workspace.resolve("execution/formal/batches")
+            .resolve(first.batchId() + ".json")));
+
+      FormalRunBatch second = service().execute(request(List.of(manifest)));
+
+      assertEquals(0, second.executed());
+      assertTrue(second.issues().stream()
+         .anyMatch(issue -> issue.contains("confirmation.consumed")));
+      assertEquals(1, gateway.formalRequests().size());
+   }
+
+   @Test
    public void interruptedFormalRunReleasesTheConfirmationForOneRetry() throws Exception {
       AutomationManifest manifest = installProductRed(caseOne);
       gateway.enqueue(RunFixtures.formalInterruptedFor(manifest, "formal-interrupted"));

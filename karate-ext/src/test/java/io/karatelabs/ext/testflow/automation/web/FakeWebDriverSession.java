@@ -16,6 +16,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Controlled driver session for unit tests. It implements the same {@link WebDriverSession}
@@ -208,6 +209,34 @@ class FakeWebDriverSession implements WebDriverSession {
                throw new IllegalStateException("the driver failed to reach " + url);
             }
             super.go(url);
+         }
+      };
+   }
+
+   /**
+    * Product-red replay driver that deletes the saved check immediately after the replay
+    * navigation. The deletion happens inside the running replay, after the channel has read the
+    * exact check bytes, so a later workspace re-read observes a run that has already completed.
+    */
+   static FakeWebDriverSession productRedDeletingCheck(Path check,
+                                                       AtomicInteger navigations) {
+      return new FakeWebDriverSession(WebFixtures.PAGE_URL, WebFixtures.defaultDom(),
+         WebFixtures.defaultLocators(), WebFixtures.defaultTexts(), WebFixtures.defaultTexts(),
+         true, "cdp") {
+         @Override
+         public void go(String url) {
+            super.go(url);
+            navigations.incrementAndGet();
+            try {
+               Files.deleteIfExists(check);
+            } catch (IOException e) {
+               throw new UncheckedIOException("cannot delete the replay check", e);
+            }
+         }
+
+         @Override
+         public String text(String locator) {
+            return WebFixtures.LOCATOR_1.equals(locator) ? "Refunded" : super.text(locator);
          }
       };
    }

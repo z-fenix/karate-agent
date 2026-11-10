@@ -4,6 +4,7 @@ import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.max.apitest.FeatureSource;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.automation.ChannelContext;
+import io.karatelabs.ext.testflow.automation.api.ApiAssertionMapper;
 import io.karatelabs.ext.testflow.automation.web.WebBrowserChannel;
 import io.karatelabs.ext.testflow.automation.web.WebDriverSession;
 import io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider;
@@ -174,47 +175,97 @@ final class ProductionFormalRunner {
          closeQuietly(runId, session);
          throw e;
       }
+
+      // The replay has already reached a settled terminal state. Record construction therefore
+      // reuses the replay-carried check artifact and never re-reads the saved source; any residual
+      // record problem becomes an issue on the returned Pending instead of releasing the key.
+      List<String> issues = new ArrayList<>();
       RunRecord record;
       try {
-         record = webRecord(workspace, runId, approvedCase, manifest, policy, configVersion,
-            session, evidence);
+         record = webRecord(runId, approvedCase, manifest, policy, configVersion, session,
+            evidence, issues);
       } catch (RuntimeException e) {
-         closeQuietly(runId, session);
-         throw e;
+         issues.add("web.record:" + message(e));
+         record = webRunRecord(runId, approvedCase, manifest, policy, configVersion, session,
+            evidence, List.of());
       }
-      List<String> issues = new ArrayList<>();
       try {
          webProvider.close(projectRoot, runId, session);
       } catch (RuntimeException e) {
          issues.add("web.close:" + message(e));
       }
-      return new Pending(record, evidence, List.copyOf(issues),
-         () -> completeWeb(workspace, record, evidence));
+      String scriptRef = manifest.scriptRef();
+      RunRecord settledRecord = record;
+      return new Pending(settledRecord, evidence, List.copyOf(issues),
+         () -> completeWeb(workspace, settledRecord, evidence, scriptRef));
    }
 
    private static Completed completeWeb(Workspace workspace, RunRecord record,
-                                        RunEvidence evidence) {
+                                        RunEvidence evidence, String scriptRef) {
       List<String> issues = new ArrayList<>();
       try {
          persistWorkspaceEvidence(workspace, record, evidence);
       } catch (RuntimeException e) {
          issues.add("evidence.mirror:" + message(e));
       }
+      String checkIssue = checkEvidenceIssue(workspace, evidence, scriptRef);
+      if (!checkIssue.isEmpty()) {
+         issues.add(checkIssue);
+      }
       return new Completed(evidence, issues);
    }
 
-   private RunRecord webRecord(Workspace workspace, String runId, CanonicalCase approvedCase,
-                               AutomationManifest manifest,
-                               CaseApprovalRequest.ExecutionPolicy policy, String configVersion,
-                               WebDriverSession session, RunEvidence evidence) {
-      String evidenceRelative = "runs/" + runId + "/testflow-run-evidence.json";
-      byte[] evidenceBytes = evidenceBytes(evidence);
-      ArtifactRef check = checkArtifact(workspace, manifest);
-      ArtifactRef evidenceRef = new ArtifactRef(evidenceRelative, Sha256.a(evidenceBytes),
-         evidenceBytes.length);
+   /**
+    * Non-throwing record construction: the check artifact comes from the exact bytes the replay
+    * already read. A replay artifact/serialization problem is an issue, never a post-replay throw.
+    */
+   private static RunRecord webRecord(String runId, CanonicalCase approvedCase,
+                                      AutomationManifest manifest,
+                                      CaseApprovalRequest.ExecutionPolicy policy,
+                                      String configVersion, WebDriverSession session,
+                                      RunEvidence evidence, List<String> issues) {
       List<ArtifactRef> artifacts = new ArrayList<>();
-      artifacts.add(check);
-      artifacts.add(evidenceRef);
+      ArtifactRef check = replayCheckArtifact(manifest, evidence);
+      if (check == null) {
+         issues.add("evidence.check.missing:" + manifest.scriptRef());
+      } else {
+         artifacts.add(check);
+      }
+      ArtifactRef evidenceRef = evidenceArtifact("runs/" + runId
+         + "/testflow-run-evidence.json", evidence, issues);
+      if (evidenceRef != null) {
+         artifacts.add(evidenceRef);
+      }
+      return webRunRecord(runId, approvedCase, manifest, policy, configVersion, session, evidence,
+         artifacts);
+   }
+
+   private static ArtifactRef replayCheckArtifact(AutomationManifest manifest,
+                                                  RunEvidence evidence) {
+      for (ArtifactRef artifact : evidence.artifacts()) {
+         if (artifact.path().equals(manifest.scriptRef())) {
+            return artifact;
+         }
+      }
+      return null;
+   }
+
+   private static ArtifactRef evidenceArtifact(String relative, RunEvidence evidence,
+                                               List<String> issues) {
+      try {
+         byte[] bytes = evidenceBytes(evidence);
+         return new ArtifactRef(relative, Sha256.a(bytes), bytes.length);
+      } catch (RuntimeException e) {
+         issues.add("evidence.serialize:" + message(e));
+         return null;
+      }
+   }
+
+   private static RunRecord webRunRecord(String runId, CanonicalCase approvedCase,
+                                         AutomationManifest manifest,
+                                         CaseApprovalRequest.ExecutionPolicy policy,
+                                         String configVersion, WebDriverSession session,
+                                         RunEvidence evidence, List<ArtifactRef> artifacts) {
       boolean passed = RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus());
       boolean failed = RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus());
       Map<String, Object> attributes = new LinkedHashMap<>();
@@ -228,15 +279,35 @@ final class ProductionFormalRunner {
          passed ? 1 : 0, failed ? 1 : 0, evidence.settled() ? 1 : 0, artifacts, attributes);
    }
 
-   private static ArtifactRef checkArtifact(Workspace workspace,
-                                             AutomationManifest manifest) {
-      try {
-         Path check = workspace.resolve(manifest.scriptRef());
-         byte[] bytes = Files.readAllBytes(check);
-         return new ArtifactRef(manifest.scriptRef(), Sha256.a(bytes), bytes.length);
-      } catch (IOException e) {
-         throw new UncheckedIOException("cannot read the saved Web check artifact", e);
+   /**
+    * Post-settlement disclosure: the saved check is auxiliary evidence after replay. Missing,
+    * changed or unreadable bytes are reported on the completed run and never affect settlement.
+    */
+   private static String checkEvidenceIssue(Workspace workspace, RunEvidence evidence,
+                                            String scriptRef) {
+      ArtifactRef expected = null;
+      for (ArtifactRef artifact : evidence.artifacts()) {
+         if (artifact.path().equals(scriptRef)) {
+            expected = artifact;
+            break;
+         }
       }
+      if (expected == null) {
+         return "";
+      }
+      try {
+         Path check = workspace.resolve(scriptRef);
+         if (!Files.isRegularFile(check)) {
+            return "evidence.check.missing:" + scriptRef;
+         }
+         byte[] bytes = Files.readAllBytes(check);
+         if (!Sha256.a(bytes).equals(expected.sha256())) {
+            return "evidence.check.changed:" + scriptRef;
+         }
+      } catch (IOException | RuntimeException e) {
+         return "evidence.check.unreadable:" + scriptRef;
+      }
+      return "";
    }
 
    private static void persistWorkspaceEvidence(Workspace workspace, RunRecord record,
@@ -386,7 +457,7 @@ final class ProductionFormalRunner {
       return request;
    }
 
-   private static ParsedRequests parseRequests(byte[] bytes) {
+   static ParsedRequests parseRequests(byte[] bytes) {
       FeatureSource featureSource;
       Feature feature;
       try {
@@ -415,6 +486,10 @@ final class ProductionFormalRunner {
             String line = (step.getKeyword() + " " + step.getText()).trim();
             line = line.replaceFirst("(?i)^(given|when|then|and|but)\\s+", "");
             line = line.replaceFirst("^\\*\\s*", "");
+            line = ApiAssertionMapper.stripTrailingComment(line);
+            if (line.isEmpty()) {
+               continue;
+            }
             Matcher url = URL_STEP.matcher(line);
             if (url.matches()) {
                String value = unquote(url.group(1).trim());
@@ -573,9 +648,9 @@ final class ProductionFormalRunner {
       }
    }
 
-   private record ResolvedRequest(String url, String method) {
+   record ResolvedRequest(String url, String method) {
    }
 
-   private record ParsedRequests(List<ResolvedRequest> requests, boolean unresolved) {
+   record ParsedRequests(List<ResolvedRequest> requests, boolean unresolved) {
    }
 }

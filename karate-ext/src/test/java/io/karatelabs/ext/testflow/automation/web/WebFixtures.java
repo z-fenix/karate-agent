@@ -33,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -111,6 +112,16 @@ public final class WebFixtures {
    /** A controlled driver that fails when asked to reach the supplied target. */
    public static WebDriverSession failingAtTarget(String target) {
       return FakeWebDriverSession.failingTarget(target);
+   }
+
+   /**
+    * A controlled product-red driver that deletes the exact saved check after the replay
+    * navigation. Every navigation increments {@code navigations}, proving the driver action ran.
+    */
+   public static WebDriverSession productRedDeletingCheck(Workspace workspace, String relative,
+                                                          AtomicInteger navigations) {
+      return FakeWebDriverSession.productRedDeletingCheck(workspace.resolve(relative),
+         navigations);
    }
 
    /** A controlled driver that records every driver {@code act} invocation. */

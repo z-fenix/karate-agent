@@ -6,6 +6,8 @@ import io.karatelabs.ext.max.apitest.FeatureSource;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.automation.api.ApiFixtures;
 import io.karatelabs.ext.testflow.automation.api.ApiTechnicalReviewGate;
+import io.karatelabs.ext.testflow.automation.api.ApiAssertionMapper;
+import io.karatelabs.ext.testflow.automation.web.WebDriverSession;
 import io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider;
 import io.karatelabs.ext.testflow.automation.web.WebFixtures;
 import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
@@ -31,6 +33,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -310,6 +313,86 @@ public class FormalChannelObservationTest {
    }
 
    @Test
+   public void restTrailingCommentsUseTheSharedRestrictedSourceGrammar() {
+      String source = "Feature: comments\n"
+         + "  @scenario=USR-001-main @assertion=USR-001-A1\n"
+         + "  @req=REQ-001/criterion-1\n"
+         + "  Scenario: comments\n"
+         + "    * url 'http://127.0.0.1:9/api/users/USR-001#frag' # approved target\n"
+         + "    * method get # read-only\n";
+
+      ProductionFormalRunner.ParsedRequests parsed = ProductionFormalRunner.parseRequests(
+         source.getBytes(StandardCharsets.UTF_8));
+
+      assertFalse(parsed.unresolved());
+      assertEquals(1, parsed.requests().size());
+      assertEquals("http://127.0.0.1:9/api/users/USR-001#frag",
+         parsed.requests().get(0).url());
+      assertEquals("GET", parsed.requests().get(0).method());
+   }
+
+   @Test
+   public void trailingCommentGrammarKeepsUrlFragmentsAndQuotedHashes() {
+      assertEquals("url 'http://127.0.0.1:9/api/users/USR-001#frag'",
+         ApiAssertionMapper.stripTrailingComment(
+            "url 'http://127.0.0.1:9/api/users/USR-001#frag' # approved target"));
+      assertEquals("url \"http://127.0.0.1:9/a # b\"",
+         ApiAssertionMapper.stripTrailingComment("url \"http://127.0.0.1:9/a # b\" # comment"));
+      assertEquals("url http://127.0.0.1:9/path#frag",
+         ApiAssertionMapper.stripTrailingComment("url http://127.0.0.1:9/path#frag"));
+      assertEquals("", ApiAssertionMapper.stripTrailingComment("# whole-line comment"));
+   }
+
+   @Test
+   public void commentedOutsideApprovedHostStillBlocksWithZeroRequests() throws Exception {
+      AtomicInteger requests = new AtomicInteger();
+      HttpServer server = server(requests, greenBody());
+      server.start();
+      try {
+         Path project = temporary.newFolder("rest-commented-host").toPath();
+         RestSetup setup = installRest(project, target(server), loopbackPolicy(), false);
+         AutomationManifest manifest = installSource(setup.workspace(), setup.testCase(),
+            commentedWriteSource(target(server), "get"));
+
+         SecurityException block = policyBlock(project, setup.testCase(), setup.workspace(),
+            manifest, policy("approved.example.test", "http", List.of("qa"), List.of()));
+
+         assertTrue(block.getMessage().contains("policy.host.unauthorized"));
+         assertEquals(0, requests.get());
+      } finally {
+         server.stop(0);
+      }
+   }
+
+   @Test
+   public void commentedMultipleRequestsStillBlockBeforeAnyRequest() throws Exception {
+      AtomicInteger requests = new AtomicInteger();
+      HttpServer server = server(requests, greenBody());
+      server.start();
+      try {
+         Path project = temporary.newFolder("rest-commented-multiple").toPath();
+         RestSetup setup = installRest(project, target(server), loopbackPolicy(), false);
+         String source = "Feature: multiple\n"
+            + "  @scenario=USR-001-main @assertion=USR-001-A1\n"
+            + "  @req=REQ-001/criterion-1\n"
+            + "  Scenario: multiple\n"
+            + "    * url '" + target(server) + "' # first target\n"
+            + "    * method get # first request\n"
+            + "    * url '" + target(server) + "' # second target\n"
+            + "    * method get # second request\n";
+         AutomationManifest manifest = installSource(setup.workspace(), setup.testCase(), source);
+
+         SecurityException block = policyBlock(project, setup.testCase(), setup.workspace(),
+            manifest, loopbackPolicy());
+
+         assertTrue(block.getMessage().contains("observation.multiple-exchanges"));
+         assertEquals(0, requests.get());
+      } finally {
+         server.stop(0);
+      }
+   }
+
+   @Test
    public void restDescriptionTextIsNotRequestStructure() throws Exception {
       AtomicInteger requests = new AtomicInteger();
       HttpServer server = server(requests, greenBody());
@@ -499,6 +582,70 @@ public class FormalChannelObservationTest {
       }
    }
 
+   /**
+    * The replay already settled the run before the saved check disappears. The exact key must stay
+    * consumed, the terminal record and the replay-carried check artifact must survive, the missing
+    * saved evidence must be disclosed, and restoring the bytes must not permit a second run.
+    */
+   @Test
+   public void settledWebProductRedIsConsumedWhenSavedCheckDisappearsDuringReplay() throws Exception {
+      Path project = temporary.newFolder("web-check-disappears").toPath();
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(project);
+      Workspace workspace = fixture.workspace();
+      AutomationManifest manifest = webProductRedManifest(workspace);
+      AtomicInteger opens = new AtomicInteger();
+      AtomicInteger navigations = new AtomicInteger();
+      WebDriverSessionProvider provider = new WebDriverSessionProvider() {
+         @Override
+         public WebDriverSession open(Path projectRoot) {
+            return open(projectRoot, "single");
+         }
+
+         @Override
+         public WebDriverSession open(Path projectRoot, String batchId) {
+            opens.incrementAndGet();
+            return WebFixtures.productRedDeletingCheck(workspace, manifest.scriptRef(),
+               navigations);
+         }
+      };
+
+      FormalRunBatch first = FormalExecutionService.at(project, provider).execute(
+         ExecutionRequest.builder().workspace(workspace).manifests(List.of(manifest))
+            .configVersion("cfg-1").build());
+
+      assertEquals(1, opens.get());
+      assertTrue("the replay navigation must have run", navigations.get() >= 1);
+      assertEquals(1, first.executed());
+      assertEquals(1, first.runs().size());
+      FormalRunBatch.FormalRun run = first.runs().get(0);
+      assertEquals(RunEvidence.STATUS_FAILED, run.terminalStatus());
+      assertTrue(run.settled());
+      assertEquals(RunEvidence.ORIGIN_FORMAL, run.evidence().origin());
+      assertTrue(run.evidence().target().navigationReached());
+      assertEquals(WebFixtures.PAGE_URL, run.evidence().target().reachedUrl());
+      assertEquals("consumed", run.confirmationState());
+      assertTrue("missing saved check evidence must be disclosed: " + first.issues(),
+         first.issues().stream()
+            .anyMatch(issue -> issue.contains("evidence.check.missing")));
+      assertTrue("the replay-carried check artifact must be recorded",
+         run.record().artifacts().stream().anyMatch(artifact ->
+            artifact.path().equals(manifest.scriptRef())
+               && artifact.sha256().equals(manifest.sourceDigest())));
+      assertFalse(Files.exists(workspace.resolve(manifest.scriptRef())));
+
+      // Restore the exact reviewed bytes: only the consumed confirmation key can block a rerun.
+      workspace.replaceAtomic(manifest.scriptRef(),
+         WebFixtures.directCheckSource().getBytes(StandardCharsets.UTF_8));
+      FormalRunBatch second = FormalExecutionService.at(project, provider).execute(
+         ExecutionRequest.builder().workspace(workspace).manifests(List.of(manifest))
+            .configVersion("cfg-1").build());
+
+      assertEquals("the consumed key must prevent any second driver run", 1, opens.get());
+      assertEquals(0, second.executed());
+      assertTrue(second.issues().stream()
+         .anyMatch(issue -> issue.contains("confirmation.consumed")));
+   }
+
    @Test
    public void restObservationWithoutRecordedHttpExchangeStaysUnsupported() throws Exception {
       Path project = temporary.newFolder("no-exchange").toPath();
@@ -610,6 +757,15 @@ public class FormalChannelObservationTest {
          + "    * method " + method + "\n";
    }
 
+   private static String commentedWriteSource(String target, String method) {
+      return "Feature: write\n"
+         + "  @scenario=USR-001-main @assertion=USR-001-A1\n"
+         + "  @req=REQ-001/criterion-1\n"
+         + "  Scenario: write\n"
+         + "    * url '" + target + "' # approved target\n"
+         + "    * method " + method + " # read-only request\n";
+   }
+
    private static SecurityException policyBlock(Path project, RestSetup setup,
                                                 AutomationManifest manifest,
                                                 CaseApprovalRequest.ExecutionPolicy policy) {
@@ -658,6 +814,14 @@ public class FormalChannelObservationTest {
       RunFixtures.installWebCheck(workspace, manifest);
       RunFixtures.writeEvidence(workspace, manifest.evidenceRef(),
          WebFixtures.executedGreenRun());
+      return manifest;
+   }
+
+   private static AutomationManifest webProductRedManifest(Workspace workspace) {
+      AutomationManifest manifest = RunFixtures.webJsManifest();
+      RunFixtures.installWebCheck(workspace, manifest);
+      RunFixtures.writeEvidence(workspace, manifest.evidenceRef(),
+         WebFixtures.productRedRun());
       return manifest;
    }
 
