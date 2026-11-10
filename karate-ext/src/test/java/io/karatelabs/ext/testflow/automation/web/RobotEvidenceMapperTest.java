@@ -222,6 +222,64 @@ public class RobotEvidenceMapperTest {
       assertTrue(mapping.missingCriteria().isEmpty());
    }
 
+   @Test
+   public void outcomeCaseAndActualMustMatchTheApprovedEvidence() {
+      RunEvidence base = WebFixtures.executedGreenRun();
+      RunEvidence foreignCase = new RunEvidence(base.schema(), base.runId(), base.origin(),
+         base.mode(), base.terminalStatus(), base.settled(), base.dryRun(),
+         base.modelInvoked(), base.cleanReset(), base.simulated(), base.sourceDigest(),
+         base.approvedCaseDigest(), base.target(), base.selectedUnits(), base.executedUnits(),
+         List.of(
+            new RunEvidence.AssertionOutcome(WebFixtures.ASSERTION_1, "OTHER-CASE",
+               WebFixtures.SCENARIO_ID, RunEvidence.KIND_ASSERTION,
+               RunEvidence.STATUS_PASSED, true, WebFixtures.EXPECTED_1,
+               WebFixtures.EXPECTED_1, "", ""),
+            new RunEvidence.AssertionOutcome(WebFixtures.ASSERTION_2, WebFixtures.CASE_ID,
+               WebFixtures.SCENARIO_ID, RunEvidence.KIND_ASSERTION,
+               RunEvidence.STATUS_PASSED, true, WebFixtures.EXPECTED_2,
+               WebFixtures.EXPECTED_2, "", "")),
+         base.artifacts(), base.attributes());
+      assertFalse(mapper.map(WebFixtures.approvedCase(), WebFixtures.realCheck(), foreignCase)
+         .complete());
+
+      RunEvidence emptyActual = new RunEvidence(base.schema(), base.runId(), base.origin(),
+         base.mode(), base.terminalStatus(), base.settled(), base.dryRun(),
+         base.modelInvoked(), base.cleanReset(), base.simulated(), base.sourceDigest(),
+         base.approvedCaseDigest(), base.target(), base.selectedUnits(), base.executedUnits(),
+         List.of(
+            new RunEvidence.AssertionOutcome(WebFixtures.ASSERTION_1, WebFixtures.CASE_ID,
+               WebFixtures.SCENARIO_ID, RunEvidence.KIND_ASSERTION,
+               RunEvidence.STATUS_PASSED, true, WebFixtures.EXPECTED_1, "", "", ""),
+            new RunEvidence.AssertionOutcome(WebFixtures.ASSERTION_2, WebFixtures.CASE_ID,
+               WebFixtures.SCENARIO_ID, RunEvidence.KIND_ASSERTION,
+               RunEvidence.STATUS_PASSED, true, WebFixtures.EXPECTED_2,
+               WebFixtures.EXPECTED_2, "", "")),
+         base.artifacts(), base.attributes());
+      assertFalse(mapper.map(WebFixtures.approvedCase(), WebFixtures.realCheck(), emptyActual)
+         .complete());
+   }
+
+   @Test
+   public void moreCriteriaThanAssertionsFailsClosed() {
+      io.karatelabs.ext.testflow.design.CanonicalCase twoCriteria =
+         WebFixtures.withMetadata(WebFixtures.approvedCase(),
+            java.util.Map.of("requirementCriteria",
+               List.of(WebFixtures.CRITERION_1, WebFixtures.CRITERION_2)));
+      RunEvidence base = WebFixtures.executedGreenRun();
+      // One approved assertion, two criteria: no explicit relation, so it must not be complete.
+      io.karatelabs.ext.testflow.design.CanonicalCase oneAssertion =
+         WebFixtures.withMetadata(WebFixtures.approvedCase(),
+            java.util.Map.of("assertionPlan",
+               List.of(WebFixtures.ASSERTION_1 + " text \"Paid\""),
+               "requirementCriteria",
+               List.of(WebFixtures.CRITERION_1, WebFixtures.CRITERION_2)));
+      RunEvidence evidence = copy(base, base.origin(), base.terminalStatus(), base.settled(),
+         base.cleanReset(), base.simulated(),
+         io.karatelabs.ext.testflow.automation.AutomationManifest.caseDigest(oneAssertion),
+         base.target(), base.selectedUnits(), base.executedUnits());
+      assertFalse(mapper.map(oneAssertion, WebFixtures.realCheck(), evidence).complete());
+   }
+
    private static RunEvidence copyWithUnits(RunEvidence base,
                                             List<RunEvidence.Unit> selected,
                                             List<RunEvidence.Unit> executed) {

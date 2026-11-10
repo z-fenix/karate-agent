@@ -23,12 +23,12 @@ import java.util.Objects;
  * configured in this task; when it is unavailable, authoring fails closed before any evidence is
  * accepted.</p>
  */
-public final class WebCaptureRecorder {
+final class WebCaptureRecorder {
 
    private WebCaptureRecorder() {
    }
 
-   public static void record(Workspace workspace, String captureRunId, CanonicalCase testCase,
+   static void record(Workspace workspace, String captureRunId, CanonicalCase testCase,
                              String provider, String target, String dom, String title,
                              Map<String, String> locators, Map<String, String> texts,
                              boolean navigationReached, List<ArtifactRef> screenshots) {

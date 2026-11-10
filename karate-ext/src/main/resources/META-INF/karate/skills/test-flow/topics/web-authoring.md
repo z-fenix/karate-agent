@@ -24,25 +24,27 @@ Use the recording path only when a real, current, replayable recording exists an
 approved case and policy. The recording must be a persisted harness run with a completed
 `meta.json` (`runId`, flow, case, approved definition digest, exact target, desktop provider and
 finished time) and a transcript whose exact bytes, replayable-action count and stable locators
-match. The flow-scoped binding under `automation/recording-bindings/` must come from the
-channel-owned producer, not from a caller. **Live recording authoring is currently unavailable and
-fails closed before `Harness.author`**: no production trusted producer is wired in this repository,
-so `RecordingAuthoringAdapter.canAuthor` answers false and no harness run or artifact is created.
+match. The recording flow writes `runs/<id>/recording-catalog.json` after a successful stop; the
+channel-owned `RunStoreRecordingCatalog` accepts only a completed run whose marker, harness
+`meta.json`, transcript bytes and replayable-action count agree, with every URL inside the approved
+policy. There is no public self-binding seam; `RecordingAuthoringAdapter.canAuthor` accepts only
+the catalog result. **Live recording authoring still fails before `Harness.author` when no completed
+trusted recording exists**, creating no harness run or artifact.
 **Never fabricate** a recording id, transcript or binding, never reuse a stale recording, and never
 substitute a static prototype or markup for a recording. A failed/unchanged harness result or a
 pre-existing check is refused, and staged harness output stays inside the flow workspace.
 
 ### 2. Direct approved-design authoring
 
-With no recording, use direct approved-design → Robot/bot authoring: read the **real DOM/page** in
-the authorized environment, then write a deterministic `checks/*.js` Karate Web check. Evidence
-comes from a persisted driver capture run (`runs/<id>/meta.json`, `dom.html`, navigation,
-screenshots), bound to the flow, approved case/definition digest, exact target and CDP/W3C
-provider. Assertion actuals are extracted from that captured DOM, never from a caller-declared text
-map; a DOM/text contradiction blocks. Static prototype images and markup are **not proof** of a
+With no recording, use direct approved-design → Robot/bot authoring through the production
+`new WebBrowserChannel(bot)` entry point: the channel drives the existing BotDriver/Robot session,
+obtains the **real DOM**, reached URL, stable locators and PNG screenshots itself, then writes a
+deterministic `checks/*.js` Karate Web check and replays it through the real restricted
+`Check.run` stage with a clean reset. Static prototype images and markup are **not proof** of a
 real page, its navigation or its locators — a prototype button or a guessed URL is not executable
 evidence. Do not force a prototype into a fake recording, and do not use `markup` or
-`app-authoring` as a substitute for a Web test.
+`app-authoring` as a substitute for a Web test. A caller-authored DOM/text/provenance map is never
+accepted.
 
 The approved canonical case is the only source of business expectations (assertion ids and exact
 expected values). The real page supplies navigation evidence, stable locators, observed text and

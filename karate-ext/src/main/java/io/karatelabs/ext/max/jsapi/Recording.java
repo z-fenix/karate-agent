@@ -2,6 +2,7 @@ package io.karatelabs.ext.max.jsapi;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.driver.cdp.CdpDriver;
+import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.common.jsapi.JsApi;
 import io.karatelabs.ext.common.jsapi.JsDispatch;
 import io.karatelabs.ext.max.run.LiveRunSink;
@@ -296,6 +297,10 @@ public final class Recording extends JsDispatch {
             var4.put("error", "Stop failed: " + String.join("; ", var9));
          }
 
+         if (var9.isEmpty() && this.recordingRunId != null) {
+            writeCatalogMarker(this.recordingRunId);
+         }
+
          this.engine = null;
          this.recordingBot = null;
          this.recordingSink = null;
@@ -304,8 +309,40 @@ public final class Recording extends JsDispatch {
       }
    }
 
-   void endIfActive() {
-      RevealRecorder var1 = this.engine;
+   private void writeCatalogMarker(String runId) {
+      Path dir = this.harness.runDir(runId);
+      Path transcript = dir.resolve("transcript.jsonl");
+      if (!Files.isRegularFile(transcript)) {
+         return;
+      }
+
+      try {
+         Recording.RecordingDigest digest = digest(transcript);
+         byte[] bytes = Files.readAllBytes(transcript);
+         LinkedHashMap<String, Object> marker = new LinkedHashMap<>();
+         marker.put("schema", "karate-test-flow-recording-catalog/v1");
+         marker.put("producer", "recording");
+         marker.put("runId", runId);
+         marker.put("status", "completed");
+         marker.put("transcript", Map.of("sha256", Sha256.a(bytes), "size", (long) bytes.length));
+         marker.put("replayableActions", digest.b().size());
+         marker.put("capturedActions", digest.d());
+         Bot bot = this.recordingBot;
+         marker.put("provider", bot != null && bot.getAgentDriver().getDriver() instanceof CdpDriver
+            ? "cdp" : "w3c");
+         if (digest.e() != null) {
+            marker.put("startUrl", digest.e());
+         }
+
+         Files.writeString(dir.resolve("recording-catalog.json"),
+            Json.of(marker).toStringPretty() + "\n", StandardOpenOption.CREATE,
+            StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+      } catch (Exception var9) {
+         logger.debug("recording catalog marker not written for {}: {}", runId, var9.getMessage());
+      }
+   }
+
+   void endIfActive() {      RevealRecorder var1 = this.engine;
       if (var1 != null) {
          this.shutdown(var1, false, "run-settled");
          logger.debug("recording ended — its live run settled");

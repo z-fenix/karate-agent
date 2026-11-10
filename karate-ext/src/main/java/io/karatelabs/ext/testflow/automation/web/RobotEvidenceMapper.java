@@ -187,16 +187,23 @@ public final class RobotEvidenceMapper {
          if (!outcome.actualAssertion() || !outcome.assertionId().equals(assertionId)) {
             continue;
          }
-         if (!outcome.scenarioStableId().isEmpty()
-            && !outcome.scenarioStableId().equals(scenarioStableId)) {
+         if (!outcome.caseId().equals(assertionCaseId(evidence))) {
             continue;
          }
-         if (!assertion.expected().equals(outcome.expected())) {
+         if (!outcome.scenarioStableId().equals(scenarioStableId)) {
+            continue;
+         }
+         if (outcome.actual().isEmpty() || !assertion.expected().equals(outcome.expected())) {
             continue;
          }
          return outcome;
       }
       return null;
+   }
+
+   private static String assertionCaseId(RunEvidence evidence) {
+      return evidence.selectedUnits().isEmpty() ? ""
+         : evidence.selectedUnits().get(0).caseId();
    }
 
    private static boolean coveredByExecutedUnit(RunEvidence evidence, String assertionId) {

@@ -201,9 +201,29 @@ public final class WebFixtures {
       installDefaultCapture(workspace);
       AuthoringContext context = new AuthoringContext(workspace, approval, selected,
          defaultPolicy(), approvedCase(), AutomationManifest.caseDigest(approvedCase()),
-         ChannelContext.of(Map.of("captureRunId", CAPTURE_RUN_ID), Map.of(), Set.of(),
-            List.of()));
+         ChannelContext.of(Map.of("driverSession", FakeWebDriverSession.valid()), Map.of(),
+            Set.of(), List.of()));
       return new Fixture(workspace, projectRoot, approval, defaultPolicy(), context);
+   }
+
+   public static Map<String, String> defaultTexts() {
+      return Map.of(ASSERTION_1, EXPECTED_1, ASSERTION_2, EXPECTED_2);
+   }
+
+   public static AuthoringContext withDriverSession(AuthoringContext context,
+                                                    WebDriverSession session) {
+      Map<String, Object> assets = new LinkedHashMap<>();
+      if (session != null) {
+         assets.put("driverSession", session);
+      }
+      Object recording = context.channelContext().protocolAssets().get("recordingRunId");
+      if (recording != null) {
+         assets.put("recordingRunId", recording);
+      }
+      ChannelContext channel = ChannelContext.of(assets, Map.of(), Set.of(), List.of());
+      return new AuthoringContext(context.workspace(), context.approval(),
+         context.selectedCaseIds(), context.executionPolicy(), context.testCase(),
+         context.approvedCaseDigest(), channel);
    }
 
    public static CaseApprovalRequest.ExecutionPolicy defaultPolicy() {
@@ -224,47 +244,26 @@ public final class WebFixtures {
    /** A context whose "capture" is static prototype markup, not a driver DOM capture. */
    public static AuthoringContext staticPrototypeWithoutRealDom(Path root) {
       Fixture fixture = installAuthoringWorkspace(root);
-      installCapture(fixture.workspace(), "prototype", PAGE_URL,
-         "<html><body><button data-testid=\"order-total\">$124.00</button></body></html>",
-         Map.of(ASSERTION_1, LOCATOR_1, ASSERTION_2, LOCATOR_2), null, true, "cdp");
-      return fixture.context();
+      return withDriverSession(fixture.context(), null);
    }
 
    /** Driver DOM, but one approved assertion has no stable locator: must block, never guess. */
    public static AuthoringContext missingStableLocator(Path root) {
       Fixture fixture = installAuthoringWorkspace(root);
-      installCapture(fixture.workspace(), "capture", PAGE_URL,
-         "<html><body><span id=\"order-status\">Paid</span>"
-            + "<span>$124.00</span></body></html>",
-         Map.of(ASSERTION_1, LOCATOR_1), null, true, "cdp");
-      return fixture.context();
+      return withDriverSession(fixture.context(), FakeWebDriverSession.missingSecondElement());
    }
 
    /** Capture evidence for a host outside the persisted T execution policy. */
    public static AuthoringContext pageOutsideExecutionPolicy(Path root) {
       Fixture fixture = installAuthoringWorkspace(root);
-      installCapture(fixture.workspace(), "capture",
-         "https://evil.example.test/orders/ORD-001",
-         "<html><body><span id=\"order-status\">Paid</span>"
-            + "<span data-testid=\"order-total\">$124.00</span></body></html>",
-         Map.of(ASSERTION_1, LOCATOR_1, ASSERTION_2, LOCATOR_2), null, true, "cdp");
-      return fixture.context();
+      return withDriverSession(fixture.context(), FakeWebDriverSession.appium());
    }
 
    public static AuthoringContext withRecording(AuthoringContext context, String runId) {
-      ChannelContext channel = ChannelContext.of(
-         Map.of("recordingRunId", runId, "captureRunId", CAPTURE_RUN_ID),
-         Map.of(), Set.of(), List.of());
-      return new AuthoringContext(context.workspace(), context.approval(),
-         context.selectedCaseIds(), context.executionPolicy(), context.testCase(),
-         context.approvedCaseDigest(), channel);
-   }
-
-   public static AuthoringContext withPageEvidence(AuthoringContext context,
-                                                   Map<String, Object> evidence) {
-      ChannelContext channel = ChannelContext.of(Map.of("captureRunId",
-         evidence.get("captureRunId") == null ? "capture-001" : evidence.get("captureRunId")),
-         Map.of(), Set.of(), List.of());
+      Map<String, Object> assets = new LinkedHashMap<>(
+         context.channelContext().protocolAssets());
+      assets.put("recordingRunId", runId);
+      ChannelContext channel = ChannelContext.of(assets, Map.of(), Set.of(), List.of());
       return new AuthoringContext(context.workspace(), context.approval(),
          context.selectedCaseIds(), context.executionPolicy(), context.testCase(),
          context.approvedCaseDigest(), channel);
@@ -273,32 +272,30 @@ public final class WebFixtures {
    /** Capture DOM whose visible text contradicts the approved expected values. */
    public static AuthoringContext captureWithRefundedText(Path root) {
       Fixture fixture = installAuthoringWorkspace(root);
-      installCapture(fixture.workspace(), "capture", PAGE_URL,
-         "<html><body><span id=\"order-status\">Refunded</span>"
-            + "<span data-testid=\"order-total\">$0.00</span></body></html>",
-         defaultLocators(), null, true, "cdp");
-      return fixture.context();
+      return withDriverSession(fixture.context(),
+         FakeWebDriverSession.actualText(ASSERTION_1, "Refunded"));
    }
 
    /** Capture DOM says Paid, while a caller-supplied text map claims something else. */
    public static AuthoringContext captureWithContradictoryTexts(Path root) {
       Fixture fixture = installAuthoringWorkspace(root);
-      installCapture(fixture.workspace(), "capture", PAGE_URL, defaultDom(), defaultLocators(),
-         Map.of(ASSERTION_1, "Refunded", ASSERTION_2, "$0.00"), true, "cdp");
-      return fixture.context();
+      return withDriverSession(fixture.context(), FakeWebDriverSession.actualText(
+         ASSERTION_1, "Refunded"));
+   }
+
+   public static AuthoringContext captureWithEscapingScreenshot(Path root) {
+      Fixture fixture = installAuthoringWorkspace(root);
+      return withDriverSession(fixture.context(), FakeWebDriverSession.escapingScreenshot());
    }
 
    public static AuthoringContext captureWithNavigationMiss(Path root) {
       Fixture fixture = installAuthoringWorkspace(root);
-      installCapture(fixture.workspace(), "capture", PAGE_URL, defaultDom(), defaultLocators(),
-         null, false, "cdp");
-      return fixture.context();
+      return withDriverSession(fixture.context(), FakeWebDriverSession.navigationMiss());
    }
 
    public static AuthoringContext captureWithNonPngScreenshot(Path root) {
       Fixture fixture = installAuthoringWorkspace(root);
-      writeNonPngScreenshot(fixture.workspace());
-      return fixture.context();
+      return withDriverSession(fixture.context(), FakeWebDriverSession.nonPng());
    }
 
    /** Capture meta/dom with no channel-owned provenance file. */
@@ -473,9 +470,10 @@ public final class WebFixtures {
          """);
       writeRecordingMeta(workspace, runId, PAGE_URL,
          AutomationManifest.caseDigest(approvedCase()), 3);
+      writeRecordingCatalog(workspace, runId, "cdp", PAGE_URL);
       RecordingAuthoringAdapter adapter = recordingAdapter(workspace,
          AutomationManifest.caseDigest(approvedCase()));
-      if (!adapter.bind(runId)) {
+      if (!adapter.canAuthor(runId)) {
          throw new IllegalStateException("the valid recording fixture did not bind");
       }
       return runId;
@@ -488,8 +486,6 @@ public final class WebFixtures {
          {"type":"annotation","text":"pretend this is a recording"}
          {"type":"model_note","action":"click","locator":"#order-status"}
          """);
-      writeLegacyCallerSidecar(workspace, runId, 1, PAGE_URL,
-         AutomationManifest.caseDigest(approvedCase()));
       return runId;
    }
 
@@ -503,8 +499,6 @@ public final class WebFixtures {
          {"type":"human_action","action":"nav","url":"https://app.example.test/orders/ORD-001","locator":""}
          {"type":"human_action","action":"click","locator":"#order-status","url":"https://app.example.test/orders/ORD-001"}
          """);
-      writeLegacyCallerSidecar(workspace, runId, 2, PAGE_URL,
-         AutomationManifest.caseDigest(approvedCase()));
       return runId;
    }
 
@@ -600,7 +594,7 @@ public final class WebFixtures {
    public static RecordingAuthoringAdapter recordingAdapter(Workspace workspace,
                                                             String approvedDigest) {
       return new RecordingAuthoringAdapter(workspace, FLOW_ID, CASE_ID, approvedDigest, PAGE_URL,
-         defaultPolicy(), true);
+         defaultPolicy(), new RunStoreRecordingCatalog(workspace, PAGE_URL, defaultPolicy()));
    }
 
    private static void writeTranscript(Workspace workspace, String runId, String transcript) {
@@ -628,22 +622,27 @@ public final class WebFixtures {
       workspace.replaceAtomic("runs/" + runId + "/meta.json", pretty(meta));
    }
 
-   private static void writeLegacyCallerSidecar(Workspace workspace, String runId,
-                                                int replayableActions, String startUrl,
-                                                String approvedDigest) {
+   private static void writeRecordingCatalog(Workspace workspace, String runId, String provider,
+                                             String startUrl) {
       byte[] transcript = read(workspace, "runs/" + runId + "/transcript.jsonl");
-      Map<String, Object> binding = new LinkedHashMap<>();
-      binding.put("schema", RecordingAuthoringAdapter.BINDING_SCHEMA);
-      binding.put("flowId", FLOW_ID);
-      binding.put("caseId", CASE_ID);
-      binding.put("approvedCaseDigest", approvedDigest);
-      binding.put("source", "live-recording");
-      binding.put("provider", "cdp");
-      binding.put("startUrl", startUrl);
-      binding.put("replayableActions", replayableActions);
-      binding.put("transcript", Map.of(
-         "sha256", Sha256.a(transcript), "size", transcript.length));
-      workspace.replaceAtomic("runs/" + runId + "/recording-evidence.json", pretty(binding));
+      int replayable = 0;
+      for (String line : new String(transcript, StandardCharsets.UTF_8).split("\\R")) {
+         if (line.isBlank() || !line.contains("\"human_action\"")) {
+            continue;
+         }
+         replayable++;
+      }
+      Map<String, Object> catalog = new LinkedHashMap<>();
+      catalog.put("schema", RunStoreRecordingCatalog.CATALOG_SCHEMA);
+      catalog.put("producer", RunStoreRecordingCatalog.CATALOG_PRODUCER);
+      catalog.put("runId", runId);
+      catalog.put("status", "completed");
+      catalog.put("provider", provider);
+      catalog.put("startUrl", startUrl);
+      catalog.put("replayableActions", replayable);
+      catalog.put("transcript", Map.of("sha256", Sha256.a(transcript), "size",
+         (long) transcript.length));
+      workspace.replaceAtomic("runs/" + runId + "/recording-catalog.json", pretty(catalog));
    }
 
    // ---- plumbing ----

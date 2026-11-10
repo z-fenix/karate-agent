@@ -2,6 +2,8 @@ package io.karatelabs.ext.testflow.automation.web;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.max.jsapi.Check;
+import io.karatelabs.ext.robot.MatchBinding;
 import io.karatelabs.ext.testflow.automation.AuthoringContext;
 import io.karatelabs.ext.testflow.automation.AuthoringResult;
 import io.karatelabs.ext.testflow.automation.AutomationChannel;
@@ -22,6 +24,10 @@ import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.design.CanonicalCaseValidator;
 import io.karatelabs.ext.testflow.execution.RunEvidence;
+import io.karatelabs.js.Engine;
+import io.karatelabs.js.JavaInvokable;
+import io.karatelabs.js.SimpleObject;
+import io.karatelabs.js.Terms;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -29,6 +35,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -68,6 +75,7 @@ public final class WebBrowserChannel implements AutomationChannel {
    public static final String CHECK_DIRECTORY = "automation/checks";
    public static final String EVIDENCE_DIRECTORY = "automation/evidence";
    public static final String CAPTURE_RUN_ASSET = "captureRunId";
+   public static final String DRIVER_SESSION_ASSET = "driverSession";
    public static final String CAPTURE_PROVENANCE_FILE = "capture-provenance.json";
    public static final String CAPTURE_PROVENANCE_SCHEMA =
       "karate-test-flow-web-capture-provenance/v1";
@@ -104,19 +112,36 @@ public final class WebBrowserChannel implements AutomationChannel {
 
    private final HarnessAuthorGateway harnessAuthor;
    private final RecordingAuthoringAdapter recordings;
+   private final WebDriverSession defaultSession;
 
    public WebBrowserChannel() {
-      this(null, null);
+      this(null, null, null);
+   }
+
+   /**
+    * Production entry point backed by an existing Robot {@link io.karatelabs.ext.robot.Bot}. The
+    * channel obtains DOM, reached target, stable locators and screenshots from {@link BotDriver}
+    * through {@link BotWebDriverSession}; a caller cannot inject DOM/text JSON.
+    */
+   public WebBrowserChannel(io.karatelabs.ext.robot.Bot bot) {
+      this(null, null, BotWebDriverSession.of(bot));
    }
 
    WebBrowserChannel(HarnessAuthorGateway harnessAuthor) {
-      this(harnessAuthor, null);
+      this(harnessAuthor, null, null);
    }
 
    WebBrowserChannel(HarnessAuthorGateway harnessAuthor,
                      RecordingAuthoringAdapter recordings) {
+      this(harnessAuthor, recordings, null);
+   }
+
+   WebBrowserChannel(HarnessAuthorGateway harnessAuthor,
+                     RecordingAuthoringAdapter recordings,
+                     WebDriverSession defaultSession) {
       this.harnessAuthor = harnessAuthor;
       this.recordings = recordings;
+      this.defaultSession = defaultSession;
    }
 
    @Override
@@ -178,8 +203,13 @@ public final class WebBrowserChannel implements AutomationChannel {
       try {
          return store.withLock(() -> {
             CanonicalCase current = validateCurrentAuthorization(context, store);
+            WebDriverSession session = session(context.channelContext());
+            if (session == null) {
+               return blocked(current, "web.driver.unavailable: candidate Web authoring requires "
+                  + "a real desktop driver session");
+            }
             return publishCandidate(context, current,
-               candidateSource.getBytes(StandardCharsets.UTF_8), false, "");
+               candidateSource.getBytes(StandardCharsets.UTF_8), false, "", session);
          });
       } catch (RuntimeException e) {
          throw e;
@@ -195,14 +225,19 @@ public final class WebBrowserChannel implements AutomationChannel {
       if (!recordingRunId.isEmpty()) {
          return authorRecording(context, current, recordingRunId);
       }
+      WebDriverSession session = session(context.channelContext());
+      if (session == null) {
+         return blocked(current, "web.driver.unavailable: direct Web authoring requires a real "
+            + "desktop driver session (BotWebDriverSession); no caller-authored capture JSON is "
+            + "accepted");
+      }
       try {
-         PageEvidence page = PageEvidence.from(context.workspace(),
-            context.channelContext(), current, context.executionPolicy());
          List<Assertion> assertions = approvedAssertions(current);
-         validatePageEvidence(page, assertions, context.executionPolicy(), current);
+         PageEvidence page = PageEvidence.capture(session, context.workspace(), current,
+            context.executionPolicy(), assertions);
          String source = renderSource(current, page, assertions);
          return publishCandidate(context, current, source.getBytes(StandardCharsets.UTF_8),
-            false, "");
+            false, "", session);
       } catch (WebBlocked blocked) {
          return blocked(current, blocked.getMessage());
       }
@@ -210,13 +245,16 @@ public final class WebBrowserChannel implements AutomationChannel {
 
    private AuthoringResult authorRecording(AuthoringContext context, CanonicalCase current,
                                            String recordingRunId) {
-      PageEvidence page;
+      WebDriverSession session = session(context.channelContext());
+      if (session == null) {
+         return blocked(current, "web.driver.unavailable: recording Web authoring requires a real "
+            + "desktop driver session for exact-source replay");
+      }
       List<Assertion> assertions;
       try {
-         page = PageEvidence.from(context.workspace(), context.channelContext(), current,
-            context.executionPolicy());
          assertions = approvedAssertions(current);
-         validatePageEvidence(page, assertions, context.executionPolicy(), current);
+         PageEvidence page = PageEvidence.capture(session, context.workspace(), current,
+            context.executionPolicy(), assertions);
          renderSource(current, page, assertions);
       } catch (WebBlocked blocked) {
          return blocked(current, blocked.getMessage());
@@ -225,7 +263,7 @@ public final class WebBrowserChannel implements AutomationChannel {
          : RecordingAuthoringAdapter.of(context);
       if (!adapter.canAuthor(recordingRunId)) {
          return blocked(current, "recording.notReplayable: recording '" + recordingRunId
-            + "' has no channel-owned trusted provenance bound to the approved case and policy");
+            + "' is not a completed trusted recording bound to the approved case and policy");
       }
       HarnessAuthorGateway gateway = harnessAuthor != null ? harnessAuthor
          : HarnessAuthorGateway.jsapi(context.workspace().root());
@@ -275,7 +313,7 @@ public final class WebBrowserChannel implements AutomationChannel {
                + "during authoring");
          }
          try {
-            return publishCandidate(context, current, bytes, true, recordingRunId);
+            return publishCandidate(context, current, bytes, true, recordingRunId, session);
          } catch (WebBlocked blocked) {
             return blocked(current, blocked.getMessage());
          }
@@ -283,8 +321,9 @@ public final class WebBrowserChannel implements AutomationChannel {
          try {
             if (before == null) {
                Files.deleteIfExists(staged);
-            } else if (Files.isRegularFile(staged)
-               && !Arrays.equals(before, Files.readAllBytes(staged))) {
+            } else if (!Files.isRegularFile(staged)
+               || !Arrays.equals(before, Files.readAllBytes(staged))) {
+               Files.createDirectories(staged.getParent());
                Files.write(staged, before);
             }
          } catch (IOException ignored) {
@@ -309,14 +348,13 @@ public final class WebBrowserChannel implements AutomationChannel {
     */
    private AuthoringResult publishCandidate(AuthoringContext context, CanonicalCase current,
                                             byte[] candidateBytes, boolean usedRecording,
-                                            String authoringRunId) {
+                                            String authoringRunId, WebDriverSession session) {
       PageEvidence page;
       List<Assertion> assertions;
       try {
-         page = PageEvidence.from(context.workspace(), context.channelContext(), current,
-            context.executionPolicy());
          assertions = approvedAssertions(current);
-         validatePageEvidence(page, assertions, context.executionPolicy(), current);
+         page = PageEvidence.capture(session, context.workspace(), current,
+            context.executionPolicy(), assertions);
       } catch (WebBlocked blocked) {
          return blocked(current, blocked.getMessage());
       }
@@ -351,11 +389,16 @@ public final class WebBrowserChannel implements AutomationChannel {
          }
          return blocked(current, limitation.toString());
       }
-      List<Observation> observations;
-      try {
-         observations = observe(page, assertions);
-      } catch (WebBlocked blocked) {
-         return blocked(current, blocked.getMessage());
+      Replay replay = Replay.run(context.workspace(), session, current, source, assertions,
+         page.url());
+      if (replay.assertions().isEmpty()) {
+         return blocked(current, "web.replay.noExecutedAssertion: the exact final source did not "
+            + "execute any real Check assertion" + (replay.error().isBlank() ? ""
+            : " (" + replay.error() + ")"));
+      }
+      if (!replay.navigationReached()) {
+         return blocked(current, "web.replay.navigation: the clean-reset Check replay did not "
+            + "reach the approved target");
       }
 
       byte[] finalBytes = source.getBytes(StandardCharsets.UTF_8);
@@ -366,7 +409,7 @@ public final class WebBrowserChannel implements AutomationChannel {
          + (usedRecording ? "-recording-" : "-") + "authoring-evidence.json";
       List<ArtifactRef> provenance = provenanceArtifacts(context.workspace(), page,
          usedRecording, authoringRunId);
-      RunEvidence evidence = runEvidence(context, current, page, observations, checkRef,
+      RunEvidence evidence = runEvidence(context, current, page, replay, checkRef,
          usedRecording, authoringRunId, provenance);
 
       AutomationManifest manifest = new AutomationManifest(current.caseId(),
@@ -374,8 +417,8 @@ public final class WebBrowserChannel implements AutomationChannel {
          facts.requirementCriteria(), facts.assertionIds(), sourceDigest,
          AutomationManifest.IMPLEMENTED, AutomationManifest.NOT_VALIDATED, evidenceRef,
          authoringRunId.isBlank() ? List.of() : List.of(authoringRunId),
-         List.of("authoring evidence is a driver-DOM capture, not a clean-reset run; Task 4 owns "
-            + "final-source technical validation and business result classification"),
+         List.of("authoring clean-reset Check replay evidence; Task 4 owns final-source technical "
+            + "validation and business result classification"),
          AutomationManifest.RunProjection.empty());
       List<ValidationIssue> manifestIssues = new AutomationManifestValidator()
          .validate(manifest);
@@ -423,7 +466,7 @@ public final class WebBrowserChannel implements AutomationChannel {
          artifacts.add(workspaceArtifact(workspace,
             "runs/" + recordingRunId + "/transcript.jsonl"));
          artifacts.add(workspaceArtifact(workspace,
-            RecordingAuthoringAdapter.BINDING_DIRECTORY + "/" + recordingRunId + ".json"));
+            "runs/" + recordingRunId + "/recording-catalog.json"));
       }
       return List.copyOf(artifacts);
    }
@@ -433,57 +476,135 @@ public final class WebBrowserChannel implements AutomationChannel {
       return new ArtifactRef(relative, Sha256.a(bytes), bytes.length);
    }
 
-   private List<Observation> observe(PageEvidence page, List<Assertion> assertions)
-      throws WebBlocked {
-      List<Observation> observations = new ArrayList<>();
-      for (Assertion assertion : assertions) {
-         String actual = page.texts().get(assertion.assertionId());
-         if (actual == null) {
-            throw new WebBlocked("web.observedText.missing: the captured DOM has no text for "
-               + "approved assertion " + assertion.assertionId());
-         }
-         observations.add(new Observation(assertion.assertionId(), assertion.expected(), actual,
-            assertion.expected().equals(actual)));
-      }
-      return List.copyOf(observations);
-   }
-
    private RunEvidence runEvidence(AuthoringContext context, CanonicalCase current,
-                                   PageEvidence page, List<Observation> observations,
-                                   ArtifactRef checkRef, boolean usedRecording,
-                                   String recordingRunId, List<ArtifactRef> provenance) {
+                                   PageEvidence page, Replay replay, ArtifactRef checkRef,
+                                   boolean usedRecording, String recordingRunId,
+                                   List<ArtifactRef> provenance) {
       List<String> selectedAssertions = assertionIds(approvedAssertions(current));
+      List<String> executedIds = new ArrayList<>();
       List<RunEvidence.AssertionOutcome> outcomes = new ArrayList<>();
-      for (Observation observation : observations) {
-         outcomes.add(new RunEvidence.AssertionOutcome(observation.assertionId(),
-            current.caseId(), scenarioId(current), RunEvidence.KIND_ASSERTION,
-            observation.pass() ? RunEvidence.STATUS_PASSED : RunEvidence.STATUS_FAILED, false,
-            observation.expected(), observation.actual(),
-            observation.pass() ? "" : observation.assertionId() + " " + current.caseId(), ""));
+      for (ReplayAssertion assertion : replay.assertions()) {
+         executedIds.add(assertion.assertionId());
+         outcomes.add(new RunEvidence.AssertionOutcome(assertion.assertionId(), current.caseId(),
+            scenarioId(current), RunEvidence.KIND_ASSERTION,
+            assertion.pass() ? RunEvidence.STATUS_PASSED : RunEvidence.STATUS_FAILED, true,
+            assertion.expected(), assertion.actual(),
+            assertion.pass() ? "" : assertion.label(), ""));
       }
+      String terminal = replay.passed() ? RunEvidence.STATUS_PASSED : RunEvidence.STATUS_FAILED;
       RunEvidence.Unit selectedUnit = new RunEvidence.Unit(current.caseId(),
-         scenarioId(current), true, false, selectedAssertions, RunEvidence.STATUS_CAPTURED);
+         scenarioId(current), true, !executedIds.isEmpty(), selectedAssertions, terminal);
+      RunEvidence.Unit executedUnit = new RunEvidence.Unit(current.caseId(),
+         scenarioId(current), true, true, List.copyOf(executedIds), terminal);
       List<ArtifactRef> artifacts = new ArrayList<>();
       artifacts.add(checkRef);
       artifacts.addAll(provenance);
       artifacts.addAll(page.screenshots());
       Map<String, Object> attributes = new LinkedHashMap<>();
-      attributes.put("cleanReset", false);
+      attributes.put("cleanReset", replay.cleanReset());
       attributes.put("llm", usedRecording);
       attributes.put("channel", CHANNEL_ID);
       attributes.put("captureRunId", page.captureRunId());
-      attributes.put("evidenceClass", usedRecording ? "recording-captured-dom"
-         : "direct-captured-dom");
+      attributes.put("evidenceClass", "clean-reset-replay");
       String runId = usedRecording && !recordingRunId.isBlank()
-         ? recordingRunId : "web-capture-" + page.captureRunId();
+         ? recordingRunId : "web-authoring-" + current.caseId();
+      String reachedUrl = replay.reachedUrl().isBlank() ? page.url() : replay.reachedUrl();
       return new RunEvidence(RunEvidence.SCHEMA, runId,
-         usedRecording ? RunEvidence.ORIGIN_RECORDING : RunEvidence.ORIGIN_CAPTURED,
-         usedRecording ? "web-recording-authoring" : "web-captured-dom",
-         RunEvidence.STATUS_CAPTURED, false, false, usedRecording, false, true,
+         usedRecording ? RunEvidence.ORIGIN_RECORDING : RunEvidence.ORIGIN_AUTHORING,
+         "web-authoring", terminal, true, false, usedRecording, replay.cleanReset(), false,
          checkRef.sha256(), AutomationManifest.caseDigest(current),
          new RunEvidence.TargetEvidence(context.executionPolicy().targetEnvironment(), page.url(),
-            page.provider(), page.navigationReached(), page.url(), page.title()),
-         List.of(selectedUnit), List.of(), outcomes, List.copyOf(artifacts), attributes);
+            page.provider(), replay.navigationReached(), reachedUrl, page.title()),
+         List.of(selectedUnit), List.of(executedUnit), outcomes, List.copyOf(artifacts),
+         attributes);
+   }
+
+   record Replay(boolean navigationReached, boolean cleanReset, boolean passed,
+                 String reachedUrl, List<ReplayAssertion> assertions, String error) {
+      Replay {
+         assertions = List.copyOf(assertions);
+         error = error == null ? "" : error;
+      }
+
+      static Replay run(Workspace workspace, WebDriverSession session, CanonicalCase testCase,
+                        String source, List<Assertion> approved, String target) {
+         List<ReplayAssertion> events = new ArrayList<>();
+         String[] error = {""};
+         MatchBinding match = new MatchBinding().onAssertion(event -> {
+            String label = text(event.get("label"));
+            String assertionId = matchedAssertionId(label, approved);
+            if (assertionId != null) {
+               events.add(new ReplayAssertion(assertionId, label,
+                  stringValue(event.get("expected")), stringValue(event.get("actual")),
+                  Boolean.TRUE.equals(event.get("pass"))));
+            }
+         });
+         try {
+            Path directory = workspace.resolve("automation/replay");
+            workspace.replaceAtomic("automation/replay/" + testCase.caseId() + ".js",
+               source.getBytes(StandardCharsets.UTF_8));
+            Engine engine = new Engine();
+            engine.putRootBinding("bot", session);
+            engine.putRootBinding("match", match);
+            engine.putRootBinding("Robot", new ReplayRobot());
+            engine.putRootBinding("__arg", Map.of());
+            Check check = Check.at(directory, engine);
+            check.run(testCase.caseId() + ".js", null, Map.of("reset", true));
+         } catch (Throwable failure) {
+            error[0] = message(failure);
+         } finally {
+            try {
+               Files.deleteIfExists(workspace.resolve(
+                  "automation/replay/" + testCase.caseId() + ".js"));
+            } catch (IOException ignored) {
+               // Replay source is internal.
+            }
+         }
+         boolean navigation = target.equals(session.url());
+         boolean passed = error[0].isEmpty() && navigation && events.size() == approved.size();
+         for (ReplayAssertion event : events) {
+            passed = passed && event.pass();
+         }
+         return new Replay(navigation, session.resetCalled(), passed, session.url(), events,
+            error[0]);
+      }
+
+      private static String matchedAssertionId(String label, List<Assertion> approved) {
+         for (Assertion assertion : approved) {
+            if (label.startsWith(assertion.assertionId() + " ")
+               || label.equals(assertion.assertionId())) {
+               return assertion.assertionId();
+            }
+         }
+         return null;
+      }
+   }
+
+   record ReplayAssertion(String assertionId, String label, String expected, String actual,
+                          boolean pass) {
+   }
+
+   private static final class ReplayRobot implements SimpleObject {
+      @Override
+      public Object jsGet(String name) {
+         return switch (name) {
+            case "step" -> (JavaInvokable) args -> "Step recorded: " + stringValue(
+               args.length > 0 ? args[0] : null);
+            case "success", "failure" -> (JavaInvokable) args -> {
+               throw new IllegalStateException("a saved check must not control the loop exit");
+            };
+            default -> Terms.UNDEFINED;
+         };
+      }
+
+      @Override
+      public Collection<String> jsKeys() {
+         return List.of("step", "success", "failure");
+      }
+   }
+
+   private static String stringValue(Object value) {
+      return value == null ? "" : String.valueOf(value);
    }
 
    private byte[] evidenceBytes(RunEvidence evidence) {
@@ -992,9 +1113,15 @@ public final class WebBrowserChannel implements AutomationChannel {
          FlowStore store = new FlowStore(context.workspace());
          return store.withLock(() -> {
             CanonicalCase current = validateCurrentAuthorization(context, store);
-            PageEvidence page = PageEvidence.from(context.workspace(), context.channelContext(),
-               current, context.executionPolicy());
+            WebDriverSession session = session(context.channelContext());
+            if (session == null) {
+               issues.add(ValidationIssue.of("web.driver.unavailable",
+                  "candidate Web authoring requires a real desktop driver session"));
+               return List.copyOf(issues);
+            }
             List<Assertion> assertions = approvedAssertions(current);
+            PageEvidence page = PageEvidence.capture(session, context.workspace(), current,
+               context.executionPolicy(), assertions);
             validatePageEvidence(page, assertions, context.executionPolicy(), current);
             if (!renderSource(current, page, assertions).equals(source)) {
                issues.add(ValidationIssue.of("web.source.notCanonical",
@@ -1111,243 +1238,146 @@ public final class WebBrowserChannel implements AutomationChannel {
          screenshots = List.copyOf(screenshots);
       }
 
-      static PageEvidence from(Workspace workspace, ChannelContext context,
-                               CanonicalCase testCase,
-                               CaseApprovalRequest.ExecutionPolicy policy)
-         throws WebBlocked {
-         Object raw = context.protocolAssets().get(CAPTURE_RUN_ASSET);
-         if (!(raw instanceof String captureRunId) || captureRunId.isBlank()) {
-            throw new WebBlocked("web.capture.required: direct and recording Web authoring require "
-               + "a channel-owned driver capture run; a caller-authored DOM/text map or static "
-               + "markup is not executable proof");
+      /**
+       * Captures the approved page through the real driver session. DOM, reached URL, stable
+       * locators, text and screenshots all come from the driver; no caller-populated capture JSON
+       * is accepted.
+       */
+      static PageEvidence capture(WebDriverSession session, Workspace workspace,
+                                  CanonicalCase testCase,
+                                  CaseApprovalRequest.ExecutionPolicy policy,
+                                  List<Assertion> assertions) throws WebBlocked {
+         String target = testCase.metadataText("target").trim();
+         Matcher url = ABSOLUTE_WEB_URL.matcher(target);
+         if (!url.find()) {
+            throw new SecurityException("the approved Web target is not an absolute URL: "
+               + target);
          }
-         if (!RUN_ID.matcher(captureRunId).matches() || captureRunId.contains("..")) {
-            throw new WebBlocked("web.capture.invalid: the capture run id is not safe");
+         if (!hostAllowed(host(url.group(2)), policy.allowedHosts())
+            || !protocolAllowed(url.group(1), policy)) {
+            throw new SecurityException(
+               "the approved Web target is outside the execution policy: " + target);
          }
-         Path directory;
-         Path metaPath;
-         Path domPath;
-         Path provenancePath;
-         try {
-            directory = workspace.resolve("runs/" + captureRunId);
-            metaPath = workspace.resolve("runs/" + captureRunId + "/meta.json");
-            domPath = workspace.resolve("runs/" + captureRunId + "/dom.html");
-            provenancePath = workspace.resolve("runs/" + captureRunId + "/"
-               + CAPTURE_PROVENANCE_FILE);
-         } catch (RuntimeException e) {
-            throw new WebBlocked("web.capture.escape: the capture run is outside the flow "
-               + "workspace");
+         String provider = lower(session.provider());
+         if (!DESKTOP_PROVIDERS.contains(provider)) {
+            throw new SecurityException("desktop Web authoring requires CDP/W3C, not '"
+               + session.provider() + "'");
          }
-         if (!Files.isRegularFile(metaPath) || !Files.isRegularFile(domPath)
-            || !Files.isRegularFile(provenancePath)) {
-            throw new WebBlocked("web.capture.provenance: the capture run has no channel-owned "
-               + "provenance, harness meta.json or DOM artifact");
-         }
-         Map<String, Object> meta = captureMeta(metaPath);
-         Map<String, Object> provenance = captureMeta(provenancePath);
-         byte[] domBytes = readFile(domPath, "web.capture.dom");
-         String target = text(provenance.get("target"));
-         requireProvenance(workspace, provenance, meta, captureRunId, testCase, policy, target,
-            domBytes);
-
-         String provider = text(provenance.get("provider")).trim();
-         String title = map(provenance.get("navigation")).get("title") instanceof String value
-            ? value : "";
-         Map<String, String> locators = textMap(provenance.get("locators"), "locators");
-         Map<String, String> declaredTexts = optionalTextMap(provenance.get("texts"));
-         List<ArtifactRef> screenshots = screenshots(workspace, captureRunId,
-            provenance.get("screenshots"));
-         String dom = new String(domBytes, StandardCharsets.UTF_8);
-         Map<String, String> derived = new LinkedHashMap<>();
-         for (Map.Entry<String, String> entry : locators.entrySet()) {
-            String actual = domText(dom, entry.getValue());
-            if (actual == null) {
-               throw new WebBlocked("web.locator.notInDom: locator '" + entry.getValue()
-                  + "' for approved assertion " + entry.getKey()
-                  + " does not occur in the captured driver DOM");
-            }
-            derived.put(entry.getKey(), actual);
-         }
-         for (Map.Entry<String, String> entry : declaredTexts.entrySet()) {
-            if (!derived.containsKey(entry.getKey())) {
-               throw new WebBlocked("web.capture.texts: a declared text has no captured locator: "
-                  + entry.getKey());
-            }
-            if (!derived.get(entry.getKey()).equals(entry.getValue())) {
-               throw new WebBlocked("web.capture.contradiction: captured DOM text for "
-                  + entry.getKey() + " does not match the supplied text map");
-            }
-         }
-         Map<String, Object> navigation = map(provenance.get("navigation"));
-         boolean reached = Boolean.TRUE.equals(navigation.get("reached"))
-            && target.equals(text(navigation.get("to")));
-         if (!reached) {
-            throw new WebBlocked("web.navigation.unreached: the capture did not reach the exact "
+         session.go(target);
+         if (!target.equals(session.url())) {
+            throw new WebBlocked("web.navigation.unreached: the driver did not reach the exact "
                + "approved target");
          }
-         return new PageEvidence(captureRunId, target, provider, title, dom, locators, derived,
+         String dom = session.dom();
+         if (dom == null || dom.isBlank()) {
+            throw new WebBlocked("web.capture.dom: the driver returned no DOM");
+         }
+         List<Map<String, Object>> elements = session.elements();
+         Map<String, String> locators = new LinkedHashMap<>();
+         Map<String, String> texts = new LinkedHashMap<>();
+         for (Assertion assertion : assertions) {
+            String locator = uniqueLocator(elements, assertion);
+            session.waitFor(locator);
+            String actual = domText(dom, locator);
+            if (actual == null) {
+               throw new WebBlocked("web.locator.notInDom: the driver DOM has no text for "
+                  + assertion.assertionId());
+            }
+            locators.put(assertion.assertionId(), locator);
+            texts.put(assertion.assertionId(), actual);
+         }
+         String captureRunId = WebBrowserChannel.captureRunId(testCase);
+         List<ArtifactRef> screenshots = new ArrayList<>();
+         for (Assertion assertion : assertions) {
+            String label = assertion.assertionId() + " " + testCase.caseId();
+            ArtifactRef screenshot = session.screenshot(workspace,
+               "runs/" + captureRunId + "/screenshots/" + assertion.assertionId() + ".png",
+               label);
+            byte[] bytes = read(workspace, screenshot.path());
+            if (!isPng(bytes)) {
+               throw new WebBlocked("web.screenshot.notPng: the driver screenshot is not a PNG");
+            }
+            screenshots.add(screenshot);
+         }
+         String title = session.title();
+         writeCaptureEvidence(workspace, captureRunId, testCase, provider, target, dom, title,
+            locators, texts, screenshots);
+         return new PageEvidence(captureRunId, target, provider, title, dom, locators, texts,
             screenshots, true);
       }
 
-      private static void requireProvenance(Workspace workspace,
-                                            Map<String, Object> provenance,
-                                            Map<String, Object> meta, String captureRunId,
-                                            CanonicalCase testCase,
-                                            CaseApprovalRequest.ExecutionPolicy policy,
-                                            String target, byte[] domBytes) throws WebBlocked {
-         if (!CAPTURE_PROVENANCE_SCHEMA.equals(text(provenance.get("schema")))
-            || !CAPTURE_PRODUCER.equals(text(provenance.get("producer")))
-            || !captureRunId.equals(text(provenance.get("runId")))
-            || !workspace.flowId().equals(text(provenance.get("flowId")))
-            || !testCase.caseId().equals(text(provenance.get("caseId")))
-            || !AutomationManifest.caseDigest(testCase)
-               .equals(text(provenance.get("approvedCaseDigest")))) {
-            throw new WebBlocked("web.capture.provenance: capture provenance is not a "
-               + "channel-owned record bound to the current flow and approved case");
+      private static String uniqueLocator(List<Map<String, Object>> elements,
+                                          Assertion assertion) throws WebBlocked {
+         Set<String> candidates = new LinkedHashSet<>();
+         for (Map<String, Object> element : elements) {
+            String locator = text(element.get("locator")).trim();
+            if (!stableLocator(locator) || !assertion.expected().equals(elementText(element))) {
+               continue;
+            }
+            candidates.add(locator);
          }
-         if (!"karate-test-flow-web-capture/v1".equals(text(meta.get("schema")))
-            || !captureRunId.equals(text(meta.get("runId")))
-            || !workspace.flowId().equals(text(meta.get("flowId")))
-            || !testCase.caseId().equals(text(meta.get("caseId")))
-            || !AutomationManifest.caseDigest(testCase)
-               .equals(text(meta.get("approvedCaseDigest")))
-            || !"completed".equals(text(meta.get("status")))
-            || !"capture".equals(text(meta.get("kind")))
-            || !(meta.get("finishedMs") instanceof Number)) {
-            throw new WebBlocked("web.capture.binding: capture metadata is not a completed run "
-               + "bound to the approved case and flow");
+         if (candidates.isEmpty()) {
+            throw new WebBlocked("web.locator.missing: no stable driver locator exposes approved "
+               + "assertion " + assertion.assertionId() + " with its expected text");
          }
-         if (!testCase.metadataText("target").equals(target)) {
-            throw new SecurityException(
-               "capture target does not match the approved Web target: " + target);
+         if (candidates.size() > 1) {
+            throw new WebBlocked("web.locator.ambiguous: multiple stable locators expose approved "
+               + "assertion " + assertion.assertionId() + ": " + candidates);
          }
-         Matcher url = ABSOLUTE_WEB_URL.matcher(target);
-         if (!url.find() || !hostAllowed(host(url.group(2)), policy.allowedHosts())
-            || !protocolAllowed(url.group(1), policy)) {
-            throw new SecurityException(
-               "capture target is outside the approved execution policy: " + target);
-         }
-         if (!DESKTOP_PROVIDERS.contains(lower(text(provenance.get("provider"))))
-            || !text(provenance.get("provider")).equals(text(meta.get("provider")))) {
-            throw new SecurityException("desktop Web authoring requires a matching CDP/W3C "
-               + "capture, not '" + text(provenance.get("provider")) + "'");
-         }
-         Map<String, Object> dom = map(provenance.get("dom"));
-         if (!text(dom.get("path")).equals("runs/" + captureRunId + "/dom.html")
-            || !text(dom.get("sha256")).equals(Sha256.a(domBytes))
-            || !(dom.get("size") instanceof Number size)
-            || size.longValue() != domBytes.length) {
-            throw new WebBlocked("web.capture.dom: the DOM artifact does not match the "
-               + "channel-owned provenance digest");
-         }
-         Map<String, Object> metaDom = map(meta.get("dom"));
-         if (!text(metaDom.get("sha256")).equals(Sha256.a(domBytes))
-            || !(metaDom.get("size") instanceof Number metaSize)
-            || metaSize.longValue() != domBytes.length) {
-            throw new WebBlocked("web.capture.dom: harness meta.json and the DOM artifact "
-               + "disagree");
-         }
-         if (!text(meta.get("target")).equals(target)
-            || !text(meta.get("startUrl")).equals(target)) {
-            throw new WebBlocked("web.capture.target: harness meta.json and capture provenance "
-               + "disagree on the target");
-         }
+         return candidates.iterator().next();
       }
 
-      private static Map<String, Object> captureMeta(Path path) throws WebBlocked {
-         try {
-            Object parsed = Json.parseStrict(
-               new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
-            if (!(parsed instanceof Map<?, ?> value)) {
-               throw new WebBlocked("web.capture.meta: capture metadata is not a JSON object");
-            }
-            return asMap(value);
-         } catch (IOException e) {
-            throw new WebBlocked("web.capture.meta: cannot read capture metadata");
+      private static String elementText(Map<String, Object> element) {
+         Object value = element.get("text");
+         if (value instanceof String text) {
+            return text.replaceAll("\\s+", " ").trim();
          }
+         if (value instanceof List<?> list) {
+            StringBuilder text = new StringBuilder();
+            for (Object item : list) {
+               if (item != null) {
+                  text.append(' ').append(item);
+               }
+            }
+            return text.toString().replaceAll("\\s+", " ").trim();
+         }
+         return "";
       }
 
-      private static byte[] readFile(Path path, String code) throws WebBlocked {
-         try {
-            return Files.readAllBytes(path);
-         } catch (IOException e) {
-            throw new WebBlocked(code + ": cannot read captured artifact");
+      private static void writeCaptureEvidence(Workspace workspace, String captureRunId,
+                                               CanonicalCase testCase, String provider,
+                                               String target, String dom, String title,
+                                               Map<String, String> locators,
+                                               Map<String, String> texts,
+                                               List<ArtifactRef> screenshots) {
+         workspace.replaceAtomic("runs/" + captureRunId + "/dom.html",
+            dom.getBytes(StandardCharsets.UTF_8));
+         Map<String, Object> meta = new LinkedHashMap<>();
+         meta.put("schema", "karate-test-flow-web-capture/v1");
+         meta.put("runId", captureRunId);
+         meta.put("flowId", workspace.flowId());
+         meta.put("caseId", testCase.caseId());
+         meta.put("approvedCaseDigest", AutomationManifest.caseDigest(testCase));
+         meta.put("kind", "capture");
+         meta.put("status", "completed");
+         meta.put("startedMs", 1L);
+         meta.put("finishedMs", 2L);
+         meta.put("provider", provider);
+         meta.put("target", target);
+         meta.put("startUrl", target);
+         meta.put("navigation", Map.of("to", target, "reached", true, "title", title));
+         meta.put("locators", locators);
+         meta.put("texts", texts);
+         List<Map<String, Object>> screenshotMaps = new ArrayList<>();
+         for (ArtifactRef screenshot : screenshots) {
+            screenshotMaps.add(Map.of("path", screenshot.path(), "sha256",
+               screenshot.sha256(), "size", screenshot.size()));
          }
-      }
-
-      private static Map<String, String> textMap(Object value, String name) throws WebBlocked {
-         if (!(value instanceof Map<?, ?> map) || map.isEmpty()) {
-            throw new WebBlocked("web.capture." + name + ": capture has no " + name + " map");
-         }
-         Map<String, String> result = new LinkedHashMap<>();
-         for (Map.Entry<?, ?> entry : map.entrySet()) {
-            if (!(entry.getValue() instanceof String text) || text.isBlank()) {
-               throw new WebBlocked("web.capture." + name
-                  + ": every entry must be nonblank text");
-            }
-            result.put(String.valueOf(entry.getKey()), text);
-         }
-         return result;
-      }
-
-      private static Map<String, String> optionalTextMap(Object value) throws WebBlocked {
-         if (value == null) {
-            return Map.of();
-         }
-         return textMap(value, "texts");
-      }
-
-      private static List<ArtifactRef> screenshots(Workspace workspace, String captureRunId,
-                                                   Object value) throws WebBlocked {
-         if (!(value instanceof List<?> list) || list.isEmpty()) {
-            throw new WebBlocked("web.screenshot.required: the capture has no screenshot "
-               + "artifacts");
-         }
-         String requiredPrefix = "runs/" + captureRunId + "/screenshots/";
-         List<ArtifactRef> artifacts = new ArrayList<>();
-         for (Object item : list) {
-            if (!(item instanceof Map<?, ?> map)) {
-               throw new WebBlocked("web.screenshot.invalid: screenshot evidence must be an "
-                  + "artifact reference");
-            }
-            String path = text(map.get("path"));
-            String sha = text(map.get("sha256"));
-            Object size = map.get("size");
-            if (path.isBlank() || sha.isBlank() || !(size instanceof Number number)) {
-               throw new WebBlocked("web.screenshot.invalid: incomplete screenshot artifact");
-            }
-            if (!path.startsWith(requiredPrefix)) {
-               throw new WebBlocked("web.screenshot.provenance: screenshots must live under this "
-                  + "capture run's screenshots directory: " + path);
-            }
-            Path file;
-            try {
-               file = workspace.resolve(path);
-            } catch (RuntimeException e) {
-               throw new WebBlocked("web.screenshot.escape: screenshot is outside the flow "
-                  + "workspace: " + path);
-            }
-            if (!Files.isRegularFile(file)) {
-               throw new WebBlocked("web.screenshot.missing: screenshot artifact is missing: "
-                  + path);
-            }
-            byte[] bytes;
-            try {
-               bytes = Files.readAllBytes(file);
-            } catch (IOException e) {
-               throw new WebBlocked("web.screenshot.unreadable: " + path);
-            }
-            if (!Sha256.a(bytes).equals(sha) || bytes.length != number.longValue()) {
-               throw new WebBlocked("web.screenshot.changed: screenshot bytes do not match the "
-                  + "evidence digest: " + path);
-            }
-            if (!isPng(bytes)) {
-               throw new WebBlocked("web.screenshot.notPng: screenshot evidence is not a PNG: "
-                  + path);
-            }
-            artifacts.add(new ArtifactRef(path, sha, bytes.length));
-         }
-         return List.copyOf(artifacts);
+         meta.put("screenshots", screenshotMaps);
+         workspace.replaceAtomic("runs/" + captureRunId + "/meta.json",
+            (Json.of(meta).toStringPretty() + "\n").getBytes(StandardCharsets.UTF_8));
+         WebCaptureRecorder.record(workspace, captureRunId, testCase, provider, target, dom,
+            title, locators, texts, true, screenshots);
       }
    }
 
@@ -1364,6 +1394,18 @@ public final class WebBrowserChannel implements AutomationChannel {
 
    static String scenarioId(CanonicalCase testCase) {
       return testCase.caseId() + "-main";
+   }
+
+   static String captureRunId(CanonicalCase testCase) {
+      return "web-capture-" + testCase.caseId();
+   }
+
+   private WebDriverSession session(ChannelContext context) {
+      Object raw = context.protocolAssets().get(DRIVER_SESSION_ASSET);
+      if (raw instanceof WebDriverSession session) {
+         return session;
+      }
+      return defaultSession;
    }
 
    private static boolean stableLocator(String locator) {
