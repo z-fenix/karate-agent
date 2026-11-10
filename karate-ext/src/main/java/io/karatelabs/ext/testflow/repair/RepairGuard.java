@@ -10,6 +10,9 @@ import io.karatelabs.gherkin.Step;
 import io.karatelabs.gherkin.Tag;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,7 +38,7 @@ import java.util.regex.Pattern;
  * label)} assertions. Code strings are the stable repair findings; a caller that sees any issue
  * must stop and return to R/T rather than guessing semantics.</p>
  */
-public class RepairGuard {
+public final class RepairGuard {
 
    private static final Pattern METHOD = Pattern.compile("(?i)^method\\s+(\\S+)\\s*$");
    private static final Pattern PATH = Pattern.compile("(?i)^(?:url|path)\\s+(.+)$");
@@ -97,7 +100,7 @@ public class RepairGuard {
       }
 
       contextProtected(context, afterProjection, issues);
-      compareProtected(beforeProjection, afterProjection, issues);
+      compareProtected(context, beforeProjection, afterProjection, issues);
       if (context.rest()) {
          weakening(before, after, issues);
       }
@@ -119,13 +122,17 @@ public class RepairGuard {
          add(issues, "requirement-anchor.changed",
             "the repaired source no longer carries the approved @req= criterion anchors");
       }
-      if (!after.caseId.isEmpty() && !after.caseId.equals(context.caseId())) {
-         add(issues, "case-id.changed", "the repaired source names a different case id");
+      if (context.web() && !after.caseId.equals(context.caseId())) {
+         add(issues, "case-id.changed", "the repaired Web source names a different case id");
       }
    }
 
-   private static void compareProtected(Projection before, Projection after,
-                                        List<ValidationIssue> issues) {
+   private static void compareProtected(RepairContext context, Projection before,
+                                        Projection after, List<ValidationIssue> issues) {
+      if (context.web() && !before.caseId.equals(after.caseId)) {
+         add(issues, "case-id.changed",
+            "a repair may not add, remove or change the Web @title case id");
+      }
       if (!before.scenarioIds.equals(after.scenarioIds)) {
          add(issues, "scenario-id.changed", "a repair may not change scenario ids");
       }
@@ -338,7 +345,17 @@ public class RepairGuard {
 
    private static Projection projectWeb(byte[] bytes, String side,
                                         List<ValidationIssue> issues) {
-      String source = new String(bytes, StandardCharsets.UTF_8);
+      String source;
+      try {
+         source = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes)).toString();
+      } catch (CharacterCodingException e) {
+         add(issues, "source." + side + ".unparseable",
+            "the " + side + " Web source is not valid UTF-8");
+         return null;
+      }
       Projection projection = new Projection();
       for (String rawLine : source.split("\\R", -1)) {
          String line = rawLine.trim();
@@ -373,7 +390,14 @@ public class RepairGuard {
             continue;
          }
          if (!line.startsWith("match.")) {
-            continue;
+            if (line.startsWith("//") || line.startsWith("bot.go(")
+               || line.startsWith("bot.wait(") || line.startsWith("bot.act(")
+               || line.startsWith("bot.screenshot(") || line.startsWith("Robot.step(")) {
+               continue;
+            }
+            add(issues, "source." + side + ".unparseable",
+               "the " + side + " Web source contains an unrecognized statement");
+            return null;
          }
          projection.matchCount++;
          Matcher equals = WEB_MATCH_EQUALS.matcher(line);

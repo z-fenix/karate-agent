@@ -50,8 +50,6 @@ public final class TechnicalValidationService {
       AutomationManifest.REQUIREMENTS_REVIEW_REQUIRED, AutomationManifest.INCONCLUSIVE);
    private static final List<String> CLASSIFICATION_KEYS =
       List.of("failureClass", "failureClassification", "classification");
-   private static final List<String> QUALIFIER_KEYS =
-      List.of("mockOnly", "oracleOnly", "modelOnly");
 
    /**
     * Context-free classification entry point retained for the required public API. It never
@@ -397,23 +395,7 @@ public final class TechnicalValidationService {
    }
 
    private static String qualifier(Map<String, Object> attributes) {
-      for (String key : QUALIFIER_KEYS) {
-         Object value = attributes.get(key);
-         if (Boolean.TRUE.equals(value)
-            || (value instanceof String text && "true".equalsIgnoreCase(text.trim()))) {
-            return key;
-         }
-      }
-      Object declared = attributes.get("evidenceQualifier");
-      if (declared instanceof String text && !text.isBlank()) {
-         String normalized = text.trim();
-         for (String key : QUALIFIER_KEYS) {
-            if (key.equalsIgnoreCase(normalized)) {
-               return key;
-            }
-         }
-      }
-      return "";
+      return RunQualifiers.qualifier(attributes);
    }
 
    private static String classification(Map<String, Object> attributes) {

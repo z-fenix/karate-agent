@@ -100,11 +100,15 @@ public final class RepairProductionFixtures {
    }
 
    public static RepairContext context(RestSetup setup) {
+      return context(setup, setup.source());
+   }
+
+   public static RepairContext context(RestSetup setup, String beforeSource) {
       return new RepairContext(setup.testCase().caseId(), SCRIPT_REF,
          RepairContext.REST_API, "authoring", FailureClassification.AUTOMATION_DEFECT,
          List.of("USR-001-main"), RunFixtures.REST_ASSERTIONS,
          setup.testCase().metadataStrings("requirementCriteria"),
-         AutomationManifest.caseDigest(setup.testCase()), Sha256.a(setup.source()
+         AutomationManifest.caseDigest(setup.testCase()), Sha256.a(beforeSource
             .getBytes(StandardCharsets.UTF_8)), loopbackPolicy());
    }
 

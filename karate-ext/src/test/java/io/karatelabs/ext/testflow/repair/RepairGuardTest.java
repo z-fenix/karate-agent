@@ -79,6 +79,34 @@ public class RepairGuardTest {
    }
 
    @Test
+   public void webTitleCaseIdDeletionOrChangeIsRejected() {
+      byte[] deleted = RepairFixtures.text(
+         io.karatelabs.ext.testflow.automation.web.WebFixtures.directCheckSource()
+            .replace("// @title: WEB-001 订单详情\n", ""));
+      assertTrue(codes(guard.validate(RepairFixtures.webContext(),
+         RepairFixtures.webBefore(), deleted)).contains("case-id.changed"));
+
+      byte[] changed = RepairFixtures.text(
+         io.karatelabs.ext.testflow.automation.web.WebFixtures.directCheckSource()
+            .replace("WEB-001 订单详情", "WEB-999 订单详情"));
+      assertTrue(codes(guard.validate(RepairFixtures.webContext(),
+         RepairFixtures.webBefore(), changed)).contains("case-id.changed"));
+   }
+
+   @Test
+   public void webInvalidUtf8OrUnrecognizedStatementIsRejected() {
+      byte[] invalidUtf8 = new byte[]{(byte) 0x2F, (byte) 0x2F, (byte) 0xC3, (byte) 0x28};
+      assertTrue(codes(guard.validate(RepairFixtures.webContext(),
+         RepairFixtures.webBefore(), invalidUtf8)).contains("source.after.unparseable"));
+
+      byte[] unknown = RepairFixtures.text(
+         io.karatelabs.ext.testflow.automation.web.WebFixtures.directCheckSource()
+            + "var unexpected = 1;\n");
+      assertTrue(codes(guard.validate(RepairFixtures.webContext(),
+         RepairFixtures.webBefore(), unknown)).contains("source.after.unparseable"));
+   }
+
+   @Test
    public void weakeningDiffAlsoFlagsLoosenedAssertions() {
       List<String> codes = codes(guard.validate(RepairFixtures.context(),
          RepairFixtures.before(), RepairFixtures.afterWeakeningAssertionAndReq()));

@@ -323,9 +323,11 @@ public final class FormalExecutionService {
             }
             List<String> linkedIssues = new ArrayList<>(link.issues());
             linkedIssues.addAll(runIssues);
+            boolean runIncomplete = !linkedIssues.isEmpty() || !link.observed()
+               || !evidence.realRun();
             runs.add(new FormalRunBatch.FormalRun(testCase.caseId(), unit.scriptRef(),
                unit.eligibility(), record, evidence, link.evidenceRef(), link.observed(),
-               token != null, confirmationState(token, record), linkedIssues));
+               token != null, confirmationState(token, record), linkedIssues, runIncomplete));
 
             if (evidence.realRun() && RunEvidence.ORIGIN_FORMAL.equals(evidence.origin())) {
                scenarioIds.addAll(evidence.selectedScenarioStableIds());
@@ -334,10 +336,14 @@ public final class FormalExecutionService {
          }
       }
 
+      boolean batchIncomplete = !issues.isEmpty()
+         || eligibility.blocked() + runtimeBlocked > 0
+         || eligibility.unimplemented() > 0
+         || runs.stream().anyMatch(FormalRunBatch.FormalRun::incomplete);
       FormalRunBatch batch = new FormalRunBatch(FormalRunBatch.SCHEMA, batchId,
          FormalRunBatch.RUN_TYPE, runs, eligibility.approvedCases(), runs.size(),
          eligibility.blocked() + runtimeBlocked, eligibility.unimplemented(),
-         scenarioIds.size(), stepCount, eligibility.approvedCases(), issues);
+         scenarioIds.size(), stepCount, eligibility.approvedCases(), issues, batchIncomplete);
       persistBatch(workspace, batch);
       return batch;
    }
@@ -509,6 +515,7 @@ public final class FormalExecutionService {
       document.put("scenarioCount", batch.scenarioCount());
       document.put("stepCount", batch.stepCount());
       document.put("uniqueCaseCount", batch.uniqueCaseCount());
+      document.put("incomplete", batch.incomplete());
       List<Map<String, Object>> runs = new ArrayList<>();
       for (FormalRunBatch.FormalRun run : batch.runs()) {
          Map<String, Object> value = new LinkedHashMap<>();
@@ -523,6 +530,7 @@ public final class FormalExecutionService {
          value.put("confirmationState", run.confirmationState());
          value.put("evidenceRef", run.evidenceRef());
          value.put("issues", run.issues());
+         value.put("incomplete", run.incomplete());
          runs.add(value);
       }
       document.put("runs", runs);

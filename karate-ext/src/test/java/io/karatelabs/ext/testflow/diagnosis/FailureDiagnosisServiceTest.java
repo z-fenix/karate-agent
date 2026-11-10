@@ -68,6 +68,19 @@ public class FailureDiagnosisServiceTest {
    }
 
    @Test
+   public void stringAndEvidenceQualifierFormsAlsoStayInconclusive() {
+      FailureAnalysis stringQualified = diagnosis.diagnose(
+         DiagnosisFixtures.stringQualifiedProductRed());
+      assertEquals(FailureClassification.INCONCLUSIVE, stringQualified.classification());
+      assertTrue(stringQualified.missingEvidence().contains("evidence.qualifier.mockOnly"));
+
+      FailureAnalysis declared = diagnosis.diagnose(
+         DiagnosisFixtures.evidenceQualifierProductRed());
+      assertEquals(FailureClassification.INCONCLUSIVE, declared.classification());
+      assertTrue(declared.missingEvidence().contains("evidence.qualifier.modelOnly"));
+   }
+
+   @Test
    public void failedAssertionMustBeApprovedAndGenuinelyMismatched() {
       assertEquals(FailureClassification.INCONCLUSIVE,
          diagnosis.diagnose(DiagnosisFixtures.missingApprovedAssertion()).classification());

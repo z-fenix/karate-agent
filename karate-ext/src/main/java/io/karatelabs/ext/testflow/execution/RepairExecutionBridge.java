@@ -45,14 +45,13 @@ public final class RepairExecutionBridge {
    public static RunEvidence authoringValidation(Workspace workspace, CanonicalCase approvedCase,
                                                  AutomationManifest manifest,
                                                  CaseApprovalRequest.ExecutionPolicy policy,
-                                                 String configVersion, Map<String, String> props,
-                                                 WebDriverSessionProvider webProvider) {
+                                                 String configVersion, Map<String, String> props) {
       Objects.requireNonNull(workspace, "workspace");
       Objects.requireNonNull(approvedCase, "approvedCase");
       Objects.requireNonNull(manifest, "manifest");
       Objects.requireNonNull(policy, "policy");
       if (manifest.scriptRef().endsWith(".js")) {
-         return webAuthoringValidation(workspace, approvedCase, manifest, policy, webProvider);
+         return webAuthoringValidation(workspace, approvedCase, manifest, policy);
       }
       return restAuthoringValidation(workspace, approvedCase, manifest, policy, configVersion,
          props == null ? Map.of() : props);
@@ -95,10 +94,8 @@ public final class RepairExecutionBridge {
    private static RunEvidence webAuthoringValidation(Workspace workspace,
                                                      CanonicalCase approvedCase,
                                                      AutomationManifest manifest,
-                                                     CaseApprovalRequest.ExecutionPolicy policy,
-                                                     WebDriverSessionProvider webProvider) {
-      WebDriverSessionProvider provider = webProvider == null
-         ? WebDriverSessionProvider.robot() : webProvider;
+                                                     CaseApprovalRequest.ExecutionPolicy policy) {
+      WebDriverSessionProvider provider = WebDriverSessionProvider.robot();
       Path projectRoot = workspace.projectRoot();
       String runId = "repair-authoring-web-" + UUID.randomUUID().toString().substring(0, 8);
       WebDriverSession session = provider.open(projectRoot, runId);
@@ -124,14 +121,11 @@ public final class RepairExecutionBridge {
     */
    public static FormalRunBatch formalSuite(Workspace workspace,
                                             List<AutomationManifest> manifests,
-                                            String configVersion, Map<String, String> props,
-                                            WebDriverSessionProvider webProvider) {
+                                            String configVersion, Map<String, String> props) {
       Objects.requireNonNull(workspace, "workspace");
       List<AutomationManifest> copy = new ArrayList<>(
          Objects.requireNonNull(manifests, "manifests"));
-      WebDriverSessionProvider provider = webProvider == null
-         ? WebDriverSessionProvider.robot() : webProvider;
-      return FormalExecutionService.at(workspace.projectRoot(), provider)
+      return FormalExecutionService.at(workspace.projectRoot())
          .execute(ExecutionRequest.builder()
             .workspace(workspace)
             .manifests(copy)

@@ -5,7 +5,6 @@ import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.max.apitest.FeatureSource;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.automation.api.ApiTechnicalReviewGate;
-import io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.ValidationIssue;
 import io.karatelabs.ext.testflow.core.Workspace;
@@ -15,6 +14,7 @@ import io.karatelabs.ext.testflow.execution.FormalRunBatch;
 import io.karatelabs.ext.testflow.execution.KarateRunGateway;
 import io.karatelabs.ext.testflow.execution.RepairExecutionBridge;
 import io.karatelabs.ext.testflow.execution.RunEvidence;
+import io.karatelabs.ext.testflow.execution.RunQualifiers;
 import io.karatelabs.ext.testflow.execution.StaticEligibility;
 import io.karatelabs.ext.testflow.execution.StaticEligibilityService;
 import java.io.IOException;
@@ -54,34 +54,32 @@ public final class BoundedRepairService {
 
    public static final String ATTEMPT_SCHEMA = "karate-test-flow-repair-attempt/v1";
    public static final String COMPLETION_SCHEMA = "karate-test-flow-repair-completion/v1";
+   public static final String BUDGET_SCHEMA = "karate-test-flow-repair-budget/v1";
 
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
    private static final String DIRECTORY = "analyses/repairs";
-   private static final List<String> QUALIFIER_KEYS =
-      List.of("mockOnly", "oracleOnly", "modelOnly");
+   private static final String BUDGET_DIRECTORY = "analyses/repair-budgets";
+   private static final Set<String> DESKTOP_PROVIDERS =
+      Set.of("cdp", "w3c", "chrome", "chromium", "desktop");
 
    private final Workspace workspace;
    private final RepairGuard guard;
-   private final WebDriverSessionProvider webProvider;
+   private final Runnable afterReservationHook;
 
    public BoundedRepairService(Workspace workspace) {
-      this(workspace, new RepairGuard(), WebDriverSessionProvider.robot());
-   }
-
-   /** Controlled-driver seam for production-wiring tests; production uses the robot provider. */
-   public BoundedRepairService(Workspace workspace, WebDriverSessionProvider webProvider) {
-      this(workspace, new RepairGuard(), webProvider);
+      this(workspace, new RepairGuard(), () -> { });
    }
 
    BoundedRepairService(Workspace workspace, RepairGuard guard) {
-      this(workspace, guard, WebDriverSessionProvider.robot());
+      this(workspace, guard, () -> { });
    }
 
-   BoundedRepairService(Workspace workspace, RepairGuard guard,
-                        WebDriverSessionProvider webProvider) {
+   /** Test-only deterministic contention hook; never exposed through a production constructor. */
+   BoundedRepairService(Workspace workspace, RepairGuard guard, Runnable afterReservationHook) {
       this.workspace = Objects.requireNonNull(workspace, "workspace");
       this.guard = Objects.requireNonNull(guard, "guard");
-      this.webProvider = Objects.requireNonNull(webProvider, "webProvider");
+      this.afterReservationHook = Objects.requireNonNull(afterReservationHook,
+         "afterReservationHook");
    }
 
    /** Durable consumed-attempt count for observability and deterministic contention tests. */
@@ -107,8 +105,16 @@ public final class BoundedRepairService {
             "repair attempt id was already used: " + request.attemptId());
       }
 
-      int limit = context.maxRepairs();
+      List<ValidationIssue> ceilingIssues = new ArrayList<>();
+      int limit = approvedLimit(context, ceilingIssues);
       int used = usedAttempts(context);
+      if (!ceilingIssues.isEmpty()) {
+         RepairResult rejected = result(request, RepairResult.DECISION_REJECTED, false, false,
+            ceilingIssues, used, limit, Math.max(0, limit - used), List.of(), List.of(), "",
+            "");
+         persistAttempt(request, attemptRef, rejected, false);
+         return rejected;
+      }
       if (context.diagnosis() != FailureClassification.AUTOMATION_DEFECT) {
          RepairResult rejected = result(request, RepairResult.DECISION_REJECTED, false, false,
             List.of(ValidationIssue.of("diagnosis.not-repairable",
@@ -130,6 +136,7 @@ public final class BoundedRepairService {
          persistAttempt(request, attemptRef, rejected, false);
          throw exceeded;
       }
+      afterReservationHook.run();
 
       List<ValidationIssue> issues = new ArrayList<>(
          guard.validate(context, request.before(), request.after()));
@@ -189,7 +196,7 @@ public final class BoundedRepairService {
       String validationStatus = "";
       try {
          authoringEvidence = RepairExecutionBridge.authoringValidation(workspace, approvedCase,
-            plan.manifest(), context.executionPolicy(), configVersion, props, webProvider);
+            plan.manifest(), context.executionPolicy(), configVersion, props);
          RunEvidence evidence = authoringEvidence;
          locked(() -> {
             workspace.replaceAtomic(plan.manifest().evidenceRef(),
@@ -224,10 +231,7 @@ public final class BoundedRepairService {
          RepairResult failed = completionResult(context, attemptId, plan.attempt(),
             RepairResult.DECISION_COMPLETION_REJECTED, false, issues, validationStatus, "",
             "", null, false, List.of());
-         return locked(() -> {
-            persistCompletion(context, attemptId, failed);
-            return failed;
-         });
+         return locked(() -> finalizeCompletion(context, attemptId, plan, failed));
       }
 
       AutomationManifest formalManifest = plan.manifest()
@@ -240,17 +244,14 @@ public final class BoundedRepairService {
       FormalRunBatch batch;
       try {
          batch = RepairExecutionBridge.formalSuite(workspace, formalManifests, configVersion,
-            props, webProvider);
+            props);
       } catch (RuntimeException e) {
          addIfAbsent(issues, "formal-execution.failed",
             "Task 5 formal execution failed: " + message(e));
          RepairResult failed = completionResult(context, attemptId, plan.attempt(),
             RepairResult.DECISION_COMPLETION_REJECTED, false, issues, validationStatus, "",
             "", null, false, List.of());
-         return locked(() -> {
-            persistCompletion(context, attemptId, failed);
-            return failed;
-         });
+         return locked(() -> finalizeCompletion(context, attemptId, plan, failed));
       }
 
       String formalRunId = "";
@@ -279,49 +280,18 @@ public final class BoundedRepairService {
       } else {
          formalRunId = repaired.runId();
          formalTerminal = repaired.terminalStatus();
-         if (!RunEvidence.ORIGIN_FORMAL.equals(repaired.evidence().origin())) {
-            addIfAbsent(issues, "formal-evidence.origin",
-               "formal evidence must be a formal-origin run");
-         }
-         if (!plan.attempt().afterSourceDigest()
-            .equals(repaired.evidence().sourceDigest())) {
-            addIfAbsent(issues, "formal-evidence.source-digest",
-               "formal evidence is not for the repaired source digest");
-         }
-         if (!context.approvedCaseDigest()
-            .equals(repaired.evidence().approvedCaseDigest())) {
-            addIfAbsent(issues, "formal-evidence.approved-case",
-               "formal evidence is not for the current approved case");
-         }
-         if (!repaired.evidence().realRun()) {
-            addIfAbsent(issues, "formal-evidence.not-real",
-               "formal evidence must be settled, clean-reset, non-dry and non-simulated");
-         }
-         if (repaired.evidence().modelInvoked()) {
-            addIfAbsent(issues, "formal-evidence.model",
-               "model-invoked evidence cannot be formal SUT evidence");
+         for (ValidationIssue issue : formalEvidenceIssues(repaired,
+            plan.attempt().afterSourceDigest(), context.approvedCaseDigest(),
+            plan.manifest().scriptRef().endsWith(".js"),
+            approvedCase.metadataText("target"))) {
+            addIfAbsent(issues, issue.code(), issue.message());
          }
       }
 
-      boolean regressionIncomplete = batch.blocked() > 0 || batch.unimplemented() > 0
-         || batch.issues().stream().anyMatch(BoundedRepairService::flaky);
-      List<String> disclosures = new ArrayList<>();
-      if (batch.blocked() > 0) {
-         disclosures.add("INCOMPLETE: " + batch.blocked()
-            + " approved case(s) blocked in the eligible-suite regression");
-      }
-      if (batch.unimplemented() > 0) {
-         disclosures.add("INCOMPLETE: " + batch.unimplemented()
-            + " approved case(s) unimplemented in the eligible-suite regression");
-      }
-      for (String issue : batch.issues()) {
-         if (flaky(issue)) {
-            String value = "flaky/incomplete: " + issue;
-            if (!disclosures.contains(value)) {
-               disclosures.add(value);
-            }
-         }
-      }
+      boolean regressionIncomplete = batch.incomplete() || batch.blocked() > 0
+         || batch.unimplemented() > 0
+         || batch.runs().stream().anyMatch(FormalRunBatch.FormalRun::incomplete);
+      List<String> disclosures = incompleteDisclosures(batch);
 
       boolean complete = issues.isEmpty();
       RepairResult result = completionResult(context, attemptId, plan.attempt(),
@@ -329,10 +299,7 @@ public final class BoundedRepairService {
             : RepairResult.DECISION_COMPLETION_REJECTED,
          complete, issues, validationStatus, formalRunId, formalTerminal, batch,
          regressionIncomplete, List.copyOf(disclosures));
-      return locked(() -> {
-         persistCompletion(context, attemptId, result);
-         return result;
-      });
+      return locked(() -> finalizeCompletion(context, attemptId, plan, result));
    }
 
    private CompletionPlan prepareCompletion(RepairContext context, String attemptId,
@@ -342,10 +309,6 @@ public final class BoundedRepairService {
       if (!attempt.accepted()) {
          throw new IllegalStateException(
             "repair attempt " + attemptId + " was not accepted and cannot be completed");
-      }
-      RepairResult existing = persistedCompletion(context, attemptId, attempt);
-      if (existing != null && existing.complete()) {
-         return new CompletionPlan(attempt, null, List.of(), existing);
       }
       List<ValidationIssue> issues = new ArrayList<>();
       if (approvedCase == null) {
@@ -364,6 +327,28 @@ public final class BoundedRepairService {
       } else if (!context.approvedCaseDigest().equals(manifest.approvedCaseDigest())) {
          addIfAbsent(issues, "manifest.approved-case",
             "the manifest is not bound to the current approved case digest");
+      }
+      byte[] current = manifest == null ? null : currentSource(manifest);
+      String currentDigest = current == null ? "" : Sha256.a(current);
+      RepairResult existing = persistedCompletion(context, attemptId, attempt);
+      if (issues.isEmpty() && existing != null && existing.complete()) {
+         // Cached completion is rechecked against the current approved case and source; a newer
+         // completed repair must make the old cached result fail closed.
+         if (!attempt.afterSourceDigest().equals(currentDigest)) {
+            addIfAbsent(issues, "source.current.changed",
+               "the current source no longer matches this completed repair");
+         } else {
+            return new CompletionPlan(attempt, null, List.of(), existing);
+         }
+      }
+      if (issues.isEmpty()) {
+         if (current == null) {
+            addIfAbsent(issues, "source.current.missing",
+               "the current saved source is missing");
+         } else if (!attempt.beforeSourceDigest().equals(currentDigest)) {
+            addIfAbsent(issues, "source.current.changed",
+               "the current saved source is not this attempt's before/after source");
+         }
       }
       byte[] afterBytes = acceptedSource(context, attemptId);
       if (afterBytes == null) {
@@ -415,6 +400,45 @@ public final class BoundedRepairService {
       } catch (IOException e) {
          throw new UncheckedIOException("cannot read the accepted repaired source", e);
       }
+   }
+
+   private byte[] currentSource(AutomationManifest manifest) {
+      if (manifest == null || manifest.scriptRef().isBlank()) {
+         return null;
+      }
+      Path path = workspace.resolve(manifest.scriptRef());
+      if (!Files.isRegularFile(path)) {
+         return null;
+      }
+      try {
+         return Files.readAllBytes(path);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read the current saved source", e);
+      }
+   }
+
+   /**
+    * Revalidates source order under the final flow lock. A concurrent/later completion that saved
+    * another attempt's source makes this result fail closed instead of overwriting the newer
+    * source or returning a stale completed result.
+    */
+   private RepairResult finalizeCompletion(RepairContext context, String attemptId,
+                                           CompletionPlan plan, RepairResult result) {
+      byte[] current = currentSource(plan.manifest());
+      String digest = current == null ? "" : Sha256.a(current);
+      if (!plan.attempt().afterSourceDigest().equals(digest)) {
+         List<ValidationIssue> issues = new ArrayList<>(result.issues());
+         addIfAbsent(issues, "completion.superseded",
+            "another accepted repair superseded this completion's saved source");
+         RepairResult rejected = completionResult(context, attemptId, plan.attempt(),
+            RepairResult.DECISION_COMPLETION_REJECTED, false, issues,
+            result.validationStatus(), "", result.formalTerminalStatus(), null,
+            result.regressionIncomplete(), result.disclosures());
+         persistCompletion(context, attemptId, rejected);
+         return rejected;
+      }
+      persistCompletion(context, attemptId, result);
+      return result;
    }
 
    private RepairResult persistedCompletion(RepairContext context, String attemptId,
@@ -508,6 +532,49 @@ public final class BoundedRepairService {
    }
 
    // ---- durable attempt storage ----
+
+   /**
+    * Pins the approved effective ceiling on the first attempt and rejects any later context that
+    * tries to raise it. The ceiling is part of the durable script key, not a per-call value.
+    */
+   private int approvedLimit(RepairContext context, List<ValidationIssue> issues) {
+      Path path = workspace.resolve(budgetRef(context));
+      if (Files.isRegularFile(path)) {
+         Object parsed;
+         try {
+            parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
+         } catch (Exception e) {
+            addIfAbsent(issues, "budget.ceiling.invalid",
+               "the durable repair budget ceiling cannot be read");
+            return 0;
+         }
+         int pinned = parsed instanceof Map<?, ?> map ? intValue(map.get("maxRepairs")) : -1;
+         if (pinned < 0) {
+            addIfAbsent(issues, "budget.ceiling.invalid",
+               "the durable repair budget ceiling is invalid");
+            return 0;
+         }
+         if (pinned != context.maxRepairs()) {
+            addIfAbsent(issues, "budget.ceiling.mismatch",
+               "a later repair context cannot change the approved total repair ceiling");
+         }
+         return Math.max(0, pinned);
+      }
+      int limit = context.maxRepairs();
+      Map<String, Object> document = new LinkedHashMap<>();
+      document.put("schema", BUDGET_SCHEMA);
+      document.put("caseId", context.caseId());
+      document.put("scriptRef", context.scriptRef());
+      document.put("maxRepairs", limit);
+      write(budgetRef(context), document);
+      return limit;
+   }
+
+   private String budgetRef(RepairContext context) {
+      return BUDGET_DIRECTORY + "/" + safe(context.caseId()) + "-"
+         + Sha256.a(scriptKey(context).getBytes(StandardCharsets.UTF_8)).substring(0, 16)
+         + ".json";
+   }
 
    private void persistAttempt(RepairRequest request, String attemptRef, RepairResult result,
                                boolean budgetConsumed) {
@@ -683,7 +750,8 @@ public final class BoundedRepairService {
          if (issue.path() != null) {
             value.put("path", issue.path());
          }
-         value.put("message", issue.message());
+         // Persist only the safe code/path; detailed messages may contain source fragments or
+         // exception text. The in-memory RepairResult still carries the detailed message.
          values.add(value);
       }
       return values;
@@ -697,9 +765,10 @@ public final class BoundedRepairService {
                String code = text(map.get("code"));
                String message = text(map.get("message"));
                String path = text(map.get("path"));
-               if (!code.isBlank() && !message.isBlank()) {
-                  values.add(path.isBlank() ? ValidationIssue.of(code, message)
-                     : ValidationIssue.at(code, path, message));
+               if (!code.isBlank()) {
+                  String safeMessage = message.isBlank() ? code : message;
+                  values.add(path.isBlank() ? ValidationIssue.of(code, safeMessage)
+                     : ValidationIssue.at(code, path, safeMessage));
                }
             }
          }
@@ -725,30 +794,131 @@ public final class BoundedRepairService {
          ? (throwable == null ? "unknown" : throwable.getClass().getSimpleName()) : message;
    }
 
-   private static String qualifier(Map<String, Object> attributes) {
-      for (String key : QUALIFIER_KEYS) {
-         if (Boolean.TRUE.equals(attributes.get(key))) {
-            return key;
-         }
+   /**
+    * Structured formal-evidence completion gate. Mirrors the required channel proof: terminal
+    * passed/failed, formal origin, exact source/case identity, real settled evidence, explicit
+    * target/provider/navigation/reached URL, channel-appropriate provider/target, and no
+    * mock/model/oracle qualifier in either boolean or string form.
+    */
+   static List<ValidationIssue> formalEvidenceIssues(FormalRunBatch.FormalRun repaired,
+                                                     String afterSourceDigest,
+                                                     String approvedCaseDigest,
+                                                     boolean web, String approvedTarget) {
+      List<ValidationIssue> issues = new ArrayList<>();
+      RunEvidence evidence = repaired.evidence();
+      String terminal = repaired.terminalStatus();
+      if (!RunEvidence.STATUS_PASSED.equals(terminal)
+         && !RunEvidence.STATUS_FAILED.equals(terminal)) {
+         addIfAbsent(issues, "formal-evidence.nonterminal",
+            "completion requires a terminal passed/failed formal result");
       }
-      return null;
+      if (!RunEvidence.ORIGIN_FORMAL.equals(evidence.origin())) {
+         addIfAbsent(issues, "formal-evidence.origin",
+            "formal evidence must be a formal-origin run");
+      }
+      if (!afterSourceDigest.equals(evidence.sourceDigest())) {
+         addIfAbsent(issues, "formal-evidence.source-digest",
+            "formal evidence is not for the repaired source digest");
+      }
+      if (!approvedCaseDigest.equals(evidence.approvedCaseDigest())) {
+         addIfAbsent(issues, "formal-evidence.approved-case",
+            "formal evidence is not for the current approved case");
+      }
+      if (!evidence.realRun()) {
+         addIfAbsent(issues, "formal-evidence.not-real",
+            "formal evidence must be settled, clean-reset, non-dry and non-simulated");
+      }
+      if (evidence.modelInvoked()) {
+         addIfAbsent(issues, "formal-evidence.model",
+            "model-invoked evidence cannot be formal SUT evidence");
+      }
+      if (!terminal.equals(evidence.terminalStatus())) {
+         addIfAbsent(issues, "formal-evidence.terminal-status",
+            "the formal record and evidence terminal states disagree");
+      }
+      RunEvidence.TargetEvidence target = evidence.target();
+      if (target.environment().isBlank() || target.provider().isBlank()) {
+         addIfAbsent(issues, "formal-evidence.target-provider",
+            "formal evidence needs explicit target/provider provenance");
+      }
+      if (!target.navigationReached()) {
+         addIfAbsent(issues, "formal-evidence.navigation",
+            "formal evidence never reached the approved target");
+      }
+      if (target.url().isBlank() || !target.url().equals(target.reachedUrl())) {
+         addIfAbsent(issues, "formal-evidence.reached-url",
+            "formal evidence target and reached URL must be explicit and equal");
+      }
+      if (web) {
+         if (!DESKTOP_PROVIDERS.contains(target.provider().toLowerCase(Locale.ROOT))) {
+            addIfAbsent(issues, "formal-evidence.provider",
+               "desktop Web formal evidence needs a CDP/W3C provider");
+         }
+         String expected = approvedTarget == null ? "" : approvedTarget.trim();
+         if (expected.isEmpty() || !expected.equals(target.url())) {
+            addIfAbsent(issues, "formal-evidence.target",
+               "Web formal evidence is not for the approved target");
+         }
+      } else if (!"rest".equalsIgnoreCase(target.provider())) {
+         addIfAbsent(issues, "formal-evidence.provider",
+            "REST formal evidence needs the real REST provider");
+      }
+      String qualifier = RunQualifiers.qualifier(evidence.attributes());
+      if (!qualifier.isEmpty()) {
+         addIfAbsent(issues, "formal-evidence.qualifier." + qualifier,
+            "mock/model/oracle-only formal evidence cannot complete a repair");
+      }
+      return List.copyOf(issues);
    }
 
-   private static boolean flaky(String issue) {
-      String value = issue == null ? "" : issue.toLowerCase(Locale.ROOT);
-      return value.contains("flaky") || value.contains("incomplete");
-   }
-
-   private static boolean blank(List<String> values) {
-      if (values == null || values.isEmpty()) {
-         return true;
+   /**
+    * Discloses every nonempty regression batch and per-run issue, plus blocked/unimplemented
+    * denominators. Issue labels use only the safe code prefix; exception/source text is never
+    * copied into persisted disclosures.
+    */
+   static List<String> incompleteDisclosures(FormalRunBatch batch) {
+      List<String> disclosures = new ArrayList<>();
+      if (batch.blocked() > 0) {
+         disclosures.add("INCOMPLETE: " + batch.blocked()
+            + " approved case(s) blocked in the eligible-suite regression");
       }
-      for (String value : values) {
-         if (value != null && !value.isBlank()) {
-            return false;
+      if (batch.unimplemented() > 0) {
+         disclosures.add("INCOMPLETE: " + batch.unimplemented()
+            + " approved case(s) unimplemented in the eligible-suite regression");
+      }
+      for (String issue : batch.issues()) {
+         addDisclosure(disclosures, "INCOMPLETE: " + safeIssueLabel(issue));
+      }
+      for (FormalRunBatch.FormalRun run : batch.runs()) {
+         for (String issue : run.issues()) {
+            addDisclosure(disclosures, "INCOMPLETE: " + safeIssueLabel(issue));
+         }
+         if (run.incomplete() && run.issues().isEmpty()) {
+            addDisclosure(disclosures, "INCOMPLETE: formal run "
+               + safeRunId(run.runId()) + " evidence incomplete");
          }
       }
-      return true;
+      return List.copyOf(disclosures);
+   }
+
+   private static void addDisclosure(List<String> disclosures, String value) {
+      if (!disclosures.contains(value)) {
+         disclosures.add(value);
+      }
+   }
+
+   private static String safeIssueLabel(String issue) {
+      if (issue == null || issue.isBlank()) {
+         return "unrecognized-issue";
+      }
+      int colon = issue.indexOf(':');
+      String code = colon < 0 ? issue : issue.substring(0, colon);
+      return code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}") ? code : "unrecognized-issue";
+   }
+
+   private static String safeRunId(String runId) {
+      return runId != null && runId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+         ? runId : "run";
    }
 
    private static int intValue(Object value) {

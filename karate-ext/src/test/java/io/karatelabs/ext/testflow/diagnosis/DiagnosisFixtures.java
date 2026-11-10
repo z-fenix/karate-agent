@@ -97,6 +97,22 @@ public final class DiagnosisFixtures {
          "sut-bug", List.of("assertion-failure"), productCorroboration());
    }
 
+   public static DiagnosisRequest stringQualifiedProductRed() {
+      return request(DiagnosisRequest.PHASE_FORMAL,
+         failedRun(RunEvidence.ORIGIN_FORMAL, "formal", "formal-run-string-mock",
+            targetReached(), List.of(failedAssertion("0", "500")),
+            Map.of("mockOnly", "true")),
+         "sut-bug", List.of("assertion-failure"), productCorroboration());
+   }
+
+   public static DiagnosisRequest evidenceQualifierProductRed() {
+      return request(DiagnosisRequest.PHASE_FORMAL,
+         failedRun(RunEvidence.ORIGIN_FORMAL, "formal", "formal-run-declared-model",
+            targetReached(), List.of(failedAssertion("0", "500")),
+            Map.of("evidenceQualifier", "modelOnly")),
+         "sut-bug", List.of("assertion-failure"), productCorroboration());
+   }
+
    public static DiagnosisRequest missingApprovedAssertion() {
       return request(DiagnosisRequest.PHASE_FORMAL,
          failedRun(RunEvidence.ORIGIN_FORMAL, "formal", "formal-run-unapproved",

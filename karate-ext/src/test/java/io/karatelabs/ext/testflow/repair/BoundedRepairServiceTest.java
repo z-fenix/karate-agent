@@ -4,7 +4,11 @@ import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.automation.api.ApiFixtures;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.core.ValidationIssue;
 import io.karatelabs.ext.testflow.diagnosis.FailureClassification;
+import io.karatelabs.ext.testflow.execution.FormalRunBatch;
+import io.karatelabs.ext.testflow.execution.RunEvidence;
+import io.karatelabs.ext.testflow.execution.RunRecord;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -178,22 +182,19 @@ public class BoundedRepairServiceTest {
       CountDownLatch ready = new CountDownLatch(2);
       CountDownLatch start = new CountDownLatch(1);
       CyclicBarrier overlap = new CyclicBarrier(2);
-      RepairGuard blocking = new RepairGuard() {
-         @Override
-         public List<io.karatelabs.ext.testflow.core.ValidationIssue> validate(
-            RepairContext value, byte[] before, byte[] after) {
-            try {
-               // The barrier forces both pre-fix callers past the budget scan; the flow lock
-               // added by the fix serializes them so only one reaches this method.
-               overlap.await(500, TimeUnit.MILLISECONDS);
-            } catch (Exception ignored) {
-               Thread.currentThread().interrupt();
-            }
-            return super.validate(value, before, after);
+      Runnable afterReservation = () -> {
+         try {
+            // The barrier forces both pre-fix callers past the budget scan; the flow lock added
+            // by the fix serializes them so only one caller reaches this hook.
+            overlap.await(500, TimeUnit.MILLISECONDS);
+         } catch (Exception ignored) {
+            Thread.currentThread().interrupt();
          }
       };
-      BoundedRepairService first = new BoundedRepairService(workspace, blocking);
-      BoundedRepairService second = new BoundedRepairService(workspace, blocking);
+      BoundedRepairService first = new BoundedRepairService(workspace, new RepairGuard(),
+         afterReservation);
+      BoundedRepairService second = new BoundedRepairService(workspace, new RepairGuard(),
+         afterReservation);
       ExecutorService pool = Executors.newFixedThreadPool(2);
       try {
          Callable<Object> one = () -> {
@@ -368,8 +369,165 @@ public class BoundedRepairServiceTest {
       }
    }
 
-   // ---- helpers ----
+   @Test
+   public void laterCallerCannotRaiseDurableCeiling() {
+      install();
+      RepairContext approved = RepairFixtures.contextWithPolicy(2);
+      assertTrue(repairs.repair(request("ceiling-1", approved, repairSetup("setup-a"))).accepted());
+      assertTrue(repairs.repair(request("ceiling-2", approved, repairSetup("setup-b"))).accepted());
 
+      BoundedRepairService restarted = new BoundedRepairService(workspace);
+      RepairContext raised = RepairFixtures.contextWithPolicy(3);
+      RepairResult rejected = restarted.repair(request("ceiling-3", raised,
+         repairSetup("setup-c")));
+      assertFalse(rejected.accepted());
+      assertTrue(codes(rejected).contains("budget.ceiling.mismatch"));
+      assertEquals(2, rejected.repairsLimit());
+      assertEquals(2, rejected.repairsUsed());
+      assertEquals(2, restarted.usedRepairs(approved));
+      assertTrue(Files.exists(workspace.resolve(rejected.attemptRef())));
+      assertThrows(RepairBudgetExceededException.class,
+         () -> restarted.repair(request("ceiling-4", approved, repairSetup("setup-d"))));
+   }
+
+   @Test
+   public void formalEvidenceMustBeTerminalReachedAndUnqualified() {
+      String sourceDigest = "a".repeat(64);
+      String caseDigest = "b".repeat(64);
+      assertTrue(issueCodes(BoundedRepairService.formalEvidenceIssues(
+         formalRun("empty", Map.of(), target(true), List.of()), sourceDigest, caseDigest,
+         false, "")).contains("formal-evidence.nonterminal"));
+
+      List<String> unreached = issueCodes(BoundedRepairService.formalEvidenceIssues(
+         formalRun("passed", Map.of(), target(false), List.of()), sourceDigest, caseDigest,
+         false, ""));
+      assertTrue(unreached.contains("formal-evidence.navigation"));
+      assertTrue(unreached.contains("formal-evidence.reached-url"));
+
+      assertTrue(issueCodes(BoundedRepairService.formalEvidenceIssues(
+         formalRun("passed", Map.of("mockOnly", "true"), target(true), List.of()),
+         sourceDigest, caseDigest, false, ""))
+         .contains("formal-evidence.qualifier.mockOnly"));
+      assertTrue(issueCodes(BoundedRepairService.formalEvidenceIssues(
+         formalRun("passed", Map.of("evidenceQualifier", "modelOnly"), target(true), List.of()),
+         sourceDigest, caseDigest, false, ""))
+         .contains("formal-evidence.qualifier.modelOnly"));
+   }
+
+   @Test
+   public void unreadableAndPerRunRegressionIssuesAreDisclosed() {
+      FormalRunBatch batch = new FormalRunBatch(FormalRunBatch.SCHEMA, "batch-1",
+         FormalRunBatch.RUN_TYPE, List.of(), 2, 2, 0, 0, 2, 2, 2,
+         List.of("evidence.unreadable:run-2"), true);
+      List<String> disclosures = BoundedRepairService.incompleteDisclosures(batch);
+      assertTrue(disclosures.contains("INCOMPLETE: evidence.unreadable"));
+      assertFalse("raw issue text must not be disclosed",
+         disclosures.toString().contains("run-2"));
+
+      FormalRunBatch.FormalRun run = formalRun("passed", Map.of(), target(true),
+         List.of("evidence.link:raw secret value"), true);
+      FormalRunBatch withRun = new FormalRunBatch(FormalRunBatch.SCHEMA, "batch-2",
+         FormalRunBatch.RUN_TYPE, List.of(run), 1, 1, 0, 0, 1, 1, 1, List.of(), true);
+      List<String> runDisclosures = BoundedRepairService.incompleteDisclosures(withRun);
+      assertTrue(runDisclosures.contains("INCOMPLETE: evidence.link"));
+      assertFalse(runDisclosures.toString().contains("raw secret"));
+   }
+
+   @Test
+   public void publicRepairApisCannotAcceptControlledProviders() {
+      for (java.lang.reflect.Constructor<?> constructor
+         : BoundedRepairService.class.getConstructors()) {
+         for (Class<?> parameter : constructor.getParameterTypes()) {
+            assertFalse("public constructor exposes a controlled driver provider",
+               io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider.class
+                  .isAssignableFrom(parameter));
+         }
+      }
+      for (java.lang.reflect.Method method : io.karatelabs.ext.testflow.execution
+         .RepairExecutionBridge.class.getMethods()) {
+         for (Class<?> parameter : method.getParameterTypes()) {
+            assertFalse("public bridge exposes a controlled driver provider",
+               io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider.class
+                  .isAssignableFrom(parameter));
+         }
+      }
+      assertTrue("the production guard must not be widened for tests",
+         java.lang.reflect.Modifier.isFinal(RepairGuard.class.getModifiers()));
+   }
+
+   @Test
+   public void persistedAttemptOmitsSourceFragments() {
+      install();
+      RepairResult rejected = repairs.repair(request("redact-1", RepairFixtures.context(),
+         RepairFixtures.afterWeakeningAssertionAndReq()));
+      String json = new String(read(workspace.resolve(rejected.attemptRef())),
+         java.nio.charset.StandardCharsets.UTF_8);
+      assertTrue(json.contains("approved-expectation.changed"));
+      assertFalse(json.contains("match response"));
+      assertFalse(json.contains("the check"));
+   }
+
+   @Test
+   public void outOfOrderCompletionCannotRevertNewerSource() throws Exception {
+      java.util.concurrent.atomic.AtomicInteger requests =
+         new java.util.concurrent.atomic.AtomicInteger();
+      com.sun.net.httpserver.HttpServer server = RepairProductionFixtures.server(requests,
+         RepairProductionFixtures.greenBody());
+      server.start();
+      try {
+         Path project = folder.newFolder("ordering").toPath();
+         RepairProductionFixtures.RestSetup setup = RepairProductionFixtures.installRest(project,
+            RepairProductionFixtures.target(server));
+         BoundedRepairService service = new BoundedRepairService(setup.workspace());
+         String aSource = RepairProductionFixtures.afterEnvironmentReference(setup.source());
+         String bSource = aSource + "# second environment reference\n";
+         byte[] afterA = RepairFixtures.text(aSource);
+         byte[] afterB = RepairFixtures.text(bSource);
+         RepairContext contextA = RepairProductionFixtures.context(setup);
+         RepairContext contextB = RepairProductionFixtures.context(setup, aSource);
+
+         assertTrue(service.repair(request("order-A", contextA,
+            RepairFixtures.text(setup.source()), afterA)).accepted());
+         assertTrue(service.repair(request("order-B", contextB,
+            RepairFixtures.text(aSource), afterB)).accepted());
+
+         RepairResult bFirst = service.complete(contextB, "order-B", setup.testCase(),
+            List.of(setup.manifest()), "cfg-1", Map.of());
+         assertFalse(bFirst.complete());
+         assertTrue(codes(bFirst).contains("source.current.changed"));
+
+         RepairResult aDone = service.complete(contextA, "order-A", setup.testCase(),
+            List.of(setup.manifest()), "cfg-1", Map.of());
+         assertTrue(codes(aDone).toString(), aDone.complete());
+         assertArrayEquals(afterA,
+            Files.readAllBytes(setup.workspace().resolve(RepairProductionFixtures.SCRIPT_REF)));
+
+         RepairResult bDone = service.complete(contextB, "order-B", setup.testCase(),
+            List.of(setup.manifest()), "cfg-1", Map.of());
+         assertTrue(codes(bDone).toString(), bDone.complete());
+         assertArrayEquals(afterB,
+            Files.readAllBytes(setup.workspace().resolve(RepairProductionFixtures.SCRIPT_REF)));
+
+         RepairResult staleCached = service.complete(contextA, "order-A", setup.testCase(),
+            List.of(setup.manifest()), "cfg-1", Map.of());
+         assertFalse(staleCached.complete());
+         assertTrue(codes(staleCached).contains("source.current.changed"));
+
+         RepairContext staleCase = new RepairContext(contextA.caseId(), contextA.scriptRef(),
+            contextA.channelId(), contextA.phase(), contextA.diagnosis(),
+            contextA.approvedScenarioIds(), contextA.approvedAssertionIds(),
+            contextA.approvedRequirementCriteria(), "f".repeat(64), contextA.sourceDigest(),
+            contextA.executionPolicy());
+         RepairResult staleCaseResult = service.complete(staleCase, "order-A",
+            setup.testCase(), List.of(setup.manifest()), "cfg-1", Map.of());
+         assertFalse(staleCaseResult.complete());
+         assertTrue(codes(staleCaseResult).contains("approved-case.mismatch"));
+      } finally {
+         server.stop(0);
+      }
+   }
+
+   // ---- helpers ----
    private RepairRequest request(String attemptId, RepairContext context, byte[] after) {
       return request(attemptId, context, RepairFixtures.before(), after);
    }
@@ -425,6 +583,41 @@ public class BoundedRepairServiceTest {
       } catch (java.io.IOException e) {
          throw new java.io.UncheckedIOException(e);
       }
+   }
+
+   private static FormalRunBatch.FormalRun formalRun(String terminal,
+                                                     Map<String, Object> attributes,
+                                                     RunEvidence.TargetEvidence target,
+                                                     List<String> issues) {
+      return formalRun(terminal, attributes, target, issues, false);
+   }
+
+   private static FormalRunBatch.FormalRun formalRun(String terminal,
+                                                     Map<String, Object> attributes,
+                                                     RunEvidence.TargetEvidence target,
+                                                     List<String> issues, boolean incomplete) {
+      String sourceDigest = "a".repeat(64);
+      String caseDigest = "b".repeat(64);
+      RunRecord record = new RunRecord("run-x", RunRecord.TYPE_SUITE, "formal", "formal", "",
+         "", "", "", "", "", "", sourceDigest, true, terminal, false, 1, 0, 1, List.of(),
+         Map.of());
+      RunEvidence evidence = new RunEvidence(RunEvidence.SCHEMA, "run-x",
+         RunEvidence.ORIGIN_FORMAL, "formal", terminal, true, false, false, true, false,
+         sourceDigest, caseDigest, target, List.of(), List.of(), List.of(), List.of(),
+         attributes);
+      return new FormalRunBatch.FormalRun("USR-001", RepairProductionFixtures.SCRIPT_REF,
+         "formal-eligible-green", record, evidence, "", true, false, "consumed", issues,
+         incomplete);
+   }
+
+   private static RunEvidence.TargetEvidence target(boolean reached) {
+      String url = "https://api.example.test/users/USR-001";
+      return new RunEvidence.TargetEvidence("staging", url, "rest", reached,
+         reached ? url : "", "");
+   }
+
+   private static List<String> issueCodes(List<ValidationIssue> issues) {
+      return issues.stream().map(ValidationIssue::code).toList();
    }
 
    private static List<String> codes(RepairResult result) {

@@ -1,6 +1,7 @@
 package io.karatelabs.ext.testflow.diagnosis;
 
 import io.karatelabs.ext.testflow.execution.RunEvidence;
+import io.karatelabs.ext.testflow.execution.RunQualifiers;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -25,8 +26,6 @@ import java.util.Objects;
  */
 public final class FailureDiagnosisService {
 
-   private static final List<String> QUALIFIER_KEYS =
-      List.of("mockOnly", "oracleOnly", "modelOnly");
    private static final List<String> LOCATOR_SIGNALS =
       List.of("locator", "locator-miss", "locator-failure");
 
@@ -56,7 +55,7 @@ public final class FailureDiagnosisService {
       boolean formal = RunEvidence.ORIGIN_FORMAL.equals(evidence.origin());
       boolean targetProofComplete = !evidence.target().environment().isBlank()
          && !evidence.target().provider().isBlank();
-      String qualifier = qualifier(evidence.attributes());
+      String qualifier = RunQualifiers.qualifier(evidence.attributes());
 
       // Approved semantics drift is an R/T gate, never an automatic repair.
       if (corroboration.requirementsSemanticsChanged()
@@ -122,7 +121,7 @@ public final class FailureDiagnosisService {
       if (!failed) {
          add(missing, "run.failed");
       }
-      if (qualifier != null) {
+      if (!qualifier.isEmpty()) {
          add(missing, "evidence.qualifier." + qualifier);
       }
       if (!corroboration.targetProviderProvenance() || !corroboration.realProvider()) {
@@ -197,15 +196,6 @@ public final class FailureDiagnosisService {
          }
       }
       return false;
-   }
-
-   private static String qualifier(java.util.Map<String, Object> attributes) {
-      for (String key : QUALIFIER_KEYS) {
-         if (Boolean.TRUE.equals(attributes.get(key))) {
-            return key;
-         }
-      }
-      return null;
    }
 
    private static FailureAnalysis analysis(DiagnosisRequest request,

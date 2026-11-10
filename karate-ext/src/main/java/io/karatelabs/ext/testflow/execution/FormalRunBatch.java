@@ -24,11 +24,22 @@ public record FormalRunBatch(
    int scenarioCount,
    int stepCount,
    int uniqueCaseCount,
-   List<String> issues
+   List<String> issues,
+   boolean incomplete
 ) {
 
    public static final String SCHEMA = "karate-test-flow-formal-run-batch/v1";
    public static final String RUN_TYPE = "formal";
+
+   /** Compatibility constructor; derives the structured incomplete flag from counts/issues. */
+   public FormalRunBatch(String schema, String batchId, String runType, List<FormalRun> runs,
+                         int approvedCases, int executed, int blocked, int unimplemented,
+                         int scenarioCount, int stepCount, int uniqueCaseCount,
+                         List<String> issues) {
+      this(schema, batchId, runType, runs, approvedCases, executed, blocked, unimplemented,
+         scenarioCount, stepCount, uniqueCaseCount, issues,
+         (issues != null && !issues.isEmpty()) || blocked > 0 || unimplemented > 0);
+   }
 
    public FormalRunBatch {
       if (!SCHEMA.equals(schema)) {
@@ -69,8 +80,20 @@ public record FormalRunBatch(
       boolean observed,
       boolean confirmationKeyed,
       String confirmationState,
-      List<String> issues
+      List<String> issues,
+      boolean incomplete
    ) {
+
+      /** Compatibility constructor; derives incomplete from issues and evidence quality. */
+      public FormalRun(String caseId, String scriptRef, String eligibility, RunRecord record,
+                       RunEvidence evidence, String evidenceRef, boolean observed,
+                       boolean confirmationKeyed, String confirmationState,
+                       List<String> issues) {
+         this(caseId, scriptRef, eligibility, record, evidence, evidenceRef, observed,
+            confirmationKeyed, confirmationState, issues,
+            (issues != null && !issues.isEmpty()) || !observed
+               || evidence == null || !evidence.realRun());
+      }
 
       public FormalRun {
          if (caseId == null || caseId.isBlank()) {
