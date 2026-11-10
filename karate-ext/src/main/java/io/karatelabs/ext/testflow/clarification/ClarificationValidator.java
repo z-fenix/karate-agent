@@ -335,10 +335,13 @@ public final class ClarificationValidator {
                "$.admission.has_p0_blocking",
                "has_p0_blocking must be false when every P0 is confirmed"));
          }
-         if (Boolean.TRUE.equals(canGenerate) && result != null && !GENERATING_RESULTS.contains(result)) {
+         if (canGenerate != null && result != null
+            && Boolean.TRUE.equals(canGenerate) != GENERATING_RESULTS.contains(result)) {
             issues.add(ClarificationIssue.at("admission.can-generate.inconsistent",
                "$.admission.can_generate_test_cases",
-               "can_generate_test_cases=true requires 可开测 or 有条件开测, not " + result));
+               "can_generate_test_cases must be true exactly for 可开测/有条件开测 and false "
+                  + "for 不建议开测/不可开测; result=" + result + ", can_generate_test_cases="
+                  + canGenerate));
          }
       }
    }

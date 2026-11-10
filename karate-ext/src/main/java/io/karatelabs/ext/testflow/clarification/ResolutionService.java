@@ -192,6 +192,42 @@ public final class ResolutionService {
          && ("可开测".equals(result) || "有条件开测".equals(result));
       admission.put("has_p0_blocking", p0Blocking);
       admission.put("can_generate_test_cases", canGenerate);
+      admission.put("largest_risk", largestRisk(p0Blocking, result, questions));
+   }
+
+   /**
+    * Keeps the persisted JSON and the four-part Markdown consistent: the risk line is recomputed
+    * from the questions that are still unresolved under the same answer+confirmed+basis+actor
+    * definition used for P0 closure.
+    */
+   private static String largestRisk(boolean p0Blocking, String result,
+                                     List<Map<String, Object>> questions) {
+      if (p0Blocking) {
+         return withQuestion("P0 未确认", firstUnresolved(questions, "P0"));
+      }
+      String p1 = firstUnresolved(questions, "P1");
+      if (!p1.isEmpty()) {
+         return withQuestion("P1 风险未确认", p1);
+      }
+      String p2 = firstUnresolved(questions, "P2");
+      if (!p2.isEmpty()) {
+         return withQuestion("P2 细节待确认", p2);
+      }
+      return "不可开测".equals(result) ? "需求目标或流程仍需重新确认" : "无未解决风险";
+   }
+
+   private static String withQuestion(String prefix, String question) {
+      return question.isEmpty() ? prefix : prefix + "：" + question;
+   }
+
+   private static String firstUnresolved(List<Map<String, Object>> questions, String priority) {
+      for (Map<String, Object> question : questions) {
+         if (priority.equals(string(question.get("priority"))) && !closed(question)) {
+            String text = string(question.get("question"));
+            return text == null ? "" : text;
+         }
+      }
+      return "";
    }
 
    private static boolean closed(Map<String, Object> question) {

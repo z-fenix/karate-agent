@@ -94,10 +94,17 @@ public final class ClarificationReport {
     */
    public String markdown() {
       Map<String, Object> admission = asMap(value.get("admission"));
-      List<Question> questions = sortedQuestions();
+      List<Question> questions = questions();
+      List<Question> unresolved = questions.stream()
+         .filter(Question::isUnresolved)
+         .sorted(Question.ORDER)
+         .toList();
+      List<Question> actionable = unresolved.stream()
+         .filter(Question::isActionable)
+         .toList();
       int unresolvedP0 = (int) questions.stream().filter(Question::isUnresolvedP0).count();
-      int p1 = (int) questions.stream().filter(question -> "P1".equals(question.priority())).count();
-      int p2 = (int) questions.stream().filter(question -> "P2".equals(question.priority())).count();
+      int p1 = (int) unresolved.stream().filter(question -> "P1".equals(question.priority())).count();
+      int p2 = (int) unresolved.stream().filter(question -> "P2".equals(question.priority())).count();
 
       StringBuilder markdown = new StringBuilder();
       markdown.append("## 1. 开测准入总结\n\n")
@@ -110,15 +117,16 @@ public final class ClarificationReport {
          .append("| P0 阻断 | ").append(unresolvedP0).append(" |\n")
          .append("| P1 风险 | ").append(p1).append(" |\n")
          .append("| P2 细节 | ").append(p2).append(" |\n")
-         .append("| 当前最大风险 | ").append(string(admission.get("largest_risk"), "")).append(" |\n\n");
+         .append("| 当前最大风险 | ")
+         .append(oneLine(string(admission.get("largest_risk"), ""))).append(" |\n\n");
 
       markdown.append("## 2. 产品核对轻表\n\n")
          .append("| 优先级 | 需要确认的核心问题 |\n")
          .append("|---|---|\n");
-      if (questions.isEmpty()) {
+      if (actionable.isEmpty()) {
          markdown.append("| - | 无待确认问题 |\n");
       } else {
-         for (Question question : questions) {
+         for (Question question : actionable) {
             markdown.append("| ").append(question.priority()).append(" | ")
                .append(oneLine(question.question())).append(" |\n");
          }
@@ -126,11 +134,11 @@ public final class ClarificationReport {
       markdown.append('\n');
 
       markdown.append("## 3. 可直接复制给产品\n\n");
-      if (questions.isEmpty()) {
+      if (actionable.isEmpty()) {
          markdown.append("（无待确认问题）\n\n");
       } else {
          int number = 1;
-         for (Question question : questions) {
+         for (Question question : actionable) {
             markdown.append(number++).append(". ").append(oneLine(question.question())).append('\n');
          }
          markdown.append('\n');
@@ -140,15 +148,6 @@ public final class ClarificationReport {
          .append("- 文件名: 需求澄清问题表_").append(safeFileName(requirementName())).append(".xlsx\n")
          .append("- 状态: 未生成（由受控导出任务生成；本澄清合同不伪造下载链接）\n");
       return markdown.toString();
-   }
-
-   private List<Question> sortedQuestions() {
-      List<Question> questions = new ArrayList<>(questions());
-      questions.sort((left, right) -> {
-         int byPriority = priorityRank(left.priority()) - priorityRank(right.priority());
-         return byPriority != 0 ? byPriority : left.id().compareTo(right.id());
-      });
-      return questions;
    }
 
    private static int priorityRank(String priority) {
@@ -281,6 +280,11 @@ public final class ClarificationReport {
       String actor
    ) {
 
+      static final java.util.Comparator<Question> ORDER = (left, right) -> {
+         int byPriority = priorityRank(left.priority) - priorityRank(right.priority);
+         return byPriority != 0 ? byPriority : left.id.compareTo(right.id);
+      };
+
       private Question(Map<String, Object> raw) {
          this(
             string(raw.get("id"), ""),
@@ -297,12 +301,25 @@ public final class ClarificationReport {
          );
       }
 
+      public boolean isClosed() {
+         return "confirmed".equals(resolutionStatus)
+            && nonBlank(productAnswer) && nonBlank(basis) && nonBlank(actor);
+      }
+
+      public boolean isUnresolved() {
+         return !isClosed();
+      }
+
+      /**
+       * Only an unanswered question is a product action. An answered question stays in the audit
+       * history and in the admission counts, but asking it again would repeat product work.
+       */
+      public boolean isActionable() {
+         return isUnresolved() && (productAnswer == null || productAnswer.isBlank());
+      }
+
       public boolean isUnresolvedP0() {
-         if (!"P0".equals(priority)) {
-            return false;
-         }
-         return !("confirmed".equals(resolutionStatus)
-            && nonBlank(productAnswer) && nonBlank(basis) && nonBlank(actor));
+         return "P0".equals(priority) && !isClosed();
       }
 
       private static String resolution(Map<String, Object> raw, String key) {

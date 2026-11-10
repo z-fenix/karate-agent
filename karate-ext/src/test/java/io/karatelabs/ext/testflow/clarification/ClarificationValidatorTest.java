@@ -120,6 +120,30 @@ public class ClarificationValidatorTest {
    }
 
    @Test
+   public void generatingAdmissionsRequireCanGenerateTrue() {
+      for (String result : List.of("可开测", "有条件开测")) {
+         Map<String, Object> report = ClarificationFixtures.baseReport();
+         report.put("admission", ClarificationFixtures.admission(result, false, false, "无阻断"));
+
+         List<String> codes = codes(validator.validate(report));
+
+         assertTrue(result, codes.contains("admission.can-generate.inconsistent"));
+      }
+   }
+
+   @Test
+   public void blockingAdmissionsRequireCanGenerateFalse() {
+      for (String result : List.of("不建议开测", "不可开测")) {
+         Map<String, Object> report = ClarificationFixtures.baseReport();
+         report.put("admission", ClarificationFixtures.admission(result, true, false, "范围不足"));
+
+         List<String> codes = codes(validator.validate(report));
+
+         assertTrue(result, codes.contains("admission.can-generate.inconsistent"));
+      }
+   }
+
+   @Test
    public void allFourAdmissionsAreAcceptedWhenFlagsAreConsistent() {
       for (String result : List.of("可开测", "有条件开测")) {
          Map<String, Object> report = ClarificationFixtures.baseReport();

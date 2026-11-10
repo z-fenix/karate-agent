@@ -50,8 +50,79 @@ public class ResolutionServiceTest {
       assertEquals(false, admission.get("has_p0_blocking"));
       assertEquals(true, admission.get("can_generate_test_cases"));
       assertEquals("可开测", admission.get("result"));
+      assertEquals("无未解决风险", admission.get("largest_risk"));
+      assertFalse(resolved.markdown().contains("P0 未确认"));
+      assertTrue(resolved.markdown().contains("| 当前最大风险 | 无未解决风险 |"));
       assertFalse(resolved.value().containsKey("approval"));
       assertFalse(resolved.value().containsKey("approvals"));
+   }
+
+   @Test
+   public void confirmingP0RecomputesLargestRiskFromRemainingP1() {
+      ResolutionService resolutions = new ResolutionService(
+         ClarificationReport.from(ClarificationFixtures.p0WithAnswer("answered", "")));
+
+      ClarificationReport resolved = resolutions.resolve(List.of(
+         ResolutionRequest.confirm("Q001", "产品答复：只有主管可以删除", "产品纪要 C-017", "tester"),
+         ResolutionRequest.followUp("异常", "删除失败时是否保留原订单状态？", "订单详情", "P1", "tester")));
+
+      Map<String, Object> admission = (Map<String, Object>) resolved.value().get("admission");
+      String largestRisk = String.valueOf(admission.get("largest_risk"));
+      assertEquals("可开测", admission.get("result"));
+      assertTrue(largestRisk, largestRisk.startsWith("P1 风险未确认："));
+      assertTrue(largestRisk, largestRisk.contains("删除失败时是否保留原订单状态？"));
+      assertTrue(resolved.markdown().contains(largestRisk));
+      assertFalse(resolved.markdown().contains("P0 未确认"));
+   }
+
+   @Test
+   public void confirmingP0DoesNotAutoUpgradeUnopenableAdmissionButRefreshesRisk() {
+      ResolutionService resolutions = new ResolutionService(
+         ClarificationReport.from(ClarificationFixtures.openP0()));
+
+      ClarificationReport resolved = resolutions.resolve(
+         ResolutionRequest.confirm("Q001", "主管可删除", "产品纪要 C-017", "tester"));
+
+      Map<String, Object> admission = (Map<String, Object>) resolved.value().get("admission");
+      assertEquals("不可开测", admission.get("result"));
+      assertEquals(false, admission.get("can_generate_test_cases"));
+      assertEquals(false, admission.get("has_p0_blocking"));
+      assertEquals("需求目标或流程仍需重新确认", admission.get("largest_risk"));
+      assertFalse(resolved.markdown().contains("P0 未确认"));
+      assertTrue(resolved.markdown().contains("需求目标或流程仍需重新确认"));
+   }
+
+   @Test
+   public void answeredButUnconfirmedP0IsNotRepeatedButStaysBlockingAndAuditable() {
+      ClarificationReport report = ClarificationReport.from(
+         ClarificationFixtures.p0WithAnswer("answered", ""));
+
+      String markdown = report.markdown();
+
+      assertFalse(markdown.contains("删除订单是否只有主管可以操作？"));
+      assertTrue(markdown.contains("| P0 阻断 | 1 |"));
+      assertEquals("产品答复：只有主管可以删除", report.question("Q001").productAnswer());
+      assertEquals("answered", report.question("Q001").resolutionStatus());
+      assertEquals("删除订单是否只有主管可以操作？", report.question("Q001").question());
+   }
+
+   @Test
+   public void actionableProductQuestionsExcludeClosedHistoryButKeepItAuditable() {
+      ResolutionService resolutions = new ResolutionService(
+         ClarificationReport.from(ClarificationFixtures.openP0()));
+
+      ClarificationReport resolved = resolutions.resolve(List.of(
+         ResolutionRequest.confirm("Q001", "主管可删除", "产品纪要 C-017", "tester"),
+         ResolutionRequest.followUp("异常", "删除失败时是否保留原订单状态？", "订单详情", "P1", "tester")));
+
+      String markdown = resolved.markdown();
+      assertFalse(markdown.contains("删除订单是否只有主管可以操作？"));
+      assertTrue(markdown.contains("删除失败时是否保留原订单状态？"));
+      assertEquals(2, resolved.questions().size());
+      assertEquals("Q001", resolved.question("Q001").id());
+      assertEquals("主管可删除", resolved.question("Q001").productAnswer());
+      assertEquals("产品纪要 C-017", resolved.question("Q001").basis());
+      assertEquals("删除订单是否只有主管可以操作？", resolved.question("Q001").question());
    }
 
    @Test
@@ -137,7 +208,7 @@ public class ResolutionServiceTest {
       Path projectRoot = temp.newFolder("project").toPath();
       Workspace workspace = Workspace.create(projectRoot, "flow-1");
       ResolutionService resolutions = new ResolutionService(workspace,
-         ClarificationReport.from(ClarificationFixtures.openP0()));
+         ClarificationReport.from(ClarificationFixtures.p0WithAnswer("answered", "")));
 
       ResolutionReportPair pair = resolvesAndPersists(resolutions);
 
@@ -154,16 +225,20 @@ public class ResolutionServiceTest {
       assertEquals(Set.of("report_meta", "admission", "requirement_understanding",
          "confirmed_items", "excluded_items", "questions"), persisted.keySet());
       Map<String, Object> persistedQuestion = (Map<String, Object>) ((List<?>) persisted.get("questions")).get(0);
-      assertEquals("主管可删除", persistedQuestion.get("product_answer"));
+      assertEquals("产品答复：只有主管可以删除", persistedQuestion.get("product_answer"));
       assertEquals("confirmed", ((Map<?, ?>) persistedQuestion.get("resolution")).get("status"));
       assertEquals("产品纪要 C-017", ((Map<?, ?>) persistedQuestion.get("resolution")).get("basis"));
       assertEquals("tester", ((Map<?, ?>) persistedQuestion.get("resolution")).get("actor"));
+      Map<String, Object> persistedAdmission = (Map<String, Object>) persisted.get("admission");
+      assertEquals("无未解决风险", persistedAdmission.get("largest_risk"));
 
       String markdown = Files.readString(markdownPath, StandardCharsets.UTF_8);
       assertTrue(markdown.contains("## 1. 开测准入总结"));
       assertTrue(markdown.contains("## 2. 产品核对轻表"));
       assertTrue(markdown.contains("## 3. 可直接复制给产品"));
       assertTrue(markdown.contains("## 4. Excel 交付物"));
+      assertTrue(markdown.contains("| 当前最大风险 | 无未解决风险 |"));
+      assertFalse(markdown.contains("P0 未确认"));
 
       String log = Files.readString(logPath, StandardCharsets.UTF_8);
       assertTrue(log.contains("\"question_id\":\"Q001\""));
@@ -224,7 +299,7 @@ public class ResolutionServiceTest {
 
    private ResolutionReportPair resolvesAndPersists(ResolutionService resolutions) {
       ClarificationReport report = resolutions.resolve(
-         ResolutionRequest.confirm("Q001", "主管可删除", "产品纪要 C-017", "tester"));
+         ResolutionRequest.confirm("Q001", "产品答复：只有主管可以删除", "产品纪要 C-017", "tester"));
       return new ResolutionReportPair(report, resolutions.report().digest());
    }
 

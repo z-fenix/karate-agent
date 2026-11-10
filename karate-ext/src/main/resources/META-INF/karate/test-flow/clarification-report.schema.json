@@ -224,6 +224,47 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "admission": {
+            "properties": {"result": {"enum": ["可开测", "有条件开测"]}},
+            "required": ["result"]
+          }
+        },
+        "required": ["admission"]
+      },
+      "then": {
+        "properties": {
+          "admission": {
+            "properties": {
+              "can_generate_test_cases": {"const": true},
+              "has_p0_blocking": {"const": false}
+            },
+            "required": ["can_generate_test_cases", "has_p0_blocking"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "admission": {
+            "properties": {"result": {"enum": ["不建议开测", "不可开测"]}},
+            "required": ["result"]
+          }
+        },
+        "required": ["admission"]
+      },
+      "then": {
+        "properties": {
+          "admission": {
+            "properties": {"can_generate_test_cases": {"const": false}},
+            "required": ["can_generate_test_cases"]
+          }
+        }
+      }
     }
   ]
 }
