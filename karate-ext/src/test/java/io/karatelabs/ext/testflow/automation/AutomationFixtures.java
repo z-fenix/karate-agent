@@ -181,6 +181,15 @@ public final class AutomationFixtures {
          AutomationManifest.RunProjection.empty());
    }
 
+   /**
+    * The same approved case/mapping after a bounded repair changed the exact final source bytes.
+    * The source digest is different, so Task 5 mints a new confirmation key; the repair budget
+    * itself belongs to Task 6 and is not reset here.
+    */
+   public static AutomationManifest validWithRepairedSource() {
+      return valid().withSourceDigest("d".repeat(64));
+   }
+
    public static ApprovalRecord casesApproval() {
       return new ApprovalRecord("approval-1", ApprovalRecord.KIND_CASES, "qa", "test",
          "2026-11-10T00:00:00Z", APPROVAL_SHA,

@@ -1,0 +1,431 @@
+package io.karatelabs.ext.testflow.execution;
+
+import io.karatelabs.common.Json;
+import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.automation.AutomationManifest;
+import io.karatelabs.ext.testflow.core.ApprovalRecord;
+import io.karatelabs.ext.testflow.core.ApprovalService;
+import io.karatelabs.ext.testflow.core.FlowStore;
+import io.karatelabs.ext.testflow.core.TestFlowSnapshot;
+import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.design.CanonicalCaseValidator;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Digest-keyed formal execution over the Task 4 eligibility contract.
+ *
+ * <p>Nothing supplied by the caller authorizes a run. Inside the trusted Workspace/flow lock the
+ * service re-reads the persisted current T approval, its selected case ids and execution policy,
+ * the current canonical approved cases and the exact saved source, then recomputes complete
+ * {@link StaticEligibility} through {@link StaticEligibilityService}. Only formal-eligible units
+ * are executed. Product-red units reserve their exact four-component
+ * {@link FormalEligibilityKey} in the durable {@link ConfirmationLedger}; any settled terminal
+ * confirmation consumes it and only an unsettled infrastructure interruption releases it. Every
+ * formal run is linked under a separate {@code execution/formal/} history; authoring and dry-run
+ * evidence is never merged into it. No business execution result or Bug is written here.</p>
+ *
+ * <p>Observed target/provider/navigation proof can only come from the channel-owned
+ * {@link RunGateway} evidence at this boundary. A gateway that cannot observe a protocol fails
+ * closed (the link is recorded with {@code observed=false}); formal REST/Web channel-owned
+ * observation wiring is not fabricated here.</p>
+ */
+public final class FormalExecutionService {
+
+   private static final JsonMapper MAPPER = JsonMapper.builder().build();
+   private static final String BATCH_DIRECTORY = "execution/formal/batches";
+
+   private final RunGateway gateway;
+   private final ExecutionEvidenceLinker linker;
+
+   public FormalExecutionService(RunGateway gateway) {
+      this(gateway, new ExecutionEvidenceLinker());
+   }
+
+   FormalExecutionService(RunGateway gateway, ExecutionEvidenceLinker linker) {
+      this.gateway = Objects.requireNonNull(gateway, "gateway");
+      this.linker = Objects.requireNonNull(linker, "linker");
+   }
+
+   public FormalRunBatch execute(ExecutionRequest request) {
+      Objects.requireNonNull(request, "request");
+      Workspace workspace = request.workspace();
+      try {
+         return new FlowStore(workspace).withLock(() -> executeLocked(workspace, request));
+      } catch (RuntimeException e) {
+         throw e;
+      } catch (Exception e) {
+         throw new IllegalStateException("formal execution failed", e);
+      }
+   }
+
+   private FormalRunBatch executeLocked(Workspace workspace, ExecutionRequest request) {
+      String batchId = "formal-batch-" + UUID.randomUUID();
+      ApprovalRecord approval;
+      ApprovalService approvals;
+      try {
+         approvals = new ApprovalService(workspace.projectRoot());
+         approval = approvals.casesApproval(workspace.flowId());
+      } catch (RuntimeException e) {
+         return blocked(batchId, 0, 0, 0, List.of("approval.unavailable:" + message(e)));
+      }
+      if (approval == null) {
+         return blocked(batchId, 0, 0, 0, List.of("approval.required"));
+      }
+      try {
+         if (!approvals.isCurrentCases(approval)) {
+            return blocked(batchId, 0, 0, 0, List.of("approval.stale"));
+         }
+      } catch (RuntimeException e) {
+         return blocked(batchId, 0, 0, 0, List.of("approval.stale:" + message(e)));
+      }
+
+      TestFlowSnapshot flow;
+      try {
+         flow = new FlowStore(workspace).load();
+      } catch (RuntimeException e) {
+         return blocked(batchId, 0, 0, 0, List.of("approval.required:" + message(e)));
+      }
+      Map<String, Object> approvalData = map(flow.data().get("casesApproval"));
+      List<String> selected = strings(approvalData.get("selectedCaseIds"));
+      if (selected.isEmpty()) {
+         return blocked(batchId, 0, 0, 0, List.of("approval.selection.missing"));
+      }
+      Map<String, Object> policy = map(approvalData.get("executionPolicy"));
+
+      Map<String, CanonicalCase> canonical;
+      try {
+         canonical = byId(readCanonicalCases(workspace));
+      } catch (RuntimeException e) {
+         return blocked(batchId, 0, 0, 0, List.of("canonical.invalid:" + message(e)));
+      }
+      List<CanonicalCase> approved = new ArrayList<>();
+      List<String> issues = new ArrayList<>();
+      for (String caseId : selected) {
+         CanonicalCase testCase = canonical.get(caseId);
+         if (testCase == null || !testCase.formal()) {
+            return blocked(batchId, selected.size(), 0, 0,
+               List.of("approval.case.unavailable:" + caseId));
+         }
+         approved.add(testCase);
+      }
+
+      List<AutomationManifest> selectedManifests = new ArrayList<>();
+      Set<String> selectedIds = new LinkedHashSet<>(selected);
+      for (AutomationManifest manifest : request.manifests()) {
+         if (selectedIds.contains(manifest.caseId())) {
+            selectedManifests.add(manifest);
+         } else {
+            issues.add("manifest.unselected:" + manifest.caseId());
+         }
+      }
+
+      StaticEligibility eligibility;
+      try {
+         eligibility = new StaticEligibilityService(gateway, workspace)
+            .account(approved, selectedManifests);
+      } catch (RuntimeException e) {
+         return blocked(batchId, approved.size(), 0, 0,
+            List.of("static.failed:" + message(e)));
+      }
+      for (StaticEligibility.CaseEligibility item : eligibility.cases()) {
+         if (item.formalEligible()) {
+            continue;
+         }
+         for (String issue : item.issues()) {
+            issues.add("static." + item.caseId() + ":" + issue);
+         }
+      }
+
+      List<FormalRunBatch.FormalRun> runs = new ArrayList<>();
+      ConfirmationLedger ledger = new ConfirmationLedger(workspace);
+      Set<String> scenarioIds = new TreeSet<>();
+      int stepCount = 0;
+      int runtimeBlocked = 0;
+
+      for (CanonicalCase testCase : approved) {
+         StaticEligibility.CaseEligibility caseEligibility =
+            eligibility.caseResult(testCase.caseId());
+         if (caseEligibility == null || !caseEligibility.formalEligible()) {
+            continue;
+         }
+         for (StaticEligibility.UnitEligibility unit : caseEligibility.units()) {
+            if (!unit.formalEligible()) {
+               continue;
+            }
+            AutomationManifest manifest = manifestFor(selectedManifests, testCase.caseId(),
+               unit.scriptRef());
+            if (manifest == null) {
+               runtimeBlocked++;
+               issues.add("manifest.missing:" + testCase.caseId() + ":" + unit.scriptRef());
+               continue;
+            }
+            if (!exactSource(workspace, manifest)) {
+               runtimeBlocked++;
+               issues.add("source.changed:" + manifest.scriptRef());
+               continue;
+            }
+
+            boolean productRed = StaticEligibility.FORMAL_ELIGIBLE_PRODUCT_RED
+               .equals(unit.eligibility());
+            ConfirmationToken token = null;
+            if (productRed) {
+               try {
+                  token = ledger.tryConsume(FormalEligibilityKey.of(manifest),
+                     lastAuthoringRunId(manifest));
+               } catch (ConfirmationConsumedException e) {
+                  runtimeBlocked++;
+                  issues.add("confirmation.consumed:" + manifest.caseId());
+                  continue;
+               }
+            }
+
+            RunRecord record;
+            try {
+               record = gateway.suite(suiteRequest(workspace, manifest, policy, request));
+            } catch (RuntimeException e) {
+               if (token != null) {
+                  ledger.release(token);
+               }
+               runtimeBlocked++;
+               issues.add("run.failed:" + manifest.caseId() + ":" + message(e));
+               continue;
+            }
+            if (token != null) {
+               try {
+                  ledger.settle(token, record);
+               } catch (IllegalArgumentException e) {
+                  ledger.release(token);
+                  runtimeBlocked++;
+                  issues.add("run.not-formal:" + record.runId());
+                  continue;
+               }
+            }
+            if (record.dryRun() || !SuiteRequest.ORIGIN_FORMAL.equals(record.origin())) {
+               runtimeBlocked++;
+               issues.add("run.not-formal:" + record.runId());
+               continue;
+            }
+
+            RunEvidence evidence;
+            try {
+               evidence = gateway.readEvidence(record.runId());
+            } catch (RuntimeException e) {
+               evidence = RunEvidence.empty();
+               issues.add("evidence.unreadable:" + record.runId());
+            }
+            ExecutionEvidenceLinker.Linked link = linker.link(workspace, testCase.caseId(),
+               record, evidence, manifest.approvedCaseDigest(), manifest.sourceDigest());
+            runs.add(new FormalRunBatch.FormalRun(testCase.caseId(), unit.scriptRef(),
+               unit.eligibility(), record, evidence, link.evidenceRef(), link.observed(),
+               token != null, confirmationState(token, record), link.issues()));
+
+            if (evidence.realRun() && RunEvidence.ORIGIN_FORMAL.equals(evidence.origin())) {
+               scenarioIds.addAll(evidence.selectedScenarioStableIds());
+               stepCount += executedAssertionCount(evidence);
+            }
+         }
+      }
+
+      FormalRunBatch batch = new FormalRunBatch(FormalRunBatch.SCHEMA, batchId,
+         FormalRunBatch.RUN_TYPE, runs, eligibility.approvedCases(), runs.size(),
+         eligibility.blocked() + runtimeBlocked, eligibility.unimplemented(),
+         scenarioIds.size(), stepCount, eligibility.approvedCases(), issues);
+      persistBatch(workspace, batch);
+      return batch;
+   }
+
+   private FormalRunBatch blocked(String batchId, int approvedCases, int blocked,
+                                  int unimplemented, List<String> issues) {
+      return new FormalRunBatch(FormalRunBatch.SCHEMA, batchId, FormalRunBatch.RUN_TYPE,
+         List.of(), approvedCases, 0, blocked, unimplemented, 0, 0, approvedCases, issues);
+   }
+
+   private SuiteRequest suiteRequest(Workspace workspace, AutomationManifest manifest,
+                                     Map<String, Object> policy, ExecutionRequest request) {
+      String environment = string(policy.get("targetEnvironment"));
+      return SuiteRequest.builder()
+         .paths(workspace.resolve(manifest.scriptRef()).toString())
+         .origin(SuiteRequest.ORIGIN_FORMAL)
+         .mode(SuiteRequest.MODE_FORMAL)
+         .formal(true)
+         .caseId(manifest.caseId())
+         .approvedCaseDigest(manifest.approvedCaseDigest())
+         .sourceDigest(manifest.sourceDigest())
+         .env(environment)
+         .props(request.props())
+         .configVersion(request.configVersion())
+         .mockPolicy(string(policy.get("mockPolicy")))
+         .browser(first(policy.get("browsers")))
+         .protocol(first(policy.get("protocols")))
+         .target(environment)
+         .environment(environment)
+         .build();
+   }
+
+   private static boolean exactSource(Workspace workspace, AutomationManifest manifest) {
+      if (manifest.sourceDigest().isBlank() || manifest.scriptRef().isBlank()) {
+         return false;
+      }
+      try {
+         Path source = workspace.resolve(manifest.scriptRef());
+         if (!Files.isRegularFile(source)) {
+            return false;
+         }
+         return Sha256.a(Files.readAllBytes(source)).equals(manifest.sourceDigest());
+      } catch (IOException | RuntimeException e) {
+         return false;
+      }
+   }
+
+   private static List<CanonicalCase> readCanonicalCases(Workspace workspace) {
+      Path path = workspace.resolve("design/canonical-cases.json");
+      if (!Files.isRegularFile(path)) {
+         throw new IllegalStateException("canonical cases are missing");
+      }
+      try {
+         Object parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
+         if (!(parsed instanceof Map<?, ?>)) {
+            throw new IllegalStateException("canonical cases are not a JSON object");
+         }
+         return new CanonicalCaseValidator().read(MAPPER.valueToTree(parsed));
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read canonical cases", e);
+      }
+   }
+
+   private static Map<String, CanonicalCase> byId(List<CanonicalCase> cases) {
+      Map<String, CanonicalCase> byId = new LinkedHashMap<>();
+      for (CanonicalCase testCase : cases) {
+         if (byId.putIfAbsent(testCase.caseId(), testCase) != null) {
+            throw new IllegalStateException("duplicate canonical case id: " + testCase.caseId());
+         }
+      }
+      return byId;
+   }
+
+   private static AutomationManifest manifestFor(List<AutomationManifest> manifests,
+                                                  String caseId, String scriptRef) {
+      for (AutomationManifest manifest : manifests) {
+         if (manifest.caseId().equals(caseId) && manifest.scriptRef().equals(scriptRef)) {
+            return manifest;
+         }
+      }
+      return null;
+   }
+
+   private static String lastAuthoringRunId(AutomationManifest manifest) {
+      List<String> ids = manifest.authoringRunIds();
+      return ids.isEmpty() ? "" : ids.get(ids.size() - 1);
+   }
+
+   private static String confirmationState(ConfirmationToken token, RunRecord record) {
+      if (token == null) {
+         return "";
+      }
+      if (record.terminal()) {
+         return "consumed";
+      }
+      return record.settled() ? "consumed" : "released";
+   }
+
+   private static int executedAssertionCount(RunEvidence evidence) {
+      int count = 0;
+      for (RunEvidence.AssertionOutcome outcome : evidence.assertions()) {
+         if (outcome.actualAssertion()) {
+            count++;
+         }
+      }
+      return count;
+   }
+
+   private void persistBatch(Workspace workspace, FormalRunBatch batch) {
+      Map<String, Object> document = new LinkedHashMap<>();
+      document.put("schema", FormalRunBatch.SCHEMA);
+      document.put("batchId", batch.batchId());
+      document.put("runType", batch.runType());
+      document.put("approvedCases", batch.approvedCases());
+      document.put("executed", batch.executed());
+      document.put("blocked", batch.blocked());
+      document.put("unimplemented", batch.unimplemented());
+      document.put("scenarioCount", batch.scenarioCount());
+      document.put("stepCount", batch.stepCount());
+      document.put("uniqueCaseCount", batch.uniqueCaseCount());
+      List<Map<String, Object>> runs = new ArrayList<>();
+      for (FormalRunBatch.FormalRun run : batch.runs()) {
+         Map<String, Object> value = new LinkedHashMap<>();
+         value.put("caseId", run.caseId());
+         value.put("scriptRef", run.scriptRef());
+         value.put("eligibility", run.eligibility());
+         value.put("runId", run.runId());
+         value.put("terminalStatus", run.terminalStatus());
+         value.put("settled", run.settled());
+         value.put("observed", run.observed());
+         value.put("confirmationKeyed", run.confirmationKeyed());
+         value.put("confirmationState", run.confirmationState());
+         value.put("evidenceRef", run.evidenceRef());
+         value.put("issues", run.issues());
+         runs.add(value);
+      }
+      document.put("runs", runs);
+      document.put("issues", batch.issues());
+      byte[] bytes = (Json.of(document).toStringPretty() + "\n")
+         .getBytes(StandardCharsets.UTF_8);
+      workspace.replaceAtomic(BATCH_DIRECTORY + "/" + batch.batchId() + ".json", bytes);
+   }
+
+   private static Map<String, Object> map(Object value) {
+      Map<String, Object> copy = new LinkedHashMap<>();
+      if (value instanceof Map<?, ?> map) {
+         map.forEach((key, item) -> copy.put(String.valueOf(key), item));
+      }
+      return copy;
+   }
+
+   private static List<String> strings(Object value) {
+      List<String> values = new ArrayList<>();
+      if (value instanceof List<?> list) {
+         for (Object element : list) {
+            if (element instanceof String text && !text.isBlank()) {
+               values.add(text);
+            }
+         }
+      }
+      return List.copyOf(values);
+   }
+
+   private static String first(Object value) {
+      if (value instanceof List<?> list) {
+         for (Object element : list) {
+            if (element instanceof String text && !text.isBlank()) {
+               return text;
+            }
+         }
+      }
+      return "";
+   }
+
+   private static String string(Object value) {
+      return value instanceof String text ? text : "";
+   }
+
+   private static String message(Throwable throwable) {
+      String message = throwable == null ? null : throwable.getMessage();
+      return message == null || message.isBlank()
+         ? throwable == null ? "unknown error" : throwable.getClass().getSimpleName() : message;
+   }
+}

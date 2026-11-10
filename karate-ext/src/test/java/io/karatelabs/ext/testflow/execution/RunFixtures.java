@@ -554,6 +554,158 @@ public final class RunFixtures {
          RunEvidence.KIND_ASSERTION, status, true, expected, actual, failedStep, "");
    }
 
+   // ---- formal run records and evidence (Task 5) ----
+
+   /** A settled terminal formal product-red record for confirmation-ledger settlement tests. */
+   public static RunRecord terminalFormalRed() {
+      AutomationManifest manifest = AutomationFixtures.valid();
+      return formalRecord("formal-red-1", RunEvidence.STATUS_FAILED, true,
+         manifest.sourceDigest());
+   }
+
+   /** A settled terminal formal green record; green also consumes a confirmation key. */
+   public static RunRecord terminalFormalGreen() {
+      AutomationManifest manifest = AutomationFixtures.valid();
+      return formalRecord("formal-green-1", RunEvidence.STATUS_PASSED, true,
+         manifest.sourceDigest());
+   }
+
+   /** An unsettled infrastructure interruption: the only settlement that releases the key. */
+   public static RunRecord unsettledInfrastructureInterruption() {
+      AutomationManifest manifest = AutomationFixtures.valid();
+      return formalRecord("formal-interrupted-1", RunEvidence.STATUS_INTERRUPTED, false,
+         manifest.sourceDigest());
+   }
+
+   /** A settled non-confirmation (stopped) record: fail-closed, it does not release. */
+   public static RunRecord settledStoppedRun() {
+      AutomationManifest manifest = AutomationFixtures.valid();
+      return formalRecord("formal-stopped-1", RunEvidence.STATUS_STOPPED, true,
+         manifest.sourceDigest());
+   }
+
+   public static RunRecord formalRecord(String runId, String terminalStatus, boolean settled,
+                                        String sourceDigest) {
+      return new RunRecord(runId, RunRecord.TYPE_SUITE, SuiteRequest.ORIGIN_FORMAL,
+         SuiteRequest.MODE_FORMAL, "formal://" + ENVIRONMENT, PROVIDER, ENVIRONMENT, "cfg-1",
+         "none", "", "rest", sourceDigest, settled, terminalStatus, false,
+         RunEvidence.STATUS_PASSED.equals(terminalStatus) ? 1 : 0,
+         RunEvidence.STATUS_FAILED.equals(terminalStatus) ? 1 : 0,
+         RunEvidence.STATUS_PASSED.equals(terminalStatus)
+            || RunEvidence.STATUS_FAILED.equals(terminalStatus) ? 1 : 0,
+         List.of(), Map.of("formal", true));
+   }
+
+   /** A real settled formal green with origin=formal, target/provider and all assertions. */
+   public static RunEvidence formalGreen() {
+      return formalize(green(), "formal-green-1");
+   }
+
+   public static RunEvidence formalGreen(String runId) {
+      return formalize(green(), runId);
+   }
+
+   /** Manifest-bound formal green, including the exact approved case/source digests. */
+   public static RunEvidence formalGreenFor(AutomationManifest manifest, String runId) {
+      return formalize(greenFor(manifest), runId);
+   }
+
+   public static RunEvidence formalGreenFor(AutomationManifest manifest) {
+      return formalGreenFor(manifest, "formal-green-" + manifest.caseId());
+   }
+
+   /** Manifest-bound settled formal product red with complete failed-assertion evidence. */
+   public static RunEvidence formalProductRedFor(AutomationManifest manifest, String runId) {
+      return formalize(productRedFor(manifest), runId);
+   }
+
+   /** Manifest-bound unsettled infrastructure interruption. */
+   public static RunEvidence formalInterruptedFor(AutomationManifest manifest, String runId) {
+      return new RunEvidence(RunEvidence.SCHEMA, runId, RunEvidence.ORIGIN_FORMAL, "formal",
+         RunEvidence.STATUS_INTERRUPTED, false, false, false, false, false,
+         manifest.sourceDigest(), manifest.approvedCaseDigest(), RunEvidence.TargetEvidence.none(),
+         List.of(), List.of(), List.of(), List.of(), Map.of("channel", "fixture"));
+   }
+
+   /** Manifest-bound formal green with no honest target/provider observation. */
+   public static RunEvidence unobservedFormalGreenFor(AutomationManifest manifest, String runId) {
+      RunEvidence base = greenFor(manifest);
+      return new RunEvidence(RunEvidence.SCHEMA, runId, "unsupported", "formal",
+         RunEvidence.STATUS_PASSED, true, false, false, false, false, base.sourceDigest(),
+         base.approvedCaseDigest(), RunEvidence.TargetEvidence.none(), base.selectedUnits(),
+         base.executedUnits(), base.assertions(), List.of(), Map.of("channel", "runner"));
+   }
+
+   /** Real settled formal product red carrying the required failed assertion evidence. */
+   public static RunEvidence formalProductRed() {
+      return formalProductRed("formal-red-1");
+   }
+
+   public static RunEvidence formalProductRed(String runId) {
+      return formalize(productRedWithExpectedActual(), runId);
+   }
+
+   /** Formal red whose failed step evidence is missing; cannot become a product failure. */
+   public static RunEvidence formalRedWithoutAssertionFailure() {
+      return formalize(failedWithoutApprovedAssertion(), "formal-red-no-assertion");
+   }
+
+   /** Formal green carrying a mock-only qualifier: technical green, business pending. */
+   public static RunEvidence formalMockOnlyGreen() {
+      return withAttributes(formalGreen("formal-mock-green-1"),
+         Map.of("mockOnly", true, "provider", "mock"));
+   }
+
+   public static RunEvidence formalOracleOnlyGreen() {
+      return withAttributes(formalGreen("formal-oracle-green-1"),
+         Map.of("oracleOnly", true));
+   }
+
+   public static RunEvidence formalModelOnlyGreen() {
+      return withAttributes(formalGreen("formal-model-green-1"),
+         Map.of("modelOnly", true));
+   }
+
+   /** Formal green executed by an unobserved gateway: no honest target/provider proof. */
+   public static RunEvidence unobservedFormalGreen() {
+      return new RunEvidence(RunEvidence.SCHEMA, "formal-unobserved-1",
+         "unsupported", "formal", RunEvidence.STATUS_PASSED, true, false, false, false, false,
+         green().sourceDigest(), green().approvedCaseDigest(), RunEvidence.TargetEvidence.none(),
+         green().selectedUnits(), green().executedUnits(), green().assertions(), List.of(),
+         Map.of("channel", "runner"));
+   }
+
+   /** An unsettled formal interruption evidence, used for the interrupted-run linkage path. */
+   public static RunEvidence formalInterruptedEvidence() {
+      AutomationManifest manifest = AutomationFixtures.valid();
+      return new RunEvidence(RunEvidence.SCHEMA, "formal-interrupted-1",
+         RunEvidence.ORIGIN_FORMAL, "formal", RunEvidence.STATUS_INTERRUPTED, false, false,
+         false, false, false, manifest.sourceDigest(), manifest.approvedCaseDigest(),
+         RunEvidence.TargetEvidence.none(), List.of(), List.of(), List.of(), List.of(),
+         Map.of("channel", "fixture"));
+   }
+
+   /** Formal green with only one of the two required assertions executed. */
+   public static RunEvidence formalGreenMissingOneOfMany() {
+      RunEvidence base = green();
+      return new RunEvidence(base.schema(), "formal-green-incomplete", RunEvidence.ORIGIN_FORMAL,
+         "formal", RunEvidence.STATUS_PASSED, true, false, false, true, false,
+         base.sourceDigest(), base.approvedCaseDigest(), base.target(), base.selectedUnits(),
+         base.executedUnits(),
+         List.of(outcome(ASSERTION_1, SCENARIO_MAIN, RunEvidence.STATUS_PASSED, "0", "0", "")),
+         base.artifacts(), Map.of("channel", "fixture"));
+   }
+
+   private static RunEvidence formalize(RunEvidence base, String runId) {
+      Map<String, Object> attributes = new LinkedHashMap<>(base.attributes());
+      attributes.put("channel", "formal-fixture");
+      return new RunEvidence(base.schema(), runId, RunEvidence.ORIGIN_FORMAL, "formal",
+         base.terminalStatus(), base.settled(), base.dryRun(), base.modelInvoked(),
+         base.cleanReset(), base.simulated(), base.sourceDigest(), base.approvedCaseDigest(),
+         base.target(), base.selectedUnits(), base.executedUnits(), base.assertions(),
+         base.artifacts(), attributes);
+   }
+
    // ---- persistence helpers ----
 
    public static void installRestSource(Workspace workspace, AutomationManifest manifest) {
