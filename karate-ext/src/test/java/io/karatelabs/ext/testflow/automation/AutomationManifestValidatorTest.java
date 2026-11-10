@@ -108,7 +108,8 @@ public class AutomationManifestValidatorTest {
          .withTechnicalValidation(AutomationManifest.NOT_VALIDATED)
          .withScriptRef("")
          .withSourceDigest("")
-         .withEvidenceRef("");
+         .withEvidenceRef("")
+         .withAuthoringRunIds(List.of());
       assertEquals(List.of(), validator.validate(notImplemented));
 
       AutomationManifest implemented = AutomationFixtures.valid()
@@ -122,6 +123,67 @@ public class AutomationManifestValidatorTest {
          AutomationManifest.AUTOMATION_STATUSES);
       assertThrows(IllegalArgumentException.class,
          () -> AutomationFixtures.valid().withAutomationStatus("passed"));
+   }
+
+   @Test
+   public void unimplementedBaselineNeedsNoImplementationMappingsOrEvidence() {
+      AutomationManifest baseline = AutomationFixtures.valid()
+         .withAutomationStatus(AutomationManifest.NOT_IMPLEMENTED)
+         .withTechnicalValidation(AutomationManifest.NOT_VALIDATED)
+         .withScriptRef("")
+         .withSourceDigest("")
+         .withEvidenceRef("")
+         .withScenarioStableIds(List.of())
+         .withAssertionIds(List.of())
+         .withRequirementCriteria(List.of())
+         .withAuthoringRunIds(List.of());
+      assertEquals(List.of(), validator.validate(baseline));
+   }
+
+   @Test
+   public void notImplementedRejectsSourceBackedTechnicalStatesAndEvidence() {
+      AutomationManifest baseline = AutomationFixtures.valid()
+         .withAutomationStatus(AutomationManifest.NOT_IMPLEMENTED)
+         .withTechnicalValidation(AutomationManifest.NOT_VALIDATED)
+         .withScriptRef("")
+         .withSourceDigest("")
+         .withEvidenceRef("")
+         .withAuthoringRunIds(List.of());
+
+      for (String state : AutomationManifest.TECHNICAL_VALIDATIONS) {
+         if (AutomationManifest.NOT_VALIDATED.equals(state)) {
+            continue;
+         }
+         AutomationManifest contradictory = baseline.withTechnicalValidation(state);
+         assertTrue(state + ": " + codes(validator.validate(contradictory)),
+            codes(validator.validate(contradictory))
+               .contains("technicalValidation.notImplementedRequiresNotValidated"));
+      }
+
+      assertTrue(codes(validator.validate(baseline.withSourceDigest(AutomationFixtures.SOURCE_SHA)))
+         .contains("sourceDigest.notAllowed"));
+      assertTrue(codes(validator.validate(baseline.withEvidenceRef("runs/authoring/run-1.json")))
+         .contains("evidenceRef.notAllowed"));
+      assertTrue(codes(validator.validate(baseline.withScriptRef(
+         "automation/features/USR-001.feature")))
+         .contains("automationStatus.notImplementedHasScript"));
+      assertTrue(codes(validator.validate(baseline.withAuthoringRunIds(List.of("run-1"))))
+         .contains("authoringRunIds.notAllowed"));
+   }
+
+   @Test
+   public void everyNonNotValidatedTechnicalStateRequiresImplementedOrVerified() {
+      for (String state : AutomationManifest.TECHNICAL_VALIDATIONS) {
+         if (AutomationManifest.NOT_VALIDATED.equals(state)) {
+            continue;
+         }
+         AutomationManifest implemented = AutomationFixtures.valid()
+            .withAutomationStatus(AutomationManifest.VERIFIED_GREEN.equals(state)
+               ? AutomationManifest.VERIFIED : AutomationManifest.IMPLEMENTED)
+            .withTechnicalValidation(state);
+         assertEquals(state + ": " + codes(validator.validate(implemented)), List.of(),
+            validator.validate(implemented));
+      }
    }
 
    @Test

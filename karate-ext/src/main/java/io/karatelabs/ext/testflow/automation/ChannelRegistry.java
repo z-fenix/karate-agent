@@ -26,6 +26,8 @@ public final class ChannelRegistry {
    public static final String BLOCK_UNKNOWN_CHANNEL = "unknown-channel";
    public static final String BLOCK_DEFERRED_MOBILE = "deferred-mobile";
    public static final String BLOCK_NOT_MEASURED = "notMeasured";
+   public static final String BLOCK_CANDIDATE_BLOCKED = "automation-candidate-blocked";
+   public static final String BLOCK_CANDIDATE_NO = "automation-candidate-no";
 
    /** Reserved id for the future independent performance engine/channel. */
    public static final String PERFORMANCE_CHANNEL_ID = "performance";
@@ -72,17 +74,27 @@ public final class ChannelRegistry {
       }
 
       AutomationChannel channel = eligibleChannel(testCase);
-      if (channel != null) {
+      String candidate = automationCandidate(testCase);
+      boolean candidateEligible = !"no".equals(candidate) && !"blocked".equals(candidate);
+      if (channel != null && candidateEligible) {
          return ChannelAssignment.assigned(testCase, channel,
             AutomationManifest.forCase(testCase));
       }
-      if (isPerformance(testCase)) {
+      if (isPerformance(testCase) && channel == null) {
          return blocked(testCase, BLOCK_NOT_MEASURED,
             "Performance execution requires an approved performance channel; notMeasured");
       }
-      if (isNativeMobile(testCase)) {
+      if (isNativeMobile(testCase) && channel == null) {
          return blocked(testCase, BLOCK_DEFERRED_MOBILE,
             "Native mobile is deferred; a desktop Web channel is not a substitute");
+      }
+      if ("blocked".equals(candidate)) {
+         return blocked(testCase, BLOCK_CANDIDATE_BLOCKED,
+            "The approved case is marked automation.candidate=blocked and must not be automated");
+      }
+      if ("no".equals(candidate)) {
+         return blocked(testCase, BLOCK_CANDIDATE_NO,
+            "The approved case is marked automation.candidate=no and must not be automated");
       }
       return blocked(testCase, BLOCK_UNKNOWN_CHANNEL,
          "No automation channel supports protocol '" + testCase.metadataText("protocol")
@@ -126,6 +138,11 @@ public final class ChannelRegistry {
    private static String automationLayer(CanonicalCase testCase) {
       Object layer = testCase.metadataMap("automation").get("layer");
       return layer instanceof String text ? text : "";
+   }
+
+   private static String automationCandidate(CanonicalCase testCase) {
+      Object candidate = testCase.metadataMap("automation").get("candidate");
+      return candidate instanceof String text ? text : "";
    }
 
    private static String lower(String value) {

@@ -177,16 +177,14 @@ public record AutomationManifest(
       return Sha256.a(canonicalJson(definition));
    }
 
-   /** Baseline manifest for an eligible case, before authoring has produced a verified source. */
+   /**
+    * Conservative routing baseline for an eligible case. Routing has no final-source identity or
+    * assertion evidence, so it must not claim {@code implemented}/{@code verified}: the baseline
+    * is an unimplemented manifest with no source, evidence, run ids or implementation mappings.
+    * A channel's {@code author} result replaces it with the fully validated manifest.
+    */
    public static AutomationManifest forCase(CanonicalCase testCase) {
-      Objects.requireNonNull(testCase, "testCase");
-      Map<String, Object> automation = testCase.metadataMap("automation");
-      String scriptRef = text(automation.get("script_ref"));
-      String evidenceRef = text(automation.get("evidence_ref"));
-      String status = scriptRef.isBlank() ? NOT_IMPLEMENTED : IMPLEMENTED;
-      return new AutomationManifest(testCase.caseId(), caseDigest(testCase), scriptRef, List.of(),
-         testCase.metadataStrings("requirementCriteria"), List.of(), "", status, NOT_VALIDATED,
-         evidenceRef, List.of(), List.of(), RunProjection.empty());
+      return notImplemented(testCase, "");
    }
 
    /** Unimplemented manifest for an unroutable case. The reason is a limitation, never a pass. */
@@ -277,10 +275,6 @@ public record AutomationManifest(
 
    private static String nullableText(String value) {
       return value == null ? "" : value;
-   }
-
-   private static String text(Object value) {
-      return value instanceof String text ? text : "";
    }
 
    private static String digest(String name, String value, boolean blankAllowed) {

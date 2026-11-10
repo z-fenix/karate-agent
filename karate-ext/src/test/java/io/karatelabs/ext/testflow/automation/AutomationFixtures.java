@@ -52,6 +52,12 @@ public final class AutomationFixtures {
          "TP-GRPC-001");
    }
 
+   /** Formal API case whose approved surface is Web: it must not borrow either channel. */
+   public static CanonicalCase mismatchedCase() {
+      return formalCase("MIS-001", "订单", "api", "rest", "web", "order-service",
+         "TP-MIS-001");
+   }
+
    public static CanonicalCase candidateCase() {
       return new CanonicalCase("CAND-001", "订单", "候选退款规则", "", "1. 提交退款", "1. 返回结果",
          "P1", "未执行", CanonicalCase.CANDIDATE, "退款阈值等待产品确认",
@@ -110,6 +116,20 @@ public final class AutomationFixtures {
       automation.put("evidence_ref", "");
       metadata.put("automation", automation);
       return metadata;
+   }
+
+   /**
+    * Copy of an approved case with only {@code automation.candidate} changed. The returned value
+    * is not approved; it pins the fail-closed candidate gate.
+    */
+   public static CanonicalCase withAutomationCandidate(CanonicalCase value, String candidate) {
+      Map<String, Object> metadata = new LinkedHashMap<>(value.metadata());
+      Map<String, Object> automation = new LinkedHashMap<>(value.metadataMap("automation"));
+      automation.put("candidate", candidate);
+      metadata.put("automation", automation);
+      return new CanonicalCase(value.caseId(), value.module(), value.title(),
+         value.preconditions(), value.steps(), value.expectedResult(), value.priority(),
+         value.executionResult(), value.caseSet(), value.gap(), metadata);
    }
 
    /**

@@ -23,10 +23,6 @@ public final class AutomationManifestValidator {
       Objects.requireNonNull(manifest, "manifest");
       List<ValidationIssue> issues = new ArrayList<>();
 
-      requiredIds(issues, "scenarioStableIds", manifest.scenarioStableIds());
-      requiredIds(issues, "assertionIds", manifest.assertionIds());
-      requiredIds(issues, "requirementCriteria", manifest.requirementCriteria());
-
       duplicates(issues, "scenarioStableIds", manifest.scenarioStableIds());
       duplicates(issues, "assertionIds", manifest.assertionIds());
       duplicates(issues, "requirementCriteria", manifest.requirementCriteria());
@@ -62,7 +58,27 @@ public final class AutomationManifestValidator {
             issues.add(ValidationIssue.of("automationStatus.notImplementedHasScript",
                "not_implemented cannot carry a script reference"));
          }
+         if (!manifest.sourceDigest().isBlank()) {
+            issues.add(ValidationIssue.of("sourceDigest.notAllowed",
+               "not_implemented has no final source and must not claim a source digest"));
+         }
+         if (!manifest.evidenceRef().isBlank()) {
+            issues.add(ValidationIssue.of("evidenceRef.notAllowed",
+               "not_implemented has no authored run and must not claim evidence"));
+         }
+         if (!manifest.authoringRunIds().isEmpty()) {
+            issues.add(ValidationIssue.of("authoringRunIds.notAllowed",
+               "not_implemented must not claim authoring run evidence"));
+         }
+         if (!AutomationManifest.NOT_VALIDATED.equals(technical)) {
+            issues.add(ValidationIssue.of(
+               "technicalValidation.notImplementedRequiresNotValidated",
+               "not_implemented can only carry the not-validated technical state"));
+         }
       } else {
+         requiredIds(issues, "scenarioStableIds", manifest.scenarioStableIds());
+         requiredIds(issues, "assertionIds", manifest.assertionIds());
+         requiredIds(issues, "requirementCriteria", manifest.requirementCriteria());
          if (manifest.scriptRef().isBlank()) {
             issues.add(ValidationIssue.of("scriptRef.required",
                "an implemented or verified manifest requires a script reference"));

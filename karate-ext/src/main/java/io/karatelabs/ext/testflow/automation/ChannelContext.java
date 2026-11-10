@@ -5,10 +5,12 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 
 /**
  * Explicitly supplied context for a channel capability check.
@@ -25,6 +27,15 @@ public record ChannelContext(
    List<String> secretReferences
 ) {
 
+   private static final Pattern SECRET_REFERENCE =
+      Pattern.compile("secret://[A-Za-z0-9][A-Za-z0-9._:/@-]{0,240}");
+   private static final Pattern JWT =
+      Pattern.compile("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+");
+   private static final List<String> RAW_SECRET_PREFIXES = List.of(
+      "Bearer ", "Basic ", "sk-", "sk_live_", "sk_test_", "pk_live_", "pk_test_",
+      "AKIA", "ASIA", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_",
+      "xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "AIza", "ya29.", "-----BEGIN ");
+
    public ChannelContext {
       protocolAssets = freezeMap(Objects.requireNonNull(protocolAssets, "protocolAssets"));
       targetEvidence = freezeMap(Objects.requireNonNull(targetEvidence, "targetEvidence"));
@@ -38,10 +49,10 @@ public record ChannelContext(
       List<String> references = new ArrayList<>(
          Objects.requireNonNull(secretReferences, "secretReferences"));
       for (String reference : references) {
-         if (reference == null
-            || !reference.matches("[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}")) {
+         if (reference == null || !SECRET_REFERENCE.matcher(reference).matches()) {
             throw new IllegalArgumentException(
-               "secretReferences must be references, not secret values: " + reference);
+               "secretReferences must be explicit secret:// references, not secret values: "
+                  + reference);
          }
       }
       secretReferences = List.copyOf(references);
@@ -77,7 +88,9 @@ public record ChannelContext(
    private static Map<String, Object> freezeMap(Map<String, Object> input) {
       Map<String, Object> copy = new LinkedHashMap<>();
       for (Map.Entry<String, Object> entry : input.entrySet()) {
-         copy.put(required("protocol asset key", entry.getKey()), freeze(entry.getValue()));
+         String key = required("protocol asset key", entry.getKey());
+         rejectSecretKeyedValue(key, entry.getValue());
+         copy.put(key, freeze(entry.getValue()));
       }
       return Collections.unmodifiableMap(copy);
    }
@@ -86,13 +99,16 @@ public record ChannelContext(
       if (value instanceof Map<?, ?> map) {
          Map<String, Object> copy = new LinkedHashMap<>();
          for (Map.Entry<?, ?> entry : map.entrySet()) {
-            copy.put(String.valueOf(entry.getKey()), freeze(entry.getValue()));
+            String key = String.valueOf(entry.getKey());
+            rejectSecretKeyedValue(key, entry.getValue());
+            copy.put(key, freeze(entry.getValue()));
          }
          return Collections.unmodifiableMap(copy);
       }
       if (value instanceof List<?> list) {
          List<Object> copy = new ArrayList<>();
          for (Object item : list) {
+            rejectRawSecret(item);
             copy.add(freeze(item));
          }
          return Collections.unmodifiableList(copy);
@@ -100,10 +116,53 @@ public record ChannelContext(
       if (value instanceof Set<?> set) {
          Set<Object> copy = new LinkedHashSet<>();
          for (Object item : set) {
+            rejectRawSecret(item);
             copy.add(freeze(item));
          }
          return Collections.unmodifiableSet(copy);
       }
+      if (value instanceof String text) {
+         rejectRawSecret(text);
+      }
       return value;
+   }
+
+   private static void rejectSecretKeyedValue(String key, Object value) {
+      if (value instanceof String text && isSecretKey(key) && !text.startsWith("secret://")) {
+         throw new IllegalArgumentException(
+            "assets under secret-shaped key '" + key + "' must be secret:// references");
+      }
+   }
+
+   private static void rejectRawSecret(Object value) {
+      if (value instanceof String text && looksLikeRawSecret(text)) {
+         throw new IllegalArgumentException(
+            "raw secret value is not allowed; supply an explicit secret:// reference");
+      }
+   }
+
+   private static boolean isSecretKey(String key) {
+      String normalized = key.toLowerCase(Locale.ROOT).replace('-', '_');
+      return normalized.equals("secret") || normalized.equals("secrets")
+         || normalized.endsWith("_secret")
+         || normalized.equals("password") || normalized.equals("passwd")
+         || normalized.equals("token") || normalized.endsWith("_token")
+         || normalized.equals("api_key") || normalized.equals("apikey")
+         || normalized.endsWith("_api_key") || normalized.endsWith("_apikey")
+         || normalized.equals("authorization")
+         || normalized.equals("credential") || normalized.equals("credentials")
+         || normalized.equals("private_key");
+   }
+
+   private static boolean looksLikeRawSecret(String text) {
+      if (text.startsWith("secret://")) {
+         return false;
+      }
+      for (String prefix : RAW_SECRET_PREFIXES) {
+         if (text.startsWith(prefix)) {
+            return true;
+         }
+      }
+      return JWT.matcher(text).matches() || text.contains("PRIVATE KEY-----");
    }
 }
