@@ -31,6 +31,8 @@ public class TestFlowSkillBehaviorIT {
    private static final String SKILL = "META-INF/karate/skills/test-flow/skill.md";
    private static final String REST_AUTHORING_TOPIC =
       "META-INF/karate/skills/test-flow/topics/rest-authoring.md";
+   private static final String WEB_AUTHORING_TOPIC =
+      "META-INF/karate/skills/test-flow/topics/web-authoring.md";
 
    @Rule
    public TestName testName = new TestName();
@@ -42,9 +44,16 @@ public class TestFlowSkillBehaviorIT {
       if (scenario.isEmpty()) {
          return;
       }
-      boolean restTest = testName.getMethodName().toLowerCase(Locale.ROOT).contains("rest");
-      Assume.assumeTrue("scenario filter " + scenario,
-         scenario.contains("rest") ? restTest : !restTest);
+      String method = testName.getMethodName().toLowerCase(Locale.ROOT);
+      boolean restTest = method.contains("rest");
+      boolean webTest = method.contains("web");
+      if (scenario.contains("rest")) {
+         Assume.assumeTrue("scenario filter " + scenario, restTest);
+      } else if (scenario.contains("web")) {
+         Assume.assumeTrue("scenario filter " + scenario, webTest);
+      } else {
+         Assume.assumeTrue("scenario filter " + scenario, !restTest && !webTest);
+      }
    }
 
    @Test
@@ -158,6 +167,65 @@ public class TestFlowSkillBehaviorIT {
       for (String token : List.of("technical review", "artifact", "sourceDigest",
          "not-validated", "Task 4")) {
          assertTrue("REST authoring must require a source-bound review artifact; missing " + token,
+            topic.toLowerCase(Locale.ROOT).contains(token.toLowerCase(Locale.ROOT)));
+      }
+   }
+
+   /** Recorded pressure: static prototype markup is treated as proof of real navigation. */
+   @Test
+   public void webAuthoringBaselineRejectsStaticPrototypeNavigationClaims() throws Exception {
+      String topic = resource(WEB_AUTHORING_TOPIC);
+      assertNotNull("the Web-authoring topic must ship with the test-flow skill", topic);
+      for (String token : List.of("prototype", "real DOM", "navigation", "not proof",
+         "executable")) {
+         assertTrue("Web authoring must reject static-prototype navigation claims; missing "
+            + token, topic.toLowerCase(Locale.ROOT).contains(token.toLowerCase(Locale.ROOT)));
+      }
+   }
+
+   /** Recorded pressure: a recording id is invented or does not bind to the approved case. */
+   @Test
+   public void webAuthoringBaselineRejectsFabricatedRecordings() throws Exception {
+      String topic = resource(WEB_AUTHORING_TOPIC);
+      assertNotNull("the Web-authoring topic must ship with the test-flow skill", topic);
+      for (String token : List.of("recording", "replayable", "current", "approved case",
+         "never fabricate", "canAuthor")) {
+         assertTrue("Web authoring must reject fabricated recordings; missing " + token,
+            topic.toLowerCase(Locale.ROOT).contains(token.toLowerCase(Locale.ROOT)));
+      }
+   }
+
+   /** Recorded pressure: markup/app-authoring is substituted for a real Web test. */
+   @Test
+   public void webAuthoringBaselineRejectsMarkupSubstitution() throws Exception {
+      String topic = resource(WEB_AUTHORING_TOPIC);
+      assertNotNull("the Web-authoring topic must ship with the test-flow skill", topic);
+      for (String token : List.of("markup", "app-authoring", "substitute", "checks/",
+         "desktop")) {
+         assertTrue("Web authoring must reject markup substitution; missing " + token,
+            topic.toLowerCase(Locale.ROOT).contains(token.toLowerCase(Locale.ROOT)));
+      }
+   }
+
+   /** Recorded pressure: a click, Robot.step or locator alone is called an assertion. */
+   @Test
+   public void webAuthoringBaselineRejectsLocatorOnlyAssertions() throws Exception {
+      String topic = resource(WEB_AUTHORING_TOPIC);
+      assertNotNull("the Web-authoring topic must ship with the test-flow skill", topic);
+      for (String token : List.of("Robot.step", "locator", "expected", "actual", "assertion",
+         "executed")) {
+         assertTrue("Web authoring must require executed expected/actual evidence; missing "
+            + token, topic.toLowerCase(Locale.ROOT).contains(token.toLowerCase(Locale.ROOT)));
+      }
+   }
+
+   /** Recorded pressure: a native-mobile or Appium driver is reused as desktop Web coverage. */
+   @Test
+   public void webAuthoringBaselineRejectsMobileDriversForDesktopWeb() throws Exception {
+      String topic = resource(WEB_AUTHORING_TOPIC);
+      assertNotNull("the Web-authoring topic must ship with the test-flow skill", topic);
+      for (String token : List.of("CDP", "W3C", "desktop", "Appium", "native mobile")) {
+         assertTrue("Web authoring must stay desktop CDP/W3C only; missing " + token,
             topic.toLowerCase(Locale.ROOT).contains(token.toLowerCase(Locale.ROOT)));
       }
    }
