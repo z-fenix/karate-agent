@@ -4,10 +4,11 @@ import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider;
+import io.karatelabs.ext.testflow.core.ApprovalDigest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalService;
+import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.core.FlowStore;
-import io.karatelabs.ext.testflow.core.TestFlowSnapshot;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.design.CanonicalCaseValidator;
@@ -55,7 +56,11 @@ public final class FormalExecutionService {
    private final ProductionFormalRunner productionRunner;
    private final ExecutionEvidenceLinker linker;
 
-   public FormalExecutionService(RunGateway gateway) {
+   /**
+    * Test/non-production seam. The only public execution entry is {@link #at(Path)}; a
+    * caller-constructed gateway is not production authorization.
+    */
+   FormalExecutionService(RunGateway gateway) {
       this(Objects.requireNonNull(gateway, "gateway"), null, null, new ExecutionEvidenceLinker());
    }
 
@@ -133,20 +138,24 @@ public final class FormalExecutionService {
          return blocked(batchId, 0, 0, 0, List.of("approval.stale:" + message(e)));
       }
 
-      TestFlowSnapshot flow;
+      Map<String, Object> snapshot;
       try {
-         flow = new FlowStore(workspace).load();
+         snapshot = readApprovalSnapshot(workspace, approval);
       } catch (RuntimeException e) {
-         return blocked(batchId, 0, 0, 0, List.of("approval.required:" + message(e)));
+         return blocked(batchId, 0, 0, 0, List.of("approval.snapshot.invalid:"
+            + message(e)));
       }
-      Map<String, Object> approvalData = map(flow.data().get("casesApproval"));
-      List<String> selected = strings(approvalData.get("selectedCaseIds"));
+      List<String> selected = strings(snapshot.get("selectedCaseIds"));
       if (selected.isEmpty()) {
          return blocked(batchId, 0, 0, 0, List.of("approval.selection.missing"));
       }
-      Map<String, Object> policy = map(approvalData.get("executionPolicy"));
-      List<String> allowedHosts = strings(policy.get("allowedHosts"));
-      List<String> allowedProtocols = strings(policy.get("protocols"));
+      CaseApprovalRequest.ExecutionPolicy policy;
+      try {
+         policy = policyFromMap(map(snapshot.get("executionPolicy")));
+      } catch (RuntimeException e) {
+         return blocked(batchId, selected.size(), 0, 0,
+            List.of("approval.policy.invalid:" + message(e)));
+      }
       RunGateway dryGateway = gateway != null ? gateway : new KarateRunGateway(productionRoot);
 
       Map<String, CanonicalCase> canonical;
@@ -243,9 +252,7 @@ public final class FormalExecutionService {
                   record = gateway.suite(suiteRequest(workspace, manifest, policy, request));
                } else {
                   ProductionFormalRunner.Result result = productionRunner.run(workspace,
-                     testCase, manifest, string(policy.get("targetEnvironment")), allowedHosts,
-                     allowedProtocols, request.configVersion(),
-                     string(policy.get("mockPolicy")), request.props());
+                     testCase, manifest, policy, request.configVersion(), request.props());
                   record = result.record();
                   evidence = result.evidence();
                }
@@ -309,8 +316,9 @@ public final class FormalExecutionService {
    }
 
    private SuiteRequest suiteRequest(Workspace workspace, AutomationManifest manifest,
-                                     Map<String, Object> policy, ExecutionRequest request) {
-      String environment = string(policy.get("targetEnvironment"));
+                                     CaseApprovalRequest.ExecutionPolicy policy,
+                                     ExecutionRequest request) {
+      String environment = policy.targetEnvironment();
       return SuiteRequest.builder()
          .paths(workspace.resolve(manifest.scriptRef()).toString())
          .origin(SuiteRequest.ORIGIN_FORMAL)
@@ -322,9 +330,9 @@ public final class FormalExecutionService {
          .env(environment)
          .props(request.props())
          .configVersion(request.configVersion())
-         .mockPolicy(string(policy.get("mockPolicy")))
-         .browser(first(policy.get("browsers")))
-         .protocol(first(policy.get("protocols")))
+         .mockPolicy(policy.mockPolicy())
+         .browser(first(policy.browsers()))
+         .protocol(first(policy.protocols()))
          .target(environment)
          .environment(environment)
          .build();
@@ -345,8 +353,58 @@ public final class FormalExecutionService {
       }
    }
 
-   private static List<CanonicalCase> readCanonicalCases(Workspace workspace) {
-      Path path = workspace.resolve("design/canonical-cases.json");
+   private static Map<String, Object> readApprovalSnapshot(Workspace workspace,
+                                                           ApprovalRecord approval) {
+      Path path;
+      try {
+         path = workspace.resolve(approval.snapshot().path());
+      } catch (RuntimeException e) {
+         throw new SecurityException("the approval snapshot escapes the flow workspace", e);
+      }
+      byte[] bytes;
+      try {
+         bytes = Files.readAllBytes(path);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read the approval snapshot", e);
+      }
+      if (!approval.snapshot().sha256().equals(Sha256.a(bytes))
+         || approval.snapshot().size() != bytes.length) {
+         throw new SecurityException("the approval snapshot bytes changed");
+      }
+      Map<String, Object> snapshot;
+      try {
+         Object parsed = Json.parseStrict(new String(bytes, StandardCharsets.UTF_8));
+         if (!(parsed instanceof Map<?, ?> map)) {
+            throw new IllegalStateException("the approval snapshot is not a JSON object");
+         }
+         snapshot = new LinkedHashMap<>();
+         map.forEach((key, value) -> snapshot.put(String.valueOf(key), value));
+      } catch (RuntimeException e) {
+         throw new IllegalStateException("cannot parse the approval snapshot", e);
+      }
+      if (!ApprovalDigest.COMPLETED_SCHEMA.equals(snapshot.get("schema"))
+         || !ApprovalRecord.KIND_CASES.equals(snapshot.get("kind"))
+         || !approval.digest().equals(snapshot.get("digest"))
+         || !workspace.flowId().equals(snapshot.get("flowId"))) {
+         throw new SecurityException("the approval snapshot does not match the current T approval");
+      }
+      return snapshot;
+   }
+
+   private static CaseApprovalRequest.ExecutionPolicy policyFromMap(Map<String, Object> map) {
+      return new CaseApprovalRequest.ExecutionPolicy(string(map.get("targetEnvironment")),
+         strings(map.get("allowedHosts")), strings(map.get("protocols")),
+         strings(map.get("browsers")), strings(map.get("accountRoles")),
+         strings(map.get("secretReferences")), strings(map.get("allowedWriteCaseIds")),
+         strings(map.get("allowedCleanupCaseIds")), string(map.get("mockPolicy")),
+         intValue(map.get("maxRetries")), intValue(map.get("maxRepairs")));
+   }
+
+   private static int intValue(Object value) {
+      return value instanceof Number number ? number.intValue() : 0;
+   }
+
+   private static List<CanonicalCase> readCanonicalCases(Workspace workspace) {      Path path = workspace.resolve("design/canonical-cases.json");
       if (!Files.isRegularFile(path)) {
          throw new IllegalStateException("canonical cases are missing");
       }

@@ -36,11 +36,12 @@ final class RunnerFormalObservationAdapter implements RunObservation.Adapter {
    private final String provider;
    private final List<String> allowedHosts;
    private final List<String> allowedProtocols;
+   private final String expectedUrl;
 
    RunnerFormalObservationAdapter(Path projectRoot, String expectedSourceDigest,
                                   String approvedCaseDigest, String environment,
                                   String provider, List<String> allowedHosts,
-                                  List<String> allowedProtocols) {
+                                  List<String> allowedProtocols, String expectedUrl) {
       this.projectRoot = Objects.requireNonNull(projectRoot, "projectRoot");
       this.expectedSourceDigest = expectedSourceDigest == null ? "" : expectedSourceDigest;
       this.approvedCaseDigest = approvedCaseDigest == null ? "" : approvedCaseDigest;
@@ -49,6 +50,7 @@ final class RunnerFormalObservationAdapter implements RunObservation.Adapter {
       this.allowedHosts = List.copyOf(Objects.requireNonNull(allowedHosts, "allowedHosts"));
       this.allowedProtocols =
          List.copyOf(Objects.requireNonNull(allowedProtocols, "allowedProtocols"));
+      this.expectedUrl = expectedUrl == null ? "" : expectedUrl;
    }
 
    @Override
@@ -68,6 +70,9 @@ final class RunnerFormalObservationAdapter implements RunObservation.Adapter {
          return RunObservation.unsupported();
       }
       if (exchange == null || exchange.url().isBlank()) {
+         return RunObservation.unsupported();
+      }
+      if (!expectedUrl.isBlank() && !expectedUrl.equals(exchange.url())) {
          return RunObservation.unsupported();
       }
       if (!allowed(exchange.url())) {

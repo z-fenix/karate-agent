@@ -291,6 +291,59 @@ public class FormalExecutionServiceTest {
    }
 
    @Test
+   public void ledgerMissingEntriesFailsClosed() {
+      Map<String, Object> root = new LinkedHashMap<>();
+      root.put("schema", ConfirmationLedger.SCHEMA);
+      root.put("flowId", workspace.flowId());
+      workspace.replaceAtomic(ConfirmationLedger.LEDGER,
+         (Json.of(root).toStringPretty() + "\n").getBytes(StandardCharsets.UTF_8));
+
+      ConfirmationLedger ledger = new ConfirmationLedger(workspace);
+      assertThrows(IllegalStateException.class, () -> ledger.tryConsume(
+         FormalEligibilityKey.of(AutomationFixtures.valid()), "authoring-red-1"));
+   }
+
+   @Test
+   public void settleRejectsForeignSourceRecordBeforeAnyTransition() {
+      ConfirmationLedger ledger = new ConfirmationLedger(workspace);
+      FormalEligibilityKey key = FormalEligibilityKey.of(AutomationFixtures.valid());
+      ConfirmationToken token = ledger.tryConsume(key, "authoring-red-1");
+      RunRecord foreign = RunFixtures.formalRecord("formal-foreign",
+         RunEvidence.STATUS_FAILED, true, "d".repeat(64));
+
+      assertThrows(IllegalArgumentException.class, () -> ledger.settle(token, foreign));
+      assertThrows(ConfirmationConsumedException.class,
+         () -> new ConfirmationLedger(workspace).tryConsume(key, "authoring-red-1"));
+   }
+
+   @Test
+   public void linkerCannotObserveBlankOrMismatchedEvidenceDigests() {
+      AutomationManifest manifest = AutomationFixtures.valid();
+      ExecutionEvidenceLinker linker = new ExecutionEvidenceLinker();
+      RunRecord record = RunFixtures.terminalFormalGreen();
+      RunEvidence green = RunFixtures.formalGreen();
+
+      RunEvidence blank = new RunEvidence(RunEvidence.SCHEMA, green.runId(), green.origin(),
+         green.mode(), green.terminalStatus(), green.settled(), green.dryRun(),
+         green.modelInvoked(), green.cleanReset(), green.simulated(), "", "", green.target(),
+         green.selectedUnits(), green.executedUnits(), green.assertions(), green.artifacts(),
+         green.attributes());
+      ExecutionEvidenceLinker.Linked unbound = linker.link(workspace, manifest.caseId(), record,
+         blank, manifest.approvedCaseDigest(), manifest.sourceDigest());
+      assertFalse(unbound.observed());
+      assertTrue(unbound.issues().stream().anyMatch(issue -> issue.contains("sourceDigest")));
+
+      RunEvidence mismatched = new RunEvidence(RunEvidence.SCHEMA, green.runId(),
+         green.origin(), green.mode(), green.terminalStatus(), green.settled(), green.dryRun(),
+         green.modelInvoked(), green.cleanReset(), green.simulated(), "f".repeat(64),
+         "f".repeat(64), green.target(), green.selectedUnits(), green.executedUnits(),
+         green.assertions(), green.artifacts(), green.attributes());
+      ExecutionEvidenceLinker.Linked wrong = linker.link(workspace, manifest.caseId(), record,
+         mismatched, manifest.approvedCaseDigest(), manifest.sourceDigest());
+      assertFalse(wrong.observed());
+   }
+
+   @Test
    public void unobservedFormalGreenIsLinkedButCannotBecomeBusinessPass() throws Exception {
       AutomationManifest manifest = installEligible(caseOne, true);
       RunEvidence unobserved = RunFixtures.unobservedFormalGreenFor(manifest, "formal-unobserved");
@@ -302,8 +355,8 @@ public class FormalExecutionServiceTest {
       assertFalse(batch.runs().get(0).observed());
       CaseExecutionHistory history = new CaseExecutionHistory(caseOne.caseId(),
          List.of(unobserved), List.of(), false, false,
-         List.of(caseOne.caseId() + "-main"), List.of(caseOne.caseId() + "-A1"), Map.of(), 1, 1,
-         1);
+         List.of(caseOne.caseId() + "-main"), List.of(caseOne.caseId() + "-A1"), Map.of(),
+         manifest.sourceDigest(), manifest.approvedCaseDigest(), 1, 1, 1);
       CaseExecutionResult result = new ExecutionResultJoiner().join(history);
       assertEquals(CaseExecutionResult.PENDING, result.executionResult());
    }

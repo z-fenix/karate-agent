@@ -1,5 +1,6 @@
 package io.karatelabs.ext.testflow.execution;
 
+import io.karatelabs.ext.testflow.automation.AutomationFixtures;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,6 +19,8 @@ public final class CaseHistoryFixtures {
       List.of(RunFixtures.SCENARIO_MAIN, RunFixtures.SCENARIO_VALIDATION);
    public static final List<String> REQUIRED_ASSERTIONS =
       List.of(RunFixtures.ASSERTION_1, RunFixtures.ASSERTION_2);
+   public static final String SOURCE_DIGEST = AutomationFixtures.valid().sourceDigest();
+   public static final String CASE_DIGEST = AutomationFixtures.valid().approvedCaseDigest();
 
    private CaseHistoryFixtures() {
    }
@@ -83,7 +86,8 @@ public final class CaseHistoryFixtures {
       CaseExecutionHistory base = history(List.of(), List.of());
       return new CaseExecutionHistory(base.caseId(), base.formalRuns(), base.otherRuns(), true,
          false, base.requiredScenarioIds(), base.requiredAssertionIds(),
-         base.formalFailureClassifications(), base.scenarioCount(), base.stepCount(),
+         base.formalFailureClassifications(), base.expectedSourceDigest(),
+         base.expectedApprovedCaseDigest(), base.scenarioCount(), base.stepCount(),
          base.uniqueCaseCount());
    }
 
@@ -91,7 +95,8 @@ public final class CaseHistoryFixtures {
       CaseExecutionHistory base = history(List.of(), List.of());
       return new CaseExecutionHistory(base.caseId(), base.formalRuns(), base.otherRuns(), false,
          true, base.requiredScenarioIds(), base.requiredAssertionIds(),
-         base.formalFailureClassifications(), base.scenarioCount(), base.stepCount(),
+         base.formalFailureClassifications(), base.expectedSourceDigest(),
+         base.expectedApprovedCaseDigest(), base.scenarioCount(), base.stepCount(),
          base.uniqueCaseCount());
    }
 
@@ -122,10 +127,37 @@ public final class CaseHistoryFixtures {
          .withScenarioAndStepCounts(scenarios, steps, uniqueCases);
    }
 
+   /** A partial 1:N green with no approved required mappings: must never pass. */
+   public static CaseExecutionHistory emptyRequirementsWithPartialGreen() {
+      return history(List.of(RunFixtures.formalGreenMissingOneOfMany()), List.of())
+         .withRequiredMappings(List.of(), List.of());
+   }
+
+   /** A complete green with no approved required mappings: still must never pass. */
+   public static CaseExecutionHistory emptyRequirementsWithCompleteGreen() {
+      return history(List.of(RunFixtures.formalGreen()), List.of())
+         .withRequiredMappings(List.of(), List.of());
+   }
+
+   public static CaseExecutionHistory mismatchedExpectedSource() {
+      return history(List.of(RunFixtures.formalGreen()), List.of())
+         .withExpectedDigests("f".repeat(64), CASE_DIGEST);
+   }
+
+   public static CaseExecutionHistory mismatchedExpectedCase() {
+      return history(List.of(RunFixtures.formalGreen()), List.of())
+         .withExpectedDigests(SOURCE_DIGEST, "f".repeat(64));
+   }
+
+   public static CaseExecutionHistory blankExpectedDigests() {
+      return history(List.of(RunFixtures.formalGreen()), List.of())
+         .withExpectedDigests("", "");
+   }
+
    private static CaseExecutionHistory history(List<RunEvidence> formal,
                                                List<RunEvidence> other) {
       return new CaseExecutionHistory(RunFixtures.CASE_ID, formal, other, false, false,
-         REQUIRED_SCENARIOS, REQUIRED_ASSERTIONS, Map.of(), 0, 0, 0);
+         REQUIRED_SCENARIOS, REQUIRED_ASSERTIONS, Map.of(), SOURCE_DIGEST, CASE_DIGEST, 0, 0, 0);
    }
 
    static final class Builder {
@@ -181,7 +213,7 @@ public final class CaseHistoryFixtures {
       CaseExecutionHistory build() {
          return new CaseExecutionHistory(RunFixtures.CASE_ID, formal, other, neverSelected,
             dependencySkipped, requiredScenarios, requiredAssertions, classifications,
-            scenarioCount, stepCount, uniqueCaseCount);
+            SOURCE_DIGEST, CASE_DIGEST, scenarioCount, stepCount, uniqueCaseCount);
       }
    }
 }

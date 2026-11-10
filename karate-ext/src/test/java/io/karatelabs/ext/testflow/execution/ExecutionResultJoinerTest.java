@@ -143,6 +143,32 @@ public class ExecutionResultJoinerTest {
    }
 
    @Test
+   public void emptyApprovedMappingsCannotPassEvenForCompleteGreen() {
+      CaseExecutionResult partial = joiner.join(
+         CaseHistoryFixtures.emptyRequirementsWithPartialGreen());
+      assertEquals(CaseExecutionResult.PENDING, partial.executionResult());
+      assertTrue(partial.issues().stream().anyMatch(issue -> issue.contains("required")));
+
+      CaseExecutionResult complete = joiner.join(
+         CaseHistoryFixtures.emptyRequirementsWithCompleteGreen());
+      assertEquals(CaseExecutionResult.PENDING, complete.executionResult());
+      assertEquals(RunEvidence.STATUS_PASSED, complete.rawStatus());
+      assertTrue(complete.issues().stream().anyMatch(issue -> issue.contains("required")));
+   }
+
+   @Test
+   public void unverifiedOrMismatchedRunDigestsCannotPass() {
+      assertEquals(CaseExecutionResult.PENDING,
+         joiner.join(CaseHistoryFixtures.mismatchedExpectedSource()).executionResult());
+      assertEquals(CaseExecutionResult.PENDING,
+         joiner.join(CaseHistoryFixtures.mismatchedExpectedCase()).executionResult());
+      CaseExecutionResult blank = joiner.join(CaseHistoryFixtures.blankExpectedDigests());
+      assertEquals(CaseExecutionResult.PENDING, blank.executionResult());
+      assertTrue(blank.issues().stream()
+         .anyMatch(issue -> issue.contains("verification") || issue.contains("source")));
+   }
+
+   @Test
    public void scenarioStepAndUniqueCaseCountsStaySeparate() {
       CaseExecutionResult result = joiner.join(CaseHistoryFixtures.withCounts(2, 5, 1));
       assertEquals(2, result.scenarioCount());

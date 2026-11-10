@@ -32,6 +32,11 @@ import java.util.regex.Pattern;
  * settled non-confirmation is intentionally fail-closed: it does not release the key, so it cannot
  * be used to fish for a later green. A repaired source/assertion digest creates a different key;
  * this ledger never resets Task 6's shared repair/retry budget.</p>
+ *
+ * <p><b>Crash-left reservations:</b> a process that dies between {@link #tryConsume} and
+ * {@link #settle}/{@link #release} leaves a {@code RESERVED} entry. That key remains conservatively
+ * blocked for every later caller; there is no automatic timeout or silent reclaim. Recovery is an
+ * explicit operator action on the persisted ledger, never an execution-path guess.</p>
  */
 public final class ConfirmationLedger {
 
@@ -82,6 +87,10 @@ public final class ConfirmationLedger {
       if (!SuiteRequest.ORIGIN_FORMAL.equals(record.origin()) || record.dryRun()) {
          throw new IllegalArgumentException(
             "only a non-dry formal run can settle a product-red confirmation");
+      }
+      if (!token.key().sourceDigest().equals(record.sourceDigest())) {
+         throw new IllegalArgumentException(
+            "the run source digest does not match the reserved confirmation key");
       }
       locked(() -> {
          validateToken(token);
@@ -163,15 +172,19 @@ public final class ConfirmationLedger {
             + root.get("flowId") + ", not " + workspace.flowId());
       }
       Object rawEntries = root.get("entries");
-      if (rawEntries instanceof List<?> entries) {
-         for (Object raw : entries) {
-            if (!(raw instanceof Map<?, ?> map)) {
-               throw new IllegalStateException("confirmation ledger contains a non-object entry");
-            }
-            state.entries.add(Entry.fromMap(map));
-         }
-      } else if (rawEntries != null) {
+      if (rawEntries == null) {
+         throw new IllegalStateException(
+            "confirmation ledger is missing its entries array; refusing to treat corrupt state "
+               + "as an empty ledger");
+      }
+      if (!(rawEntries instanceof List<?> entries)) {
          throw new IllegalStateException("confirmation ledger entries must be an array");
+      }
+      for (Object raw : entries) {
+         if (!(raw instanceof Map<?, ?> map)) {
+            throw new IllegalStateException("confirmation ledger contains a non-object entry");
+         }
+         state.entries.add(Entry.fromMap(map));
       }
       return state;
    }

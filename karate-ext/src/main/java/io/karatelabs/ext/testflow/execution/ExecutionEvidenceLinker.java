@@ -55,23 +55,32 @@ public final class ExecutionEvidenceLinker {
          && !evidence.terminalStatus().equals(record.terminalStatus())) {
          issues.add("evidence.terminalStatus");
       }
-      if (!expectedSourceDigest.isBlank()
-         && !expectedSourceDigest.equals(record.sourceDigest())) {
-         issues.add("record.sourceDigest");
+      if (expectedSourceDigest.isBlank()) {
+         issues.add("expected.sourceDigest.missing");
+      } else {
+         if (!expectedSourceDigest.equals(record.sourceDigest())) {
+            issues.add("record.sourceDigest");
+         }
+         if (!expectedSourceDigest.equals(evidence.sourceDigest())) {
+            issues.add("evidence.sourceDigest");
+         }
       }
-      if (!expectedSourceDigest.isBlank() && !evidence.sourceDigest().isBlank()
-         && !expectedSourceDigest.equals(evidence.sourceDigest())) {
-         issues.add("evidence.sourceDigest");
-      }
-      if (!expectedApprovedCaseDigest.isBlank()
-         && !evidence.approvedCaseDigest().isBlank()
-         && !expectedApprovedCaseDigest.equals(evidence.approvedCaseDigest())) {
+      if (expectedApprovedCaseDigest.isBlank()) {
+         issues.add("expected.approvedCase.missing");
+      } else if (!expectedApprovedCaseDigest.equals(evidence.approvedCaseDigest())) {
          issues.add("evidence.approvedCase");
       }
       if (!RunEvidence.ORIGIN_FORMAL.equals(evidence.origin())) {
          issues.add("evidence.origin:" + evidence.origin());
       }
+      boolean sourceBound = !expectedSourceDigest.isBlank()
+         && expectedSourceDigest.equals(record.sourceDigest())
+         && expectedSourceDigest.equals(evidence.sourceDigest());
+      boolean caseBound = !expectedApprovedCaseDigest.isBlank()
+         && expectedApprovedCaseDigest.equals(evidence.approvedCaseDigest());
       boolean observed = issues.isEmpty()
+         && sourceBound
+         && caseBound
          && RunEvidence.ORIGIN_FORMAL.equals(evidence.origin())
          && evidence.realRun()
          && !evidence.modelInvoked()

@@ -256,6 +256,12 @@ public final class WebFixtures {
     * API cases are approved too but are not Web-eligible).
     */
    public static Fixture installAuthoringWorkspace(Path root, List<CanonicalCase> webCases) {
+      return installAuthoringWorkspace(root, webCases, defaultPolicy());
+   }
+
+   /** Full post-T flux with an explicit T execution policy for formal-execution wiring tests. */
+   public static Fixture installAuthoringWorkspace(Path root, List<CanonicalCase> webCases,
+                                                   CaseApprovalRequest.ExecutionPolicy policy) {
       Path projectRoot = root.toAbsolutePath().normalize();
       DesignFixtures.installCaseReview(projectRoot);
       Workspace workspace = DesignFixtures.workspace();
@@ -282,7 +288,6 @@ public final class WebFixtures {
       }
       ApprovalRecord approval;
       try {
-         CaseApprovalRequest.ExecutionPolicy policy = defaultPolicy();
          String digest = approvals.currentCasesDigest(FLOW_ID, selected, policy);
          CaseApprovalRequest request = new CaseApprovalRequest("tester", "cli", digest,
             audit.nonBlockingFindingIds(), candidates, selected, policy,
@@ -304,10 +309,10 @@ public final class WebFixtures {
          }
       }
       AuthoringContext context = new AuthoringContext(workspace, approval, selected,
-         defaultPolicy(), contextCase, AutomationManifest.caseDigest(contextCase),
+         policy, contextCase, AutomationManifest.caseDigest(contextCase),
          ChannelContext.empty());
       SESSIONS.put(context, FakeWebDriverSession.valid());
-      return new Fixture(workspace, projectRoot, approval, defaultPolicy(), context);
+      return new Fixture(workspace, projectRoot, approval, policy, context);
    }
 
    public static Map<String, String> defaultTexts() {

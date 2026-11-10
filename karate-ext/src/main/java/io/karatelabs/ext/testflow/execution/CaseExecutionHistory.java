@@ -15,8 +15,11 @@ import java.util.Objects;
  * exact latest formal run id; an older or authoring diagnosis cannot authorize it.</p>
  *
  * <p>{@code requiredScenarioIds}/{@code requiredAssertionIds} preserve the approved 1:N mapping so
- * a green run missing any required scenario or assertion cannot become {@code 通过}. The scenario,
- * step and unique-case counts are independent fields and are never added together.</p>
+ * a green run missing any required scenario or assertion cannot become {@code 通过}. Empty required
+ * lists are never treated as "use executed IDs"; they fail closed to {@code 待定} with an explicit
+ * issue. {@code expectedSourceDigest}/{@code expectedApprovedCaseDigest} carry the trusted exact-run
+ * binding so a mismatched/unlinked green evidence cannot be promoted. The scenario, step and
+ * unique-case counts are independent fields and are never added together.</p>
  */
 public record CaseExecutionHistory(
    String caseId,
@@ -27,10 +30,14 @@ public record CaseExecutionHistory(
    List<String> requiredScenarioIds,
    List<String> requiredAssertionIds,
    Map<String, String> formalFailureClassifications,
+   String expectedSourceDigest,
+   String expectedApprovedCaseDigest,
    int scenarioCount,
    int stepCount,
    int uniqueCaseCount
 ) {
+
+   private static final String DIGEST = "[0-9a-f]{64}";
 
    public CaseExecutionHistory {
       if (caseId == null || caseId.isBlank()) {
@@ -51,6 +58,9 @@ public record CaseExecutionHistory(
             classifications.put(runId, classification);
          });
       formalFailureClassifications = Map.copyOf(classifications);
+      expectedSourceDigest = digest("expectedSourceDigest", expectedSourceDigest);
+      expectedApprovedCaseDigest = digest("expectedApprovedCaseDigest",
+         expectedApprovedCaseDigest);
       if (scenarioCount < 0 || stepCount < 0 || uniqueCaseCount < 0) {
          throw new IllegalArgumentException("execution history counts must not be negative");
       }
@@ -58,15 +68,33 @@ public record CaseExecutionHistory(
 
    public CaseExecutionHistory withFormalRuns(List<RunEvidence> value) {
       return new CaseExecutionHistory(caseId, value, otherRuns, neverSelected, dependencySkipped,
-         requiredScenarioIds, requiredAssertionIds, formalFailureClassifications, scenarioCount,
-         stepCount, uniqueCaseCount);
+         requiredScenarioIds, requiredAssertionIds, formalFailureClassifications,
+         expectedSourceDigest, expectedApprovedCaseDigest, scenarioCount, stepCount,
+         uniqueCaseCount);
    }
 
    public CaseExecutionHistory withFailureClassification(String runId, String classification) {
       Map<String, String> merged = new LinkedHashMap<>(formalFailureClassifications);
       merged.put(runId, classification);
       return new CaseExecutionHistory(caseId, formalRuns, otherRuns, neverSelected,
-         dependencySkipped, requiredScenarioIds, requiredAssertionIds, merged, scenarioCount,
+         dependencySkipped, requiredScenarioIds, requiredAssertionIds, merged,
+         expectedSourceDigest, expectedApprovedCaseDigest, scenarioCount, stepCount,
+         uniqueCaseCount);
+   }
+
+   public CaseExecutionHistory withRequiredMappings(List<String> scenarios,
+                                                     List<String> assertions) {
+      return new CaseExecutionHistory(caseId, formalRuns, otherRuns, neverSelected,
+         dependencySkipped, scenarios, assertions, formalFailureClassifications,
+         expectedSourceDigest, expectedApprovedCaseDigest, scenarioCount, stepCount,
+         uniqueCaseCount);
+   }
+
+   public CaseExecutionHistory withExpectedDigests(String sourceDigest,
+                                                    String approvedCaseDigest) {
+      return new CaseExecutionHistory(caseId, formalRuns, otherRuns, neverSelected,
+         dependencySkipped, requiredScenarioIds, requiredAssertionIds,
+         formalFailureClassifications, sourceDigest, approvedCaseDigest, scenarioCount,
          stepCount, uniqueCaseCount);
    }
 
@@ -78,7 +106,16 @@ public record CaseExecutionHistory(
                                                           int uniqueCases) {
       return new CaseExecutionHistory(caseId, formalRuns, otherRuns, neverSelected,
          dependencySkipped, requiredScenarioIds, requiredAssertionIds,
-         formalFailureClassifications, scenarios, steps, uniqueCases);
+         formalFailureClassifications, expectedSourceDigest, expectedApprovedCaseDigest,
+         scenarios, steps, uniqueCases);
+   }
+
+   private static String digest(String name, String value) {
+      String text = value == null ? "" : value;
+      if (!text.isEmpty() && !text.matches(DIGEST)) {
+         throw new IllegalArgumentException(name + " must be 64 lowercase hexadecimal characters");
+      }
+      return text;
    }
 
    private static List<RunEvidence> copyRuns(String name, List<RunEvidence> values) {

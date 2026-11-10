@@ -65,7 +65,9 @@ public final class ExecutionResultJoiner {
       int uniqueCases = history.uniqueCaseCount() > 0 ? history.uniqueCaseCount() : 1;
 
       if (RunEvidence.STATUS_PASSED.equals(latest.terminalStatus())) {
+         List<String> verification = verification(latest, history);
          List<String> incomplete = incomplete(latest, history);
+         issues.addAll(verification);
          issues.addAll(incomplete);
          if (!qualifier.isEmpty()) {
             return result(history, CaseExecutionResult.PENDING, RunEvidence.STATUS_PASSED,
@@ -75,7 +77,7 @@ public final class ExecutionResultJoiner {
             return result(history, CaseExecutionResult.PENDING, RunEvidence.STATUS_PASSED, "",
                latest, "", false, scenarios, steps, uniqueCases, issues);
          }
-         if (!incomplete.isEmpty()) {
+         if (!verification.isEmpty() || !incomplete.isEmpty()) {
             return result(history, CaseExecutionResult.PENDING, RunEvidence.STATUS_PASSED, "",
                latest, "", false, scenarios, steps, uniqueCases, issues);
          }
@@ -85,12 +87,14 @@ public final class ExecutionResultJoiner {
 
       // latest.terminalStatus() is failed because terminal() accepted only passed/failed.
       String classification = history.formalFailureClassifications().get(latest.runId());
+      List<String> verification = verification(latest, history);
+      issues.addAll(verification);
       if (!qualifier.isEmpty()) {
          return result(history, CaseExecutionResult.PENDING, RunEvidence.STATUS_FAILED, qualifier,
             latest, classification == null ? "" : classification, false, scenarios, steps,
             uniqueCases, issues);
       }
-      if (!real) {
+      if (!real || !verification.isEmpty()) {
          return result(history, CaseExecutionResult.PENDING, RunEvidence.STATUS_FAILED, "",
             latest, classification == null ? "" : classification, false, scenarios, steps,
             uniqueCases, issues);
@@ -254,18 +258,31 @@ public final class ExecutionResultJoiner {
       return !mockQualifier(lower(provider)).isEmpty();
    }
 
+   private static List<String> verification(RunEvidence evidence,
+                                            CaseExecutionHistory history) {
+      List<String> issues = new ArrayList<>();
+      if (history.expectedSourceDigest().isBlank()) {
+         issues.add("verification.source.missing");
+      } else if (!history.expectedSourceDigest().equals(evidence.sourceDigest())) {
+         issues.add("verification.source.mismatch");
+      }
+      if (history.expectedApprovedCaseDigest().isBlank()) {
+         issues.add("verification.case.missing");
+      } else if (!history.expectedApprovedCaseDigest().equals(
+         evidence.approvedCaseDigest())) {
+         issues.add("verification.case.mismatch");
+      }
+      return issues;
+   }
+
    private static List<String> incomplete(RunEvidence evidence, CaseExecutionHistory history) {
       List<String> issues = new ArrayList<>();
       Set<String> selected = evidence.selectedScenarioStableIds();
       Set<String> executed = evidence.executedScenarioStableIds();
       if (history.requiredScenarioIds().isEmpty()) {
+         issues.add("required.scenario.mapping");
          if (selected.isEmpty()) {
             issues.add("selection.zero");
-         }
-         for (RunEvidence.Unit unit : evidence.selectedUnits()) {
-            if (unit.selected() && !unit.executed()) {
-               issues.add("scenario.notExecuted:" + unit.scenarioStableId());
-            }
          }
       } else {
          for (String scenarioId : history.requiredScenarioIds()) {
@@ -276,12 +293,15 @@ public final class ExecutionResultJoiner {
             }
          }
       }
+      for (RunEvidence.Unit unit : evidence.selectedUnits()) {
+         if (unit.selected() && !unit.executed()) {
+            issues.add("scenario.notExecuted:" + unit.scenarioStableId());
+         }
+      }
 
-      Set<String> required = history.requiredAssertionIds().isEmpty()
-         ? new LinkedHashSet<>(evidence.executedAssertionIds())
-         : new LinkedHashSet<>(history.requiredAssertionIds());
+      Set<String> required = new LinkedHashSet<>(history.requiredAssertionIds());
       if (required.isEmpty()) {
-         issues.add("assertion.none");
+         issues.add("required.assertion.mapping");
       }
       Map<String, List<RunEvidence.AssertionOutcome>> byId = byAssertion(evidence);
       for (String assertionId : required) {

@@ -835,6 +835,11 @@ public final class WebBrowserChannel implements AutomationChannel {
     * {@link RunEvidence} has {@code origin=formal} and carries only facts observed by the replay
     * (navigation, reached URL, provider, reset, assertion expected/actual). The caller owns and
     * closes the session; this method never invents a target, provider or assertion.</p>
+    *
+    * <p><b>Trusted-caller contract:</b> this is a channel seam, not an authorization token. The
+    * caller must have revalidated the current T approval, exact saved source, approved case and
+    * static eligibility before invoking it; the returned evidence does not by itself authorize a
+    * business result or a downstream write.</p>
     */
    public static RunEvidence replayForFormal(Workspace workspace, String runId,
                                              CanonicalCase approvedCase,
