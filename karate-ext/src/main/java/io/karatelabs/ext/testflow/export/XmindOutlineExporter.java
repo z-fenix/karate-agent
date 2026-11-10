@@ -15,10 +15,12 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Deterministic XMind-importable outline over one canonical {@link GroupedCases} model.
@@ -37,12 +39,12 @@ import java.util.Objects;
  */
 public final class XmindOutlineExporter {
 
-   public static final String MARKDOWN_FILE = "xmind-outline.md";
-   public static final String OPML_FILE = "xmind-outline.opml";
-   public static final String DEFAULT_PRODUCT = "产品";
-   public static final String DEFAULT_MODULE = "未分类模块";
+   static final String MARKDOWN_FILE = "xmind-outline.md";
+   static final String OPML_FILE = "xmind-outline.opml";
+   static final String DEFAULT_PRODUCT = "产品";
+   static final String DEFAULT_MODULE = "未分类模块";
 
-   private static final int MAX_DEDUP_ATTEMPTS = 10_000;
+   static final int MAX_DEDUP_ATTEMPTS = 10_000;
 
    private final ArtifactLimits limits;
 
@@ -50,7 +52,7 @@ public final class XmindOutlineExporter {
       this(ArtifactLimits.defaults());
    }
 
-   public XmindOutlineExporter(ArtifactLimits limits) {
+   XmindOutlineExporter(ArtifactLimits limits) {
       this.limits = Objects.requireNonNull(limits, "limits");
    }
 
@@ -83,16 +85,16 @@ public final class XmindOutlineExporter {
       Objects.requireNonNull(groupedCases, "groupedCases");
       Objects.requireNonNull(target, "target");
       byte[] markdown = render(groupedCases).getBytes(StandardCharsets.UTF_8);
-      List<ArtifactRef> refs = new ArrayList<>();
+      byte[] opml = opmlRequested
+         ? renderOpml(groupedCases).getBytes(StandardCharsets.UTF_8) : null;
+
       if (isDirectoryTarget(target)) {
-         requireSize(markdown, limits);
-         refs.add(writeUnique(target, MARKDOWN_FILE, markdown, limits));
-         if (opmlRequested) {
-            byte[] opml = renderOpml(groupedCases).getBytes(StandardCharsets.UTF_8);
-            requireSize(opml, limits);
-            refs.add(writeUnique(target, OPML_FILE, opml, limits));
+         List<PlannedArtifact> artifacts = new ArrayList<>();
+         artifacts.add(new PlannedArtifact(MARKDOWN_FILE, markdown));
+         if (opml != null) {
+            artifacts.add(new PlannedArtifact(OPML_FILE, opml));
          }
-         return List.copyOf(refs);
+         return publishDirectory(target, artifacts, limits);
       }
 
       Path absolute = target.toAbsolutePath().normalize();
@@ -101,16 +103,11 @@ public final class XmindOutlineExporter {
          throw new IllegalArgumentException(
             "outline target must be a directory or a .md file: " + target);
       }
-      requireSize(markdown, limits);
-      refs.add(writeAtomic(absolute, markdown, limits));
-      if (opmlRequested) {
-         byte[] opml = renderOpml(groupedCases).getBytes(StandardCharsets.UTF_8);
-         requireSize(opml, limits);
-         Path parent = absolute.getParent();
-         String opmlName = replaceExtension(fileName, ".opml");
-         refs.add(writeUnique(parent, opmlName, opml, limits));
+      if (opml == null) {
+         return List.of(writeAtomic(absolute, markdown, limits));
       }
-      return List.copyOf(refs);
+      return publishExplicitWithSibling(absolute, markdown,
+         replaceExtension(fileName, ".opml"), opml, limits);
    }
 
    /** OPML mirror of the same hierarchy; only used when the caller explicitly requests OPML. */
@@ -134,8 +131,15 @@ public final class XmindOutlineExporter {
    static Outline outlineOf(GroupedCases groupedCases) {
       Objects.requireNonNull(groupedCases, "groupedCases");
       List<CanonicalCase> cases = groupedCases.cases();
-      String product = cases.isEmpty()
-         ? DEFAULT_PRODUCT : moduleParts(cases.get(0).module()).product();
+      Set<String> products = new LinkedHashSet<>();
+      for (CanonicalCase value : cases) {
+         products.add(moduleParts(value.module()).product());
+      }
+      if (products.size() > 1) {
+         throw new IllegalArgumentException(
+            "heterogeneous explicit product prefixes are not exportable: " + products);
+      }
+      String product = products.isEmpty() ? DEFAULT_PRODUCT : products.iterator().next();
       Map<String, Map<String, List<CaseNode>>> modules = new LinkedHashMap<>();
       for (CanonicalCase value : cases) {
          ModuleParts parts = moduleParts(value.module());
@@ -183,9 +187,10 @@ public final class XmindOutlineExporter {
          return new ModuleParts(DEFAULT_PRODUCT, segments.get(0), "");
       }
       if (segments.size() == 2) {
-         return new ModuleParts(segments.get(0), segments.get(1), "");
+         return new ModuleParts(DEFAULT_PRODUCT, segments.get(0), segments.get(1));
       }
-      return new ModuleParts(segments.get(0), segments.get(1), segments.get(2));
+      return new ModuleParts(segments.get(0), segments.get(1),
+         String.join("/", segments.subList(2, segments.size())));
    }
 
    private static CaseNode caseNode(CanonicalCase value) {
@@ -201,6 +206,13 @@ public final class XmindOutlineExporter {
       details.add(new Detail("步骤", oneLine(value.steps())));
       details.add(new Detail("预期", oneLine(value.expectedResult())));
       details.add(new Detail("执行结果", oneLine(value.executionResult())));
+      Map<String, Object> automation = value.metadataMap("automation");
+      if (!automation.isEmpty()) {
+         for (String key : List.of("candidate", "layer", "status", "reason",
+               "script_ref", "evidence_ref")) {
+            details.add(new Detail("automation." + key, scalar(automation.get(key))));
+         }
+      }
       addList(details, "需求", value.metadataStrings("requirementCriteria"));
       addList(details, "测试点", value.metadataStrings("testPointIds"));
       for (Map<String, Object> citation : citations(value)) {
@@ -276,6 +288,10 @@ public final class XmindOutlineExporter {
       }
    }
 
+   private static String scalar(Object value) {
+      return value == null ? "" : oneLine(String.valueOf(value));
+   }
+
    static List<OutlineChild> outlineChildren(Outline outline) {
       List<OutlineChild> modules = new ArrayList<>();
       for (ModuleNode module : outline.modules()) {
@@ -313,12 +329,116 @@ public final class XmindOutlineExporter {
 
    // ---- shared deterministic file and text safety helpers ----
 
+   static record PlannedArtifact(String fileName, byte[] bytes) {
+      PlannedArtifact {
+         Objects.requireNonNull(fileName, "fileName");
+         Objects.requireNonNull(bytes, "bytes");
+         bytes = bytes.clone();
+      }
+   }
+
    static boolean isDirectoryTarget(Path target) {
       if (Files.isDirectory(target)) {
          return true;
       }
       Path fileName = target.getFileName();
       return fileName == null || !fileName.toString().contains(".");
+   }
+
+   /**
+    * Preflight every requested artifact, then publish the complete set as one rollback-safe unit.
+    * Newly created files are removed in reverse order if a later publication fails; pre-existing
+    * files are never overwritten by the directory publication path.
+    */
+   static List<ArtifactRef> publishDirectory(Path directory,
+                                             List<PlannedArtifact> artifacts,
+                                             ArtifactLimits limits) {
+      preflight(artifacts, limits);
+      List<ArtifactRef> refs = new ArrayList<>();
+      List<Path> created = new ArrayList<>();
+      try {
+         for (PlannedArtifact artifact : artifacts) {
+            ArtifactRef ref = writeUnique(directory, artifact.fileName(),
+               artifact.bytes(), limits);
+            refs.add(ref);
+            created.add(Path.of(ref.path()));
+         }
+         return List.copyOf(refs);
+      } catch (RuntimeException | Error failure) {
+         rollbackCreated(created, failure);
+         throw failure;
+      }
+   }
+
+   /**
+    * Explicit Markdown targets keep their intentional atomic replacement, but a later OPML
+    * publication failure restores the complete prior Markdown state (bytes or absence).
+    */
+   static List<ArtifactRef> publishExplicitWithSibling(Path markdownTarget, byte[] markdown,
+                                                       String siblingName, byte[] sibling,
+                                                       ArtifactLimits limits) {
+      preflight(List.of(
+         new PlannedArtifact(markdownTarget.getFileName().toString(), markdown),
+         new PlannedArtifact(siblingName, sibling)), limits);
+      Path absolute = markdownTarget.toAbsolutePath().normalize();
+      if (Files.isSymbolicLink(absolute)) {
+         throw new IllegalArgumentException("refusing to overwrite a symbolic link: " + absolute);
+      }
+      boolean existed = Files.exists(absolute, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+      byte[] previous = null;
+      if (existed) {
+         if (!Files.isRegularFile(absolute, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException(
+               "explicit outline target is not a regular file: " + absolute);
+         }
+         try {
+            if (Files.size(absolute) > limits.maxStageOutputBytes()) {
+               throw new IllegalArgumentException(
+                  "explicit outline target is too large to replace safely: " + absolute);
+            }
+            previous = Files.readAllBytes(absolute);
+         } catch (IOException e) {
+            throw new UncheckedIOException("cannot stage prior explicit target: " + absolute, e);
+         }
+      }
+
+      ArtifactRef markdownRef = writeAtomic(absolute, markdown, limits);
+      try {
+         ArtifactRef siblingRef = writeUnique(absolute.getParent(), siblingName, sibling, limits);
+         return List.of(markdownRef, siblingRef);
+      } catch (RuntimeException | Error failure) {
+         restoreExplicit(absolute, existed, previous, failure);
+         throw failure;
+      }
+   }
+
+   private static void preflight(List<PlannedArtifact> artifacts, ArtifactLimits limits) {
+      for (PlannedArtifact artifact : artifacts) {
+         requireSize(artifact.bytes(), limits);
+      }
+   }
+
+   private static void rollbackCreated(List<Path> created, Throwable failure) {
+      for (int index = created.size() - 1; index >= 0; index--) {
+         try {
+            Files.deleteIfExists(created.get(index));
+         } catch (Throwable rollbackFailure) {
+            failure.addSuppressed(rollbackFailure);
+         }
+      }
+   }
+
+   private static void restoreExplicit(Path target, boolean existed, byte[] previous,
+                                       Throwable failure) {
+      try {
+         if (existed) {
+            writeAtomicUnchecked(target, previous);
+         } else {
+            Files.deleteIfExists(target);
+         }
+      } catch (Throwable rollbackFailure) {
+         failure.addSuppressed(rollbackFailure);
+      }
    }
 
    static ArtifactRef writeUnique(Path directory, String fileName, byte[] bytes,
@@ -360,6 +480,10 @@ public final class XmindOutlineExporter {
 
    static ArtifactRef writeAtomic(Path target, byte[] bytes, ArtifactLimits limits) {
       requireSize(bytes, limits);
+      return writeAtomicUnchecked(target, bytes);
+   }
+
+   private static ArtifactRef writeAtomicUnchecked(Path target, byte[] bytes) {
       Path absolute = target.toAbsolutePath().normalize();
       Path parent = absolute.getParent();
       if (parent == null) {

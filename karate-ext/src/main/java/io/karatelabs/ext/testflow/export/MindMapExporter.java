@@ -34,9 +34,9 @@ import tools.jackson.databind.json.JsonMapper;
  */
 public final class MindMapExporter {
 
-   public static final String XMIND_FILE = "mindmap.xmind";
-   public static final String FREEMIND_FILE = "mindmap.mm";
-   public static final String HTML_FILE = "mindmap.html";
+   static final String XMIND_FILE = "mindmap.xmind";
+   static final String FREEMIND_FILE = "mindmap.mm";
+   static final String HTML_FILE = "mindmap.html";
 
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
    private static final LocalDateTime ZIP_TIME = LocalDateTime.of(1980, 1, 1, 0, 0, 0);
@@ -49,7 +49,7 @@ public final class MindMapExporter {
       this(ArtifactLimits.defaults());
    }
 
-   public MindMapExporter(ArtifactLimits limits) {
+   MindMapExporter(ArtifactLimits limits) {
       this.limits = Objects.requireNonNull(limits, "limits");
    }
 
@@ -60,12 +60,13 @@ public final class MindMapExporter {
       XmindOutlineExporter.Outline outline = XmindOutlineExporter.outlineOf(groupedCases);
 
       if (XmindOutlineExporter.isDirectoryTarget(target)) {
-         List<ArtifactRef> refs = new ArrayList<>();
-         refs.add(XmindOutlineExporter.writeUnique(target, XMIND_FILE, xmind(outline), limits));
-         refs.add(XmindOutlineExporter.writeUnique(target, FREEMIND_FILE,
-            freeMind(outline), limits));
-         refs.add(XmindOutlineExporter.writeUnique(target, HTML_FILE, html(outline), limits));
-         return List.copyOf(refs);
+         byte[] xmind = xmind(outline);
+         byte[] freeMind = freeMind(outline);
+         byte[] html = html(outline);
+         return XmindOutlineExporter.publishDirectory(target, List.of(
+            new XmindOutlineExporter.PlannedArtifact(XMIND_FILE, xmind),
+            new XmindOutlineExporter.PlannedArtifact(FREEMIND_FILE, freeMind),
+            new XmindOutlineExporter.PlannedArtifact(HTML_FILE, html)), limits);
       }
 
       Path absolute = target.toAbsolutePath().normalize();
@@ -120,20 +121,22 @@ public final class MindMapExporter {
    }
 
    private static Map<String, Object> rootTopic(XmindOutlineExporter.Outline outline) {
+      Map<String, Integer> caseOccurrences = new LinkedHashMap<>();
       List<Map<String, Object>> modules = new ArrayList<>();
       for (XmindOutlineExporter.ModuleNode module : outline.modules()) {
          List<Map<String, Object>> groups = new ArrayList<>();
          for (XmindOutlineExporter.GroupNode group : module.groups()) {
             List<Map<String, Object>> cases = new ArrayList<>();
             for (XmindOutlineExporter.CaseNode value : group.cases()) {
+               String caseId = value.value().caseId();
+               int occurrence = caseOccurrences.merge(caseId, 1, Integer::sum);
+               String casePath = "case:" + caseId + "#" + occurrence;
                List<Map<String, Object>> details = new ArrayList<>();
                for (int index = 0; index < value.details().size(); index++) {
                   XmindOutlineExporter.Detail detail = value.details().get(index);
-                  details.add(topic(detail.text(),
-                     "detail:" + value.value().caseId() + ":" + index));
+                  details.add(topic(detail.text(), casePath + ":detail:" + index));
                }
-               cases.add(topic(value.heading(),
-                  "case:" + value.value().caseId(), details));
+               cases.add(topic(value.heading(), casePath, details));
             }
             groups.add(topic(group.title(),
                "group:" + module.title() + "/" + group.title(), cases));

@@ -1,6 +1,7 @@
 package io.karatelabs.ext.testflow.export;
 
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.core.ArtifactLimits;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.design.DesignFixtures;
 import io.karatelabs.ext.testflow.design.GroupedCases;
@@ -13,6 +14,7 @@ import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
@@ -32,6 +34,7 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class MindMapExporterTest {
@@ -110,9 +113,168 @@ public class MindMapExporterTest {
       JsonNode metadata = MAPPER.readTree(entries.get("metadata.json"));
       assertEquals(sheet.get("id").asText(), metadata.get("activeSheetId").asText());
       JsonNode manifest = MAPPER.readTree(entries.get("manifest.json"));
-      assertTrue(manifest.get("file-entries").has("content.json"));
-      assertTrue(manifest.get("file-entries").has("metadata.json"));
-      assertTrue(manifest.get("file-entries").has("manifest.json"));
+      assertEquals(Set.of("content.json", "metadata.json", "manifest.json"),
+         manifest.get("file-entries").propertyNames());
+   }
+
+   @Test
+   public void modulePathGrammarHandlesOneTwoThreeAndFourSegments() throws Exception {
+      assertMindMapHierarchy(DesignFixtures.groupedOneSegmentModule(),
+         "产品 测试用例", "订单", "功能");
+      assertMindMapHierarchy(DesignFixtures.groupedTwoSegmentModule(),
+         "产品 测试用例", "订单", "创建订单");
+      assertMindMapHierarchy(DesignFixtures.groupedOneCase(),
+         "Shop 测试用例", "订单", "创建订单");
+      assertMindMapHierarchy(DesignFixtures.groupedFourSegmentModule(),
+         "Shop 测试用例", "订单", "创建订单/成功");
+   }
+
+   @Test
+   public void modulePathGrammarIsLosslessInEveryMindMapFormat() throws Exception {
+      List<ArtifactRef> refs = new MindMapExporter().write(
+         DesignFixtures.groupedFourSegmentModule(), exportDir);
+
+      Map<String, byte[]> entries = zipEntries(Path.of(refs.get(0).path()));
+      JsonNode content = MAPPER.readTree(entries.get("content.json"));
+      JsonNode module = attached(content.get(0).get("rootTopic")).get(0);
+      assertEquals("订单", module.get("title").asText());
+      JsonNode group = attached(module).get(0);
+      assertEquals("创建订单/成功", group.get("title").asText());
+
+      Document freeMind = parse(Path.of(refs.get(1).path()));
+      List<String> nodeTexts = allNodeTexts(freeMind);
+      assertTrue(nodeTexts.toString(), nodeTexts.contains("创建订单/成功"));
+      assertTrue(nodeTexts.toString(), nodeTexts.contains("TC-401｜提交成功"));
+
+      String html = Files.readString(Path.of(refs.get(2).path()), StandardCharsets.UTF_8);
+      assertTrue(html.contains("创建订单/成功"));
+      assertTrue(html.contains("TC-401"));
+   }
+
+   @Test
+   public void heterogeneousProductRootsFailClosedAtEveryMindMapEntryPoint() throws Exception {
+      List<ArtifactRef> refs = new MindMapExporter().write(
+         DesignFixtures.groupedOneCase(), exportDir);
+
+      for (GroupedCases grouped : List.of(
+            DesignFixtures.groupedHeterogeneousProducts(),
+            DesignFixtures.groupedExplicitAndDefaultProduct())) {
+         Path directory = temp.newFolder().toPath().toRealPath();
+         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+            () -> new MindMapExporter().write(grouped, directory));
+         assertTrue(failure.getMessage(), failure.getMessage().contains("product"));
+         assertOutputsAbsent(directory);
+
+         Path explicit = temp.newFolder().toPath().toRealPath()
+            .resolve("product-failure.xmind");
+         assertThrows(IllegalArgumentException.class,
+            () -> new MindMapExporter().write(grouped, explicit));
+         assertFalse(Files.exists(explicit));
+         assertNoTemps(explicit.getParent());
+      }
+      assertEquals(3, refs.size());
+   }
+
+   @Test
+   public void completeAutomationAssessmentSurvivesEveryMindMapFormat() throws Exception {
+      List<ArtifactRef> refs = new MindMapExporter().write(
+         DesignFixtures.groupedOneCase(), exportDir);
+      List<String> expected = List.of("automation.candidate：no", "automation.layer：none",
+         "automation.status：not_implemented",
+         "automation.reason：manual exploratory coverage is preferable",
+         "automation.script_ref：", "automation.evidence_ref：");
+
+      Map<String, byte[]> entries = zipEntries(Path.of(refs.get(0).path()));
+      JsonNode content = MAPPER.readTree(entries.get("content.json"));
+      JsonNode group = attached(attached(content.get(0).get("rootTopic")).get(0)).get(0);
+      JsonNode scenario = attached(group).get(0);
+      List<String> xmindDetails = titles(attached(scenario));
+      for (String value : expected) {
+         assertTrue(xmindDetails.toString(), xmindDetails.contains(value));
+      }
+
+      Document freeMind = parse(Path.of(refs.get(1).path()));
+      List<String> nodeTexts = allNodeTexts(freeMind);
+      String html = Files.readString(Path.of(refs.get(2).path()), StandardCharsets.UTF_8);
+      for (String value : expected) {
+         assertTrue(nodeTexts.toString(), nodeTexts.contains(value));
+         assertTrue("html must retain " + value, html.contains(value));
+      }
+   }
+
+   @Test
+   public void duplicateTitlesAndDuplicateIdsRemainDistinctNodes() throws Exception {
+      Path titlesDir = temp.newFolder("duplicate-titles").toPath();
+      List<ArtifactRef> titleRefs = new MindMapExporter().write(
+         DesignFixtures.groupedDuplicateTitles(), titlesDir);
+      String titleContent = new String(zipEntries(Path.of(titleRefs.get(0).path()))
+         .get("content.json"), StandardCharsets.UTF_8);
+      assertTrue(titleContent.contains("TC-D1｜创建成功"));
+      assertTrue(titleContent.contains("TC-D2｜创建成功"));
+      assertEquals(1, occurrences(titleContent, "TC-D1｜创建成功"));
+      assertEquals(1, occurrences(titleContent, "TC-D2｜创建成功"));
+
+      Path idsDir = temp.newFolder("duplicate-ids").toPath();
+      List<ArtifactRef> idRefs = new MindMapExporter().write(
+         DesignFixtures.groupedDuplicateIds(), idsDir);
+      Map<String, byte[]> entries = zipEntries(Path.of(idRefs.get(0).path()));
+      JsonNode content = MAPPER.readTree(entries.get("content.json"));
+      JsonNode module = attached(content.get(0).get("rootTopic")).get(0);
+      JsonNode group = attached(module).get(0);
+      JsonNode cases = attached(group);
+      assertEquals(2, cases.size());
+      assertEquals("TC-DUP｜创建成功", cases.get(0).get("title").asText());
+      assertEquals("TC-DUP｜创建失败", cases.get(1).get("title").asText());
+      assertFalse(cases.get(0).get("id").asText().equals(cases.get(1).get("id").asText()));
+   }
+
+   @Test
+   public void explicitXmindSymlinkIsRefusedWithoutTouchingTheRealFile() throws Exception {
+      Path real = exportDir.resolve("real.xmind");
+      Files.writeString(real, "real-xmind-bytes", StandardCharsets.UTF_8);
+      Path link = exportDir.resolve("linked.xmind");
+      Files.createSymbolicLink(link, real.getFileName());
+
+      assertThrows(IllegalArgumentException.class,
+         () -> new MindMapExporter().write(DesignFixtures.groupedOneCase(), link));
+      assertEquals("real-xmind-bytes", Files.readString(real, StandardCharsets.UTF_8));
+      assertTrue(Files.isSymbolicLink(link));
+      assertNoTemps(exportDir);
+   }
+
+   @Test
+   public void laterPreflightFailurePublishesNoMindMapArtifacts() throws Exception {
+      GroupedCases grouped = DesignFixtures.groupedOneCase();
+      Path sizeDir = temp.newFolder("size-baseline").toPath().toRealPath();
+      List<ArtifactRef> baseline = new MindMapExporter().write(grouped, sizeDir);
+      long limit = Math.max(baseline.get(0).size(), baseline.get(1).size());
+      assertTrue("fixture must make HTML the later failing artifact",
+         baseline.get(2).size() > limit);
+
+      Path target = temp.newFolder("preflight-failure").toPath().toRealPath();
+      MindMapExporter exporter = new MindMapExporter(limits(limit));
+      assertThrows(IllegalArgumentException.class, () -> exporter.write(grouped, target));
+      assertOutputsAbsent(target);
+      assertNoTemps(target);
+   }
+
+   @Test
+   public void laterPublicationFailureRollsBackNewlyCreatedMindMapFiles() throws Exception {
+      GroupedCases grouped = DesignFixtures.groupedOneCase();
+      Path target = temp.newFolder("publication-failure").toPath().toRealPath();
+      exhaustDedup(target, "mindmap.mm");
+
+      IllegalStateException failure = assertThrows(IllegalStateException.class,
+         () -> new MindMapExporter().write(grouped, target));
+      assertTrue(failure.getMessage(),
+         failure.getMessage().contains("could not find a free artifact name"));
+      assertFalse("earlier .xmind publication must be rolled back",
+         Files.exists(target.resolve("mindmap.xmind")));
+      assertFalse("earlier .html was never published",
+         Files.exists(target.resolve("mindmap.html")));
+      assertTrue("the pre-existing collision is preserved",
+         Files.isRegularFile(target.resolve("mindmap.mm")));
+      assertNoTemps(target);
    }
 
    @Test
@@ -224,6 +386,11 @@ public class MindMapExporterTest {
       assertTrue(html.contains("候选（未批准）"));
       assertTrue(html.contains("等待产品确认金额阈值与错误提示"));
       assertTrue(html.contains("正式"));
+
+      List<String> nodeTexts = allNodeTexts(parse(Path.of(refs.get(1).path())));
+      assertTrue(nodeTexts.toString(), nodeTexts.contains("用例集：候选（未批准）"));
+      assertTrue(nodeTexts.toString(),
+         nodeTexts.contains("缺口：等待产品确认金额阈值与错误提示"));
    }
 
    @Test
@@ -284,6 +451,69 @@ public class MindMapExporterTest {
       assertEquals(1, refs.size());
       assertEquals(target.toAbsolutePath().normalize(), Path.of(refs.get(0).path()));
       assertEquals("content.json", zipEntries(target).keySet().iterator().next());
+   }
+
+   private void assertMindMapHierarchy(GroupedCases grouped, String rootTitle,
+                                       String moduleTitle, String groupTitle)
+      throws Exception {
+      Path directory = temp.newFolder().toPath().toRealPath();
+      List<ArtifactRef> refs = new MindMapExporter().write(grouped, directory);
+      Map<String, byte[]> entries = zipEntries(Path.of(refs.get(0).path()));
+      JsonNode content = MAPPER.readTree(entries.get("content.json"));
+      JsonNode root = content.get(0).get("rootTopic");
+      assertEquals(rootTitle, root.get("title").asText());
+      JsonNode module = attached(root).get(0);
+      assertEquals(moduleTitle, module.get("title").asText());
+      JsonNode group = attached(module).get(0);
+      assertEquals(groupTitle, group.get("title").asText());
+
+      List<String> nodeTexts = allNodeTexts(parse(Path.of(refs.get(1).path())));
+      assertTrue(nodeTexts.toString(), nodeTexts.contains(groupTitle));
+      String html = Files.readString(Path.of(refs.get(2).path()), StandardCharsets.UTF_8);
+      assertTrue(html, html.contains(groupTitle));
+   }
+
+   private static ArtifactLimits limits(long maxStageOutputBytes) {
+      return new ArtifactLimits(
+         ArtifactLimits.DEFAULT_MAX_FILES,
+         ArtifactLimits.DEFAULT_MAX_IMAGE_BYTES,
+         ArtifactLimits.DEFAULT_MAX_IMAGE_PIXELS,
+         ArtifactLimits.DEFAULT_MAX_WORKBOOK_BYTES,
+         ArtifactLimits.DEFAULT_MAX_ARCHIVE_EXPANSION_RATIO,
+         maxStageOutputBytes,
+         ArtifactLimits.DEFAULT_MAX_ATTACHMENTS);
+   }
+
+   private static void assertOutputsAbsent(Path directory) throws IOException {
+      try (Stream<Path> files = Files.list(directory)) {
+         assertEquals("publication must not leave any output", 0, files.count());
+      }
+   }
+
+   private static void assertNoTemps(Path directory) throws IOException {
+      try (Stream<Path> files = Files.list(directory)) {
+         assertFalse(files.map(path -> path.getFileName().toString())
+            .anyMatch(name -> name.startsWith(".artifact-") && name.endsWith(".tmp")));
+      }
+   }
+
+   private static void exhaustDedup(Path directory, String fileName) throws IOException {
+      int dot = fileName.lastIndexOf('.');
+      String stem = dot > 0 ? fileName.substring(0, dot) : fileName;
+      String extension = dot > 0 ? fileName.substring(dot) : "";
+      Files.createFile(directory.resolve(fileName));
+      for (int attempt = 1; attempt < 10_000; attempt++) {
+         Files.createFile(directory.resolve(stem + "-" + attempt + extension));
+      }
+   }
+
+   private static List<String> allNodeTexts(Document document) {
+      List<String> result = new ArrayList<>();
+      NodeList nodes = document.getElementsByTagName("node");
+      for (int index = 0; index < nodes.getLength(); index++) {
+         result.add(((Element) nodes.item(index)).getAttribute("TEXT"));
+      }
+      return result;
    }
 
    private static Map<String, byte[]> zipEntries(Path file) throws IOException {

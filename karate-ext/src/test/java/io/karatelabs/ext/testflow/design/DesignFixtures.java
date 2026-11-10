@@ -362,6 +362,65 @@ public final class DesignFixtures {
       return new CaseGrouper().group(List.of());
    }
 
+   /** One module path segment: plain module under the default product root. */
+   public static GroupedCases groupedOneSegmentModule() {
+      return new CaseGrouper().group(List.of(
+         formalCaseWithModule("TC-101", MODULE_ORDER, "创建成功", "functional")));
+   }
+
+   /** Two module path segments: module/group under the default product root. */
+   public static GroupedCases groupedTwoSegmentModule() {
+      return new CaseGrouper().group(List.of(
+         formalCaseWithModule("TC-201", "订单/创建订单", "创建成功", "functional")));
+   }
+
+   /** Four segments: the remaining group text must stay lossless ({@code 创建订单/成功}). */
+   public static GroupedCases groupedFourSegmentModule() {
+      return new CaseGrouper().group(List.of(
+         formalCaseWithModule("TC-401", "Shop/订单/创建订单/成功", "提交成功",
+            "functional")));
+   }
+
+   /** Two explicit product roots: every exporter entry point must fail closed. */
+   public static GroupedCases groupedHeterogeneousProducts() {
+      return new CaseGrouper().group(List.of(
+         formalCaseWithModule("SHOP-001", "Shop/订单/创建订单", "创建成功", "functional"),
+         formalCaseWithModule("PAY-001", "Pay/退款/退款成功", "退款成功", "functional")));
+   }
+
+   /** An explicit product root mixed with default-root cases is still heterogeneous. */
+   public static GroupedCases groupedExplicitAndDefaultProduct() {
+      return new CaseGrouper().group(List.of(
+         formalCaseWithModule("SHOP-001", "Shop/订单/创建订单", "创建成功", "functional"),
+         formalCaseWithModule("ORD-001", "订单/创建订单", "创建成功", "functional")));
+   }
+
+   /** Distinct IDs with the same title must remain two distinct case nodes. */
+   public static GroupedCases groupedDuplicateTitles() {
+      return new CaseGrouper().group(List.of(
+         formalCaseWithModule("TC-D1", "Shop/订单/创建订单", "创建成功", "functional"),
+         formalCaseWithModule("TC-D2", "Shop/订单/创建订单", "创建成功", "functional")));
+   }
+
+   /** Direct GroupedCases with a duplicate ID; exporters must not silently collapse it. */
+   public static GroupedCases groupedDuplicateIds() {
+      CanonicalCase first = formalCaseWithModule("TC-DUP", "Shop/订单/创建订单",
+         "创建成功", "functional");
+      CanonicalCase second = new CanonicalCase(first.caseId(), first.module(), "创建失败",
+         first.preconditions(), first.steps(), first.expectedResult(), first.priority(),
+         first.executionResult(), first.caseSet(), first.gap(), first.metadata());
+      return new GroupedCases(List.of(first, second), List.of(), List.of());
+   }
+
+   private static CanonicalCase formalCaseWithModule(String caseId, String module,
+                                                     String title, String caseType) {
+      ObjectNode document = CanonicalCaseFixtures.oneFormalCase();
+      ObjectNode value = CanonicalCaseFixtures.caseAt(document, 0);
+      value.put("caseId", caseId).put("module", module).put("title", title);
+      CanonicalCaseFixtures.metadataAt(document, 0).put("caseType", caseType);
+      return CANONICAL.read(document).get(0);
+   }
+
    public static MergeSupplement supplementWithExistingId() {
       return MergeSupplement.fromDocument(CanonicalCaseFixtures.document(
          CanonicalCaseFixtures.formalCase("BASE-001", "P1")));
