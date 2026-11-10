@@ -38,6 +38,7 @@ import io.karatelabs.ext.max.jsapi.Runner;
 import io.karatelabs.ext.max.jsapi.Secret;
 import io.karatelabs.ext.max.jsapi.Settings;
 import io.karatelabs.ext.max.jsapi.Skill;
+import io.karatelabs.ext.max.jsapi.TestFlow;
 import io.karatelabs.ext.max.jsapi.Traffic;
 import io.karatelabs.ext.max.jsapi.View;
 import io.karatelabs.ext.max.jsapi.Work;
@@ -704,6 +705,14 @@ public final class MaxProfile implements EngineRuntimeProfile {
             "Read-only instance status — Settings.view() (license + LLM config), Settings.license() (licensee/products/days-left), Settings.llm() (provider key presence, masked). Also the config door a script parameterises through: Settings.sysenv(name[, default]) / Settings.sysprop(name[, default]). Settings.help()."
          )
       );
+      var10.put(
+         "TestFlow",
+         io.karatelabs.ext.common.run.NamespaceBinding.a(
+            "TestFlow",
+            new TestFlow(this.root),
+            "Built-in end-to-end QA test flow control plane — TestFlow.start({flowId?, documents, auxiliaryInputs?}) / status(flowId) / resolve(flowId, resolution) / approve(flowId, {actor, origin, expectedDigest, acceptedRiskIds?, acceptedExclusionIds?}) / resume(flowId). External human gates; stage/model text can never approve. revise/review/analyze/export arrive in later plans."
+         )
+      );
 
       for (JsNamespaceProvider var18 : JsNamespaceProvider.discover()) {
          var10.putIfAbsent(var18.name(), io.karatelabs.ext.common.run.NamespaceBinding.a(var18.name(), var18.namespace(this.root)));
@@ -738,7 +747,8 @@ public final class MaxProfile implements EngineRuntimeProfile {
          "Work",
          "Help",
          "View",
-         "Settings"
+         "Settings",
+         "TestFlow"
       );
       ArrayList var23 = new ArrayList();
 

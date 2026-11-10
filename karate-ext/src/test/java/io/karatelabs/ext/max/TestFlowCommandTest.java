@@ -1,0 +1,310 @@
+package io.karatelabs.ext.max;
+
+import io.karatelabs.common.Json;
+import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.TestFlowService;
+import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
+import io.karatelabs.ext.testflow.core.ApprovalFixtures;
+import io.karatelabs.ext.testflow.core.ArtifactRef;
+import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.stage.StageContext;
+import io.karatelabs.ext.testflow.stage.StageResult;
+import io.karatelabs.ext.testflow.stage.TestFlowStageExecutor;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * CLI adapter contract for {@code karate test-flow}.
+ *
+ * <p>The command binds explicit external values (actor, origin, digest, acceptances) into the
+ * shared {@link TestFlowService}, returns distinct exit codes for blocked flows and stale
+ * approvals, and prints redacted structured errors.</p>
+ */
+public class TestFlowCommandTest {
+
+   @Rule
+   public TemporaryFolder temp = new TemporaryFolder();
+
+   private Path root;
+   private ByteArrayOutputStream out;
+   private ByteArrayOutputStream err;
+
+   @Before
+   public void setUp() throws Exception {
+      root = temp.newFolder("project").toPath();
+      out = new ByteArrayOutputStream();
+      err = new ByteArrayOutputStream();
+   }
+
+   @Test
+   public void statusUsesTheDefaultProductionWiringWithoutRequiringAnApiKey() throws Exception {
+      ApprovalFixtures.install(root);
+      TestFlowCommand command = new TestFlowCommand();
+      command.root = root.toString();
+      command.out = new PrintStream(out, true, StandardCharsets.UTF_8);
+      command.err = new PrintStream(err, true, StandardCharsets.UTF_8);
+      command.env = name -> null; // read-only status never builds the lazy stage client
+      command.operation = "status";
+      command.flowId = "flow-1";
+
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      assertEquals("AWAITING_REQUIREMENTS_APPROVAL", json(out).get("state"));
+   }
+
+   @Test
+   public void statusUsesTheSharedServiceAndReturnsZero() throws Exception {
+      ApprovalFixtures.install(root);
+      TestFlowService service = TestFlowService.at(root);
+      TestFlowCommand command = command(service);
+      command.operation = "status";
+      command.flowId = "flow-1";
+
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+
+      Map<String, Object> status = json(out);
+      assertEquals("AWAITING_REQUIREMENTS_APPROVAL", status.get("state"));
+      assertEquals(service.status("flow-1").requirementsDigest(),
+         status.get("requirementsDigest"));
+   }
+
+   @Test
+   public void blockedFlowReturnsTheBlockedExitCode() throws Exception {
+      writeDocument();
+      ScriptedStageExecutor executor = new ScriptedStageExecutor(validReport());
+      executor.failNext();
+      TestFlowCommand command = command(new TestFlowService(root, executor));
+      command.operation = "start";
+      command.flowId = "flow-1";
+      command.documents = List.of("docs/prd.md");
+
+      assertEquals(TestFlowCommand.EXIT_BLOCKED, command.run());
+
+      Map<String, Object> status = json(out);
+      assertEquals("BLOCKED", status.get("state"));
+      Map<String, Object> flow = asMap(Json.parseStrict(Files.readString(
+         Workspace.open(root, "flow-1").resolve("flow.json"))));
+      assertEquals(List.of("scripted clarification failure"),
+         asMap(flow.get("data")).get("blockers"));
+   }
+
+   @Test
+   public void staleApprovalReturnsTheApprovalRequiredExitCodeAndWritesNothing()
+      throws Exception {
+      ApprovalFixtures.install(root);
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "approve";
+      command.flowId = "flow-1";
+      command.actor = "tester";
+      command.origin = "cli";
+      command.digest = "0".repeat(64);
+
+      assertEquals(TestFlowCommand.EXIT_APPROVAL_REQUIRED, command.run());
+
+      Map<String, Object> error = json(err);
+      assertEquals("APPROVAL_REQUIRED", error.get("code"));
+      assertTrue(String.valueOf(error.get("error")).contains("stale"));
+      assertEquals(0, approvalFileCount());
+   }
+
+   @Test
+   public void approveBindsExplicitAuthorityAndResumeAdvancesTheFlow() throws Exception {
+      writeDocument();
+      ScriptedStageExecutor executor = new ScriptedStageExecutor(validReport());
+      TestFlowService service = new TestFlowService(root, executor);
+      TestFlowCommand command = command(service);
+
+      command.operation = "start";
+      command.flowId = "flow-1";
+      command.documents = List.of("docs/prd.md");
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      assertEquals("AWAITING_REQUIREMENTS_APPROVAL", json(out).get("state"));
+      clear();
+
+      String digest = service.status("flow-1").requirementsDigest();
+      command.operation = "approve";
+      command.actor = "product-owner";
+      command.origin = "cli";
+      command.digest = digest;
+      command.acceptedRiskIds = List.of("Q002");
+      command.acceptedExclusionIds = List.of("N001");
+      command.comments = "accepted remaining P1 risk and exclusion";
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+
+      Map<String, Object> approved = json(out);
+      Map<String, Object> approval = asMap(approved.get("approval"));
+      assertEquals("product-owner", approval.get("actor"));
+      assertEquals("cli", approval.get("origin"));
+      assertEquals(digest, approval.get("digest"));
+      assertNotNull(approval.get("approvedAt"));
+
+      String approvalId = (String) approval.get("approvalId");
+      Map<String, Object> record = record(approvalId);
+      assertEquals("product-owner", record.get("actor"));
+      assertEquals("cli", record.get("origin"));
+      assertEquals(digest, record.get("digest"));
+      assertEquals(List.of("Q002"), record.get("acceptedRiskIds"));
+      assertEquals(List.of("N001"), record.get("acceptedExclusionIds"));
+
+      clear();
+      command.operation = "resume";
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      assertEquals("DESIGNING", json(out).get("state"));
+   }
+
+   @Test
+   public void approveWithoutExplicitExternalAuthorityIsAUsageError() throws Exception {
+      ApprovalFixtures.install(root);
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "approve";
+      command.flowId = "flow-1";
+      command.origin = "cli";
+      command.digest = TestFlowService.at(root).status("flow-1").requirementsDigest();
+
+      assertEquals(TestFlowCommand.EXIT_USAGE, command.run());
+      assertEquals("BAD_REQUEST", json(err).get("code"));
+      assertEquals(0, approvalFileCount());
+   }
+
+   @Test
+   public void errorsAreRedacted() throws Exception {
+      ApprovalFixtures.install(root);
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "status";
+      command.flowId = "bad token=supersecretvalue";
+
+      assertEquals(TestFlowCommand.EXIT_USAGE, command.run());
+
+      String text = err.toString(StandardCharsets.UTF_8);
+      assertFalse(text.contains("supersecretvalue"));
+      assertTrue(text.contains("‹masked›"));
+      assertEquals("BAD_REQUEST", json(err).get("code"));
+   }
+
+   private TestFlowCommand command(TestFlowService service) {
+      TestFlowCommand command = new TestFlowCommand();
+      command.root = root.toString();
+      command.out = new PrintStream(out, true, StandardCharsets.UTF_8);
+      command.err = new PrintStream(err, true, StandardCharsets.UTF_8);
+      command.serviceFactory = path -> service;
+      return command;
+   }
+
+   private void clear() {
+      out.reset();
+      err.reset();
+   }
+
+   private void writeDocument() throws IOException {      Path document = root.resolve("docs/prd.md");
+      Files.createDirectories(document.getParent());
+      Files.writeString(document, String.join("\n",
+         "# Orders",
+         "",
+         "## Delete",
+         "",
+         "Delete is restricted.",
+         "",
+         "THE SYSTEM SHALL allow supervisors to delete pending orders.",
+         "",
+         "Failure returns an error."), StandardCharsets.UTF_8);
+   }
+
+   private Map<String, Object> validReport() {
+      Map<String, Object> report = ClarificationFixtures.confirmedP0();
+      @SuppressWarnings("unchecked")
+      Map<String, Object> confirmed = (Map<String, Object>)
+         ((List<?>) report.get("confirmed_items")).get(0);
+      confirmed.put("source", "docs/prd.md#L7");
+      @SuppressWarnings("unchecked")
+      List<Map<String, Object>> questions = (List<Map<String, Object>>) report.get("questions");
+      questions.add(ClarificationFixtures.question("Q002", "展示", "空状态文案是什么？", "订单列表",
+         "P1", "非阻断", "", "", ClarificationFixtures.resolution("open", "", "")));
+      report.put("excluded_items", new ArrayList<>(List.of(
+         ClarificationFixtures.excludedItem("N001", "导出功能本期不纳入", "后续版本", "Plan 03"))));
+      report.put("admission", ClarificationFixtures.admission("有条件开测", true, false,
+         "P1 风险待确认：空状态文案是什么？"));
+      return report;
+   }
+
+   private Map<String, Object> record(String approvalId) {
+      Workspace workspace = Workspace.open(root, "flow-1");
+      Path path = workspace.resolve("approvals/requirements-" + approvalId + ".json");
+      try {
+         return asMap(Json.parseStrict(Files.readString(path)));
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
+   }
+
+   private long approvalFileCount() {
+      Path directory = root.resolve("test-flows/flow-1/approvals");
+      if (!Files.isDirectory(directory)) {
+         return 0;
+      }
+      try (var stream = Files.list(directory)) {
+         return stream.filter(Files::isRegularFile).count();
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
+   }
+
+   private static Map<String, Object> json(ByteArrayOutputStream stream) {
+      return asMap(Json.parseStrict(stream.toString(StandardCharsets.UTF_8)));
+   }
+
+   @SuppressWarnings("unchecked")
+   private static Map<String, Object> asMap(Object value) {
+      assertTrue("expected a map but was " + value, value instanceof Map);
+      return (Map<String, Object>) value;
+   }
+
+   private static final class ScriptedStageExecutor implements TestFlowStageExecutor {
+      private final byte[] report;
+      private volatile boolean fail;
+
+      private ScriptedStageExecutor(Map<String, Object> report) {
+         this.report = (Json.of(report).toStringPretty() + "\n")
+            .getBytes(StandardCharsets.UTF_8);
+      }
+
+      void failNext() {
+         this.fail = true;
+      }
+
+      @Override
+      public StageResult execute(StageContext context) {
+         if (fail) {
+            return new StageResult(context.flowId(), context.stageRunId(),
+               StageResult.Status.FAILED, null, null, "scripted clarification failure",
+               List.of(), null, context.stageOutputDir(), List.of(), List.of());
+         }
+         Path output = context.stageOutputDir().resolve("clarification-report.json");
+         try {
+            Files.createDirectories(output.getParent());
+            Files.write(output, report);
+         } catch (IOException e) {
+            throw new UncheckedIOException("cannot write scripted clarification report", e);
+         }
+         return new StageResult(context.flowId(), context.stageRunId(),
+            StageResult.Status.COMPLETED, "clarification", "scripted", null,
+            List.of(new ArtifactRef("clarification-report.json", Sha256.a(report),
+               report.length)), null, context.stageOutputDir(), List.of(), List.of());
+      }
+   }
+}

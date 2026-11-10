@@ -5,7 +5,8 @@ import org.junit.Test;
 import static org.junit.Assert.assertArrayEquals;
 
 public class MainCommandDispatchTest {
-   private static final Set<String> COMMANDS = Set.of("run", "mock", "clean", "serve", "launch");
+   private static final Set<String> COMMANDS = Set.of("run", "mock", "clean", "serve", "launch",
+      "test-flow");
 
    @Test
    public void unknownCommandIsNotTreatedAsATestPath() {
@@ -19,5 +20,11 @@ public class MainCommandDispatchTest {
       assertArrayEquals(new String[]{"run", "classpath:examples"}, Main.defaultToRun(new String[]{"classpath:examples"}, COMMANDS));
       assertArrayEquals(new String[]{"run", "-t", "@smoke"}, Main.defaultToRun(new String[]{"-t", "@smoke"}, COMMANDS));
       assertArrayEquals(new String[]{"serve"}, Main.defaultToRun(new String[]{"serve"}, COMMANDS));
+   }
+
+   @Test
+   public void registeredTestFlowCommandIsNotTreatedAsATestPath() {
+      assertArrayEquals(new String[]{"test-flow", "status", "flow-1"},
+         Main.defaultToRun(new String[]{"test-flow", "status", "flow-1"}, COMMANDS));
    }
 }

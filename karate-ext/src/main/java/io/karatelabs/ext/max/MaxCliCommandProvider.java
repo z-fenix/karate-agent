@@ -6,6 +6,6 @@ import java.util.List;
 public class MaxCliCommandProvider implements CliCommandProvider {
    @Override
    public List<Object> commands() {
-      return List.of(new ServeCommand(), new LaunchCommand());
+      return List.of(new ServeCommand(), new LaunchCommand(), new TestFlowCommand());
    }
 }
