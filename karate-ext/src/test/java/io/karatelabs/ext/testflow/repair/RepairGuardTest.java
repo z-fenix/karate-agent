@@ -107,6 +107,22 @@ public class RepairGuardTest {
    }
 
    @Test
+   public void webMalformedAllowedPrefixStatementsAreRejected() {
+      String base = io.karatelabs.ext.testflow.automation.web.WebFixtures.directCheckSource();
+      for (String malformed : List.of(
+         "bot.go(\"",
+         "bot.wait(\"#order-status\"",
+         "bot.act(\"#order-status\", \"click\"",
+         "Robot.step(\"Reached approved page\", \"pass\"",
+         "bot.screenshot(\"ASSERT-001 WEB-001\"")) {
+         byte[] after = RepairFixtures.text(base + malformed + "\n");
+         assertTrue("malformed statement must fail closed: " + malformed,
+            codes(guard.validate(RepairFixtures.webContext(), RepairFixtures.webBefore(), after))
+               .contains("source.after.unparseable"));
+      }
+   }
+
+   @Test
    public void weakeningDiffAlsoFlagsLoosenedAssertions() {
       List<String> codes = codes(guard.validate(RepairFixtures.context(),
          RepairFixtures.before(), RepairFixtures.afterWeakeningAssertionAndReq()));

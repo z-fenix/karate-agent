@@ -42,10 +42,16 @@ public final class RepairProductionFixtures {
    }
 
    public static HttpServer server(AtomicInteger requests, String body) throws IOException {
+      return server(requests, new java.util.concurrent.atomic.AtomicReference<>(body));
+   }
+
+   public static HttpServer server(AtomicInteger requests,
+                                   java.util.concurrent.atomic.AtomicReference<String> body)
+      throws IOException {
       HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
       server.createContext("/api/users/USR-001", exchange -> {
          requests.incrementAndGet();
-         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+         byte[] bytes = body.get().getBytes(StandardCharsets.UTF_8);
          exchange.getResponseHeaders().add("Content-Type", "application/json");
          exchange.sendResponseHeaders(200, bytes.length);
          exchange.getResponseBody().write(bytes);

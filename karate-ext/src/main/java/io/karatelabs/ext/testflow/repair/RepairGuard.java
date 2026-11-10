@@ -65,6 +65,22 @@ public final class RepairGuard {
       "bot\\.go\\s*\\(\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
    private static final Pattern WEB_PAGE_URL = Pattern.compile(
       "var\\s+pageUrl\\s*=\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+   private static final String WEB_STRING = "\"(?:\\\\.|[^\"\\\\])*\"";
+   private static final String WEB_IDENTIFIER = "[A-Za-z_$][A-Za-z0-9_$]*";
+   private static final Pattern WEB_VAR_PAGE = Pattern.compile(
+      "^var\\s+pageUrl\\s*=\\s*" + WEB_STRING + "\\s*;$");
+   private static final Pattern WEB_BOT_GO = Pattern.compile(
+      "^bot\\.go\\s*\\(\\s*(?:" + WEB_STRING + "|" + WEB_IDENTIFIER + ")\\s*\\)\\s*;$");
+   private static final Pattern WEB_BOT_WAIT = Pattern.compile(
+      "^bot\\.wait\\s*\\(\\s*" + WEB_STRING + "\\s*\\)\\s*;$");
+   private static final Pattern WEB_BOT_ACT = Pattern.compile(
+      "^bot\\.act\\s*\\(\\s*" + WEB_STRING + "\\s*,\\s*" + WEB_STRING
+         + "(?:\\s*,\\s*" + WEB_STRING + ")?\\s*\\)\\s*;$");
+   private static final Pattern WEB_ROBOT_STEP = Pattern.compile(
+      "^Robot\\.step\\s*\\(\\s*" + WEB_STRING + "\\s*,\\s*" + WEB_STRING
+         + "\\s*\\)\\s*;$");
+   private static final Pattern WEB_SCREENSHOT = Pattern.compile(
+      "^bot\\.screenshot\\s*\\(\\s*" + WEB_STRING + "\\s*\\)\\s*;$");
    private static final Pattern HEADER = Pattern.compile(
       "^//\\s*@(scenario|assertion|req|title):\\s*(.*)$");
 
@@ -379,20 +395,64 @@ public final class RepairGuard {
             }
             continue;
          }
-         Matcher go = WEB_GO.matcher(line);
-         if (go.find()) {
-            projection.urls.add(go.group(1));
+         if (line.startsWith("var pageUrl")) {
+            if (!WEB_VAR_PAGE.matcher(line).matches()) {
+               add(issues, "source." + side + ".unparseable",
+                  "the " + side + " Web source contains a malformed page URL statement");
+               return null;
+            }
+            Matcher pageUrl = WEB_PAGE_URL.matcher(line);
+            if (pageUrl.find()) {
+               projection.urls.add(pageUrl.group(1));
+            }
             continue;
          }
-         Matcher pageUrl = WEB_PAGE_URL.matcher(line);
-         if (pageUrl.find()) {
-            projection.urls.add(pageUrl.group(1));
+         if (line.startsWith("bot.go(")) {
+            if (!WEB_BOT_GO.matcher(line).matches()) {
+               add(issues, "source." + side + ".unparseable",
+                  "the " + side + " Web source contains a malformed bot.go statement");
+               return null;
+            }
+            Matcher go = WEB_GO.matcher(line);
+            if (go.find()) {
+               projection.urls.add(go.group(1));
+            }
+            continue;
+         }
+         if (line.startsWith("bot.wait(")) {
+            if (!WEB_BOT_WAIT.matcher(line).matches()) {
+               add(issues, "source." + side + ".unparseable",
+                  "the " + side + " Web source contains a malformed bot.wait statement");
+               return null;
+            }
+            continue;
+         }
+         if (line.startsWith("bot.act(")) {
+            if (!WEB_BOT_ACT.matcher(line).matches()) {
+               add(issues, "source." + side + ".unparseable",
+                  "the " + side + " Web source contains a malformed bot.act statement");
+               return null;
+            }
+            continue;
+         }
+         if (line.startsWith("Robot.step(")) {
+            if (!WEB_ROBOT_STEP.matcher(line).matches()) {
+               add(issues, "source." + side + ".unparseable",
+                  "the " + side + " Web source contains a malformed Robot.step statement");
+               return null;
+            }
+            continue;
+         }
+         if (line.startsWith("bot.screenshot(")) {
+            if (!WEB_SCREENSHOT.matcher(line).matches()) {
+               add(issues, "source." + side + ".unparseable",
+                  "the " + side + " Web source contains a malformed bot.screenshot statement");
+               return null;
+            }
             continue;
          }
          if (!line.startsWith("match.")) {
-            if (line.startsWith("//") || line.startsWith("bot.go(")
-               || line.startsWith("bot.wait(") || line.startsWith("bot.act(")
-               || line.startsWith("bot.screenshot(") || line.startsWith("Robot.step(")) {
+            if (line.startsWith("//")) {
                continue;
             }
             add(issues, "source." + side + ".unparseable",

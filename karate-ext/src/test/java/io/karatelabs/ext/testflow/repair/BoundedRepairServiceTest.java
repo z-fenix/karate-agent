@@ -418,11 +418,10 @@ public class BoundedRepairServiceTest {
    public void unreadableAndPerRunRegressionIssuesAreDisclosed() {
       FormalRunBatch batch = new FormalRunBatch(FormalRunBatch.SCHEMA, "batch-1",
          FormalRunBatch.RUN_TYPE, List.of(), 2, 2, 0, 0, 2, 2, 2,
-         List.of("evidence.unreadable:run-2"), true);
+         List.of("evidence.unreadable:run-a", "evidence.unreadable:run-b"), true);
       List<String> disclosures = BoundedRepairService.incompleteDisclosures(batch);
-      assertTrue(disclosures.contains("INCOMPLETE: evidence.unreadable"));
-      assertFalse("raw issue text must not be disclosed",
-         disclosures.toString().contains("run-2"));
+      assertTrue(disclosures.contains("INCOMPLETE: evidence.unreadable:run-a"));
+      assertTrue(disclosures.contains("INCOMPLETE: evidence.unreadable:run-b"));
 
       FormalRunBatch.FormalRun run = formalRun("passed", Map.of(), target(true),
          List.of("evidence.link:raw secret value"), true);
@@ -501,6 +500,7 @@ public class BoundedRepairServiceTest {
          assertTrue(codes(aDone).toString(), aDone.complete());
          assertArrayEquals(afterA,
             Files.readAllBytes(setup.workspace().resolve(RepairProductionFixtures.SCRIPT_REF)));
+         String aRunId = aDone.formalRunId();
 
          RepairResult bDone = service.complete(contextB, "order-B", setup.testCase(),
             List.of(setup.manifest()), "cfg-1", Map.of());
@@ -512,6 +512,7 @@ public class BoundedRepairServiceTest {
             List.of(setup.manifest()), "cfg-1", Map.of());
          assertFalse(staleCached.complete());
          assertTrue(codes(staleCached).contains("source.current.changed"));
+         assertCompletedRecordPreserved(setup.workspace(), "order-A", aRunId);
 
          RepairContext staleCase = new RepairContext(contextA.caseId(), contextA.scriptRef(),
             contextA.channelId(), contextA.phase(), contextA.diagnosis(),
@@ -522,9 +523,103 @@ public class BoundedRepairServiceTest {
             setup.testCase(), List.of(setup.manifest()), "cfg-1", Map.of());
          assertFalse(staleCaseResult.complete());
          assertTrue(codes(staleCaseResult).contains("approved-case.mismatch"));
+         assertCompletedRecordPreserved(setup.workspace(), "order-A", aRunId);
       } finally {
          server.stop(0);
       }
+   }
+
+   @Test
+   public void postSaveFailureRetrySucceedsWithoutExtraBudget() throws Exception {
+      java.util.concurrent.atomic.AtomicInteger requests =
+         new java.util.concurrent.atomic.AtomicInteger();
+      java.util.concurrent.atomic.AtomicReference<String> body =
+         new java.util.concurrent.atomic.AtomicReference<>(
+            RepairProductionFixtures.redBody());
+      com.sun.net.httpserver.HttpServer server = RepairProductionFixtures.server(requests, body);
+      server.start();
+      try {
+         Path project = folder.newFolder("retry-after-save").toPath();
+         RepairProductionFixtures.RestSetup setup = RepairProductionFixtures.installRest(project,
+            RepairProductionFixtures.target(server));
+         BoundedRepairService service = new BoundedRepairService(setup.workspace());
+         RepairContext context = RepairProductionFixtures.context(setup);
+         byte[] after = RepairFixtures.text(
+            RepairProductionFixtures.afterEnvironmentReference(setup.source()));
+         assertTrue(service.repair(request("retry-1", context,
+            RepairFixtures.text(setup.source()), after)).accepted());
+
+         RepairResult failed = service.complete(context, "retry-1", setup.testCase(),
+            List.of(setup.manifest()), "cfg-1", Map.of());
+         assertFalse(failed.complete());
+         assertTrue(codes(failed).contains("validation.not-eligible"));
+         assertArrayEquals(after,
+            Files.readAllBytes(setup.workspace().resolve(RepairProductionFixtures.SCRIPT_REF)));
+         assertEquals(1, service.usedRepairs(context));
+
+         body.set(RepairProductionFixtures.greenBody());
+         RepairResult retried = service.complete(context, "retry-1", setup.testCase(),
+            List.of(setup.manifest()), "cfg-1", Map.of());
+         assertTrue(codes(retried).toString(), retried.complete());
+         assertEquals("verified-green", retried.validationStatus());
+         assertEquals(1, service.usedRepairs(context));
+      } finally {
+         server.stop(0);
+      }
+   }
+
+   @Test
+   public void preSavedAfterSourceCompletes() throws Exception {
+      java.util.concurrent.atomic.AtomicInteger requests =
+         new java.util.concurrent.atomic.AtomicInteger();
+      com.sun.net.httpserver.HttpServer server = RepairProductionFixtures.server(requests,
+         RepairProductionFixtures.greenBody());
+      server.start();
+      try {
+         Path project = folder.newFolder("pre-saved-after").toPath();
+         RepairProductionFixtures.RestSetup setup = RepairProductionFixtures.installRest(project,
+            RepairProductionFixtures.target(server));
+         BoundedRepairService service = new BoundedRepairService(setup.workspace());
+         RepairContext context = RepairProductionFixtures.context(setup);
+         byte[] after = RepairFixtures.text(
+            RepairProductionFixtures.afterEnvironmentReference(setup.source()));
+         assertTrue(service.repair(request("pre-saved-1", context,
+            RepairFixtures.text(setup.source()), after)).accepted());
+         setup.workspace().replaceAtomic(RepairProductionFixtures.SCRIPT_REF, after);
+
+         RepairResult result = service.complete(context, "pre-saved-1", setup.testCase(),
+            List.of(setup.manifest()), "cfg-1", Map.of());
+         assertTrue(codes(result).toString(), result.complete());
+         assertEquals("verified-green", result.validationStatus());
+      } finally {
+         server.stop(0);
+      }
+   }
+
+   @Test
+   public void completionRejectedPersistenceOmitsFragmentsAndSecrets() throws Exception {
+      install();
+      RepairContext context = RepairFixtures.context();
+      io.karatelabs.ext.testflow.core.ValidationIssue fragment =
+         io.karatelabs.ext.testflow.core.ValidationIssue.of("source.fragment",
+            "match response.secret == 'AIzaSySECRET'");
+      RepairResult rejected = new RepairResult(RepairResult.SCHEMA, "redact-completion",
+         context.caseId(), context.scriptRef(), context.phase(),
+         RepairResult.DECISION_COMPLETION_REJECTED, true, false, context.diagnosis(),
+         List.of(fragment), Sha256.a(RepairFixtures.before()),
+         Sha256.a(RepairFixtures.afterSetupOnlyChange()), "analyses/repairs/x.json", 0, 2, 2,
+         List.of(), List.of("INCOMPLETE: raw secret value"), "", "", "", "", 0, 0, 0, 0, false);
+      java.lang.reflect.Method persist = BoundedRepairService.class.getDeclaredMethod(
+         "persistCompletion", RepairContext.class, String.class, RepairResult.class);
+      persist.setAccessible(true);
+      persist.invoke(repairs, context, "redact-completion", rejected);
+
+      Map<?, ?> document = completionDocument(workspace, "redact-completion");
+      String json = document.toString();
+      assertTrue(json.contains("source.fragment"));
+      assertFalse(json.contains("match response"));
+      assertFalse(json.contains("AIza"));
+      assertFalse(json.contains("raw secret"));
    }
 
    // ---- helpers ----
@@ -583,6 +678,35 @@ public class BoundedRepairServiceTest {
       } catch (java.io.IOException e) {
          throw new java.io.UncheckedIOException(e);
       }
+   }
+
+   private static void assertCompletedRecordPreserved(Workspace workspace, String attemptId,
+                                                      String expectedRunId) {
+      Map<?, ?> document = completionDocument(workspace, attemptId);
+      assertEquals(true, document.get("complete"));
+      assertEquals(expectedRunId, document.get("formalRunId"));
+   }
+
+   private static Map<?, ?> completionDocument(Workspace workspace, String attemptId) {
+      Path root = workspace.resolve("analyses/repairs");
+      if (!Files.isDirectory(root)) {
+         throw new AssertionError("no repair directory");
+      }
+      try (java.util.stream.Stream<Path> walk = Files.walk(root)) {
+         for (Path path : walk.filter(Files::isRegularFile).toList()) {
+            if (!path.getFileName().toString().endsWith(".completion.json")) {
+               continue;
+            }
+            Map<?, ?> map = (Map<?, ?>) io.karatelabs.common.Json.parseStrict(
+               Files.readString(path));
+            if (attemptId.equals(map.get("attemptId"))) {
+               return map;
+            }
+         }
+      } catch (java.io.IOException e) {
+         throw new java.io.UncheckedIOException(e);
+      }
+      throw new AssertionError("no completion document for " + attemptId);
    }
 
    private static FormalRunBatch.FormalRun formalRun(String terminal,

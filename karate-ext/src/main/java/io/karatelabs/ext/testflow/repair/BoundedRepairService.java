@@ -331,9 +331,10 @@ public final class BoundedRepairService {
       byte[] current = manifest == null ? null : currentSource(manifest);
       String currentDigest = current == null ? "" : Sha256.a(current);
       RepairResult existing = persistedCompletion(context, attemptId, attempt);
-      if (issues.isEmpty() && existing != null && existing.complete()) {
+      boolean completedRecord = existing != null && existing.complete();
+      if (issues.isEmpty() && completedRecord) {
          // Cached completion is rechecked against the current approved case and source; a newer
-         // completed repair must make the old cached result fail closed.
+         // completed repair makes the old cached result fail closed without erasing its record.
          if (!attempt.afterSourceDigest().equals(currentDigest)) {
             addIfAbsent(issues, "source.current.changed",
                "the current source no longer matches this completed repair");
@@ -345,9 +346,10 @@ public final class BoundedRepairService {
          if (current == null) {
             addIfAbsent(issues, "source.current.missing",
                "the current saved source is missing");
-         } else if (!attempt.beforeSourceDigest().equals(currentDigest)) {
+         } else if (!attempt.beforeSourceDigest().equals(currentDigest)
+            && !attempt.afterSourceDigest().equals(currentDigest)) {
             addIfAbsent(issues, "source.current.changed",
-               "the current saved source is not this attempt's before/after source");
+               "the current saved source is neither this attempt's before nor after source");
          }
       }
       byte[] afterBytes = acceptedSource(context, attemptId);
@@ -374,7 +376,9 @@ public final class BoundedRepairService {
          RepairResult failed = completionResult(context, attemptId, attempt,
             RepairResult.DECISION_COMPLETION_REJECTED, false, issues, "", "", "", null,
             false, List.of());
-         persistCompletion(context, attemptId, failed);
+         if (!completedRecord) {
+            persistCompletion(context, attemptId, failed);
+         }
          return new CompletionPlan(attempt, null, List.of(), failed);
       }
 
@@ -594,11 +598,11 @@ public final class BoundedRepairService {
       document.put("repairsRemaining", result.repairsRemaining());
       document.put("beforeSourceDigest", result.beforeSourceDigest());
       document.put("afterSourceDigest", result.afterSourceDigest());
-      document.put("diagnosisRunId", request.diagnosisRunId());
-      document.put("evidenceRefs", request.evidenceRefs());
+      document.put("diagnosisRunId", safeIdentifier(request.diagnosisRunId()));
+      document.put("evidenceRefs", safeRefs(request.evidenceRefs()));
       document.put("issues", issues(result.issues()));
       document.put("followUps", result.followUps());
-      document.put("disclosures", result.disclosures());
+      document.put("disclosures", safeDisclosures(result.disclosures()));
       write(attemptRef, document);
    }
 
@@ -621,7 +625,7 @@ public final class BoundedRepairService {
       document.put("regressionIncomplete", result.regressionIncomplete());
       document.put("afterSourceDigest", result.afterSourceDigest());
       document.put("issues", issues(result.issues()));
-      document.put("disclosures", result.disclosures());
+      document.put("disclosures", safeDisclosures(result.disclosures()));
       write(attemptRef(context, attemptId) + ".completion.json", document);
    }
 
@@ -913,7 +917,53 @@ public final class BoundedRepairService {
       }
       int colon = issue.indexOf(':');
       String code = colon < 0 ? issue : issue.substring(0, colon);
-      return code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}") ? code : "unrecognized-issue";
+      if (!code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
+         return "unrecognized-issue";
+      }
+      if (colon < 0) {
+         return code;
+      }
+      String detail = issue.substring(colon + 1).trim();
+      if (detail.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
+         return code + ":" + detail;
+      }
+      return code;
+   }
+
+   private static List<String> safeDisclosures(List<String> disclosures) {
+      List<String> safe = new ArrayList<>();
+      if (disclosures != null) {
+         for (String disclosure : disclosures) {
+            if (disclosure == null) {
+               continue;
+            }
+            if (disclosure.matches("INCOMPLETE: [A-Za-z0-9][A-Za-z0-9._-]{0,127}"
+               + "(?::[A-Za-z0-9][A-Za-z0-9._-]{0,127})?")
+               || disclosure.matches("INCOMPLETE: \\d+ approved case\\(s\\) "
+                  + "(?:blocked|unimplemented) in the eligible-suite regression")) {
+               safe.add(disclosure);
+            }
+         }
+      }
+      return List.copyOf(safe);
+   }
+
+   private static List<String> safeRefs(List<String> refs) {
+      List<String> safe = new ArrayList<>();
+      if (refs != null) {
+         for (String ref : refs) {
+            if (ref != null && ref.matches("[A-Za-z0-9][A-Za-z0-9._/-]{0,255}")
+               && !ref.contains("..")) {
+               safe.add(ref);
+            }
+         }
+      }
+      return List.copyOf(safe);
+   }
+
+   private static String safeIdentifier(String value) {
+      return value != null && value.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+         ? value : "";
    }
 
    private static String safeRunId(String runId) {

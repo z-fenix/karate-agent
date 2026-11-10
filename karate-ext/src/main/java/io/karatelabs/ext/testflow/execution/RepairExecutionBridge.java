@@ -25,11 +25,11 @@ import java.util.UUID;
  * <ul>
  *   <li>REST authoring validation uses the real local {@link KarateRunGateway} and the
  *       channel-owned {@link RunnerFormalObservationAdapter} (labelled authoring, never formal).</li>
- *   <li>Web authoring validation uses the production Web channel replay through an explicitly
- *       supplied controlled {@link WebDriverSessionProvider}.</li>
- *   <li>Task 5 execution delegates to {@link FormalExecutionService#at(Path)} (or its controlled
- *       provider seam), including approval, static eligibility, confirmation settlement, formal
- *       evidence linkage and the complete eligible-suite denominator.</li>
+ *   <li>Web authoring validation uses the production Web channel replay with the real robot
+ *       {@link WebDriverSessionProvider}; no controlled provider is accepted from callers.</li>
+ *   <li>Task 5 execution delegates to the public {@link FormalExecutionService#at(Path)} entry
+ *       point, including approval, static eligibility, confirmation settlement, formal evidence
+ *       linkage and the complete eligible-suite denominator.</li>
  * </ul>
  */
 public final class RepairExecutionBridge {
