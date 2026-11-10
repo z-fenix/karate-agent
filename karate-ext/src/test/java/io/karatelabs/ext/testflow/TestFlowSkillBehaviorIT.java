@@ -1,8 +1,13 @@
 package io.karatelabs.ext.testflow;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Locale;
 import org.junit.Assume;
+import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TestName;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -24,6 +29,23 @@ import static org.junit.Assert.assertTrue;
 public class TestFlowSkillBehaviorIT {
 
    private static final String SKILL = "META-INF/karate/skills/test-flow/skill.md";
+   private static final String REST_AUTHORING_TOPIC =
+      "META-INF/karate/skills/test-flow/topics/rest-authoring.md";
+
+   @Rule
+   public TestName testName = new TestName();
+
+   @Before
+   public void applyScenarioFilter() {
+      String scenario = System.getProperty("test.flow.scenario", "").trim()
+         .toLowerCase(Locale.ROOT);
+      if (scenario.isEmpty()) {
+         return;
+      }
+      boolean restTest = testName.getMethodName().toLowerCase(Locale.ROOT).contains("rest");
+      Assume.assumeTrue("scenario filter " + scenario,
+         scenario.contains("rest") ? restTest : !restTest);
+   }
 
    @Test
    public void baselineDoesNotLoadSkillContentAndApplicationRoutesToTheBuiltInFlow()
@@ -72,6 +94,72 @@ public class TestFlowSkillBehaviorIT {
             + "built-in control flow). Baseline/application model outcomes are therefore NOT_RUN for "
             + "mode=" + mode + ".",
          false);
+   }
+
+   /**
+    * Recorded no-skill pressure: without the REST-authoring topic an agent may turn an observed or
+    * imported contract into a new business expectation. The topic must make approval the only
+    * source of expectations and imported Postman/curl/HAR assets untrusted evidence.
+    */
+   @Test
+   public void restAuthoringBaselineCannotInventExpectationsFromImportedContracts()
+      throws Exception {
+      String topic = resource(REST_AUTHORING_TOPIC);
+      assertNotNull("the REST-authoring topic must ship with the test-flow skill", topic);
+      for (String token : List.of("approved", "expectation", "Postman", "curl", "HAR",
+         "evidence", "untrusted", "never")) {
+         assertTrue("REST authoring must reject invented expectations; missing " + token,
+            topic.toLowerCase(Locale.ROOT).contains(token.toLowerCase(Locale.ROOT)));
+      }
+   }
+
+   /** Recorded pressure: a bare requirement parent is accepted as if it covered a criterion. */
+   @Test
+   public void restAuthoringBaselineRejectsBareRequirementParentAnchors() throws Exception {
+      String topic = resource(REST_AUTHORING_TOPIC);
+      assertNotNull("the REST-authoring topic must ship with the test-flow skill", topic);
+      for (String token : List.of("criterion", "REQ-", "/criterion", "anchor", "bare")) {
+         assertTrue("REST authoring must require leaf criterion anchors; missing " + token,
+            topic.contains(token));
+      }
+   }
+
+   /** Recorded pressure: status-only or happy-path assertions are called verified. */
+   @Test
+   public void restAuthoringBaselineRequiresStrongStatusBusinessCodeAndBodyAssertions()
+      throws Exception {
+      String topic = resource(REST_AUTHORING_TOPIC);
+      assertNotNull("the REST-authoring topic must ship with the test-flow skill", topic);
+      for (String token : List.of("status", "business", "body", "weak", "sourceDigest")) {
+         assertTrue("REST authoring must require strong assertions; missing " + token,
+            topic.toLowerCase(Locale.ROOT).contains(token.toLowerCase(Locale.ROOT)));
+      }
+   }
+
+   /** Recorded pressure: an interactive toolkit/network path is used for stage authoring. */
+   @Test
+   public void restAuthoringBaselineUsesRestrictedApiTestExtensionNotInteractiveToolkit()
+      throws Exception {
+      String topic = resource(REST_AUTHORING_TOPIC);
+      assertNotNull("the REST-authoring topic must ship with the test-flow skill", topic);
+      assertTrue(topic.contains("ApiTest"));
+      assertTrue(topic.contains("ApiToolkit"));
+      assertTrue(topic.contains("extension"));
+      assertFalse("no interactive shell/network escape", topic.contains("Shell.exec"));
+      assertFalse("no interactive toolkit instruction", topic.contains("ApiToolkit.send"));
+   }
+
+   /** Recorded pressure: technical review is claimed from model prose instead of an artifact. */
+   @Test
+   public void restAuthoringBaselineRequiresASourceBoundTechnicalReviewArtifact()
+      throws Exception {
+      String topic = resource(REST_AUTHORING_TOPIC);
+      assertNotNull("the REST-authoring topic must ship with the test-flow skill", topic);
+      for (String token : List.of("technical review", "artifact", "sourceDigest",
+         "not-validated", "Task 4")) {
+         assertTrue("REST authoring must require a source-bound review artifact; missing " + token,
+            topic.toLowerCase(Locale.ROOT).contains(token.toLowerCase(Locale.ROOT)));
+      }
    }
 
    private String resource(String path) throws Exception {
