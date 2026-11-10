@@ -20,7 +20,10 @@ public record StageResult(
    String statement,
    String error,
    List<ArtifactRef> outputs,
-   Path transcriptPath
+   Path transcriptPath,
+   Path outputDir,
+   List<String> requiredEvidenceIds,
+   List<EvidenceGap> gaps
 ) {
 
    public enum Status {
@@ -30,11 +33,21 @@ public record StageResult(
       TERMINATED
    }
 
+   /**
+    * An explicit, reasoned evidence gap. Gaps are surfaced for the caller (clarification/R) and
+    * are not treated as inspected.
+    */
+   public record EvidenceGap(String evidenceId, String state, String reason) {
+   }
+
    public StageResult {
       Objects.requireNonNull(flowId, "flowId");
       Objects.requireNonNull(stageRunId, "stageRunId");
       Objects.requireNonNull(status, "status");
       outputs = List.copyOf(outputs == null ? List.of() : outputs);
+      requiredEvidenceIds = List.copyOf(
+         requiredEvidenceIds == null ? List.of() : requiredEvidenceIds);
+      gaps = List.copyOf(gaps == null ? List.of() : gaps);
    }
 
    public boolean success() {

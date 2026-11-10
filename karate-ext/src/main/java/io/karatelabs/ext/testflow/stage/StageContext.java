@@ -34,10 +34,21 @@ public record StageContext(
    public StageContext {
       requireNonBlank("flowId", flowId);
       requireNonBlank("stageRunId", stageRunId);
+      if (!stageRunId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
+         throw new IllegalArgumentException("invalid stageRunId: " + stageRunId);
+      }
       Objects.requireNonNull(workspace, "workspace");
       Objects.requireNonNull(policy, "policy");
       inputDir = confine(workspace, inputDir, "inputDir");
       outputDir = confine(workspace, outputDir, "outputDir");
+   }
+
+   /**
+    * Dedicated per-run directory below {@link #outputDir()}. Stage tools and completion
+    * validation are rooted here so one run cannot read or overwrite another run's artifacts.
+    */
+   public Path stageOutputDir() {
+      return outputDir.resolve(stageRunId);
    }
 
    static Path confine(Workspace workspace, Path path, String label) {

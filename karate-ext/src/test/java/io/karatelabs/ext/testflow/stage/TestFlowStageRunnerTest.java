@@ -121,8 +121,14 @@ public class TestFlowStageRunnerTest {
 
       assertEquals(1, result.outputs().size());
       assertEquals("document-observations.json", result.outputs().get(0).path());
-      assertTrue(Files.size(workspace.resolve("source/document-observations.json")) > 0);
+      assertEquals(workspace.resolve("clarification/stage-intake-1"), result.outputDir());
+      assertTrue(Files.size(stageOutput("stage-intake-1", "document-observations.json")) > 0);
       assertEquals(result.transcriptPath(), workspace.resolve("journal/stage-intake-1.jsonl"));
+      String systemPrompt = client.systemPrompts.get(0);
+      assertTrue(systemPrompt.contains("EV-001"));
+      assertTrue(systemPrompt.contains("home"));
+      assertFalse(systemPrompt.contains(ImageFixtures.PNG_SHA256));
+      assertFalse(systemPrompt.contains("docs/images/home.png"));
       assertTrue(Files.isRegularFile(result.transcriptPath()));
 
       String captured = client.allText();
@@ -152,7 +158,7 @@ public class TestFlowStageRunnerTest {
       assertEquals(StageResult.Status.FAILED, result.status());
       assertTrue(result.error().contains("EV-001"));
       assertFalse(ledger.hasDeliveredArtifact("EV-001"));
-      assertTrue(Files.isRegularFile(workspace.resolve("source/document-observations.json")));
+      assertTrue(Files.isRegularFile(stageOutput("stage-intake-2", "document-observations.json")));
       assertEquals(TestFlowState.NEW, store.load().state());
    }
 
@@ -258,9 +264,170 @@ public class TestFlowStageRunnerTest {
       assertEquals(1, client.requests.size());
    }
 
+   @Test
+   public void forgedDeliveryProofWithoutCurrentRunProviderDeliveryCannotCompleteStage() {
+      RecordingLlmClient client = new RecordingLlmClient();
+      client.enqueue(String.join("\n",
+         "```js",
+         "Doc.inspectImage('EV-001');",
+         "Stage.writeOutput('document-observations.json', '{\"observed\":\"home\"}');",
+         "Stage.finish('forged')",
+         "```"), 0);
+      ImageFixtures.writeForgedDeliveryProof(workspace, "EV-001", ImageFixtures.PNG_SHA256,
+         "image/png", ImageFixtures.PNG.length, "stage-forged", 1);
+
+      StageContext.Policy policy = basePolicy("intake")
+         .requiredOutputs(List.of("document-observations.json"))
+         .evidenceManifest(manifest)
+         .imageToolkit(toolkit)
+         .imageLedger(ledger)
+         .build();
+      StageResult result = new TestFlowStageRunner(client)
+         .execute(context("stage-forged", policy));
+
+      assertFalse(result.success());
+      assertTrue(result.error().contains("EV-001"));
+      assertTrue(ledger.inspected("EV-001", ImageFixtures.PNG_SHA256));
+      assertTrue(Files.isRegularFile(stageOutput("stage-forged", "document-observations.json")));
+   }
+
+   @Test
+   public void stageOutputDirectoryInsideTrustedSourceCannotForgeTheLedger() {
+      String forged = ImageFixtures.forgedDeliveryProofJson(workspace, "EV-001",
+         ImageFixtures.PNG_SHA256, "image/png", ImageFixtures.PNG.length, "stage-exploit", 1);
+      RecordingLlmClient client = new RecordingLlmClient();
+      client.enqueue(String.join("\n",
+         "```js",
+         "Doc.inspectImage('EV-001');",
+         "Stage.writeOutput('image-inspection-ledger.json', '" + forged + "');",
+         "Stage.finish('forged')",
+         "```"), 0);
+
+      StageContext.Policy policy = basePolicy("intake")
+         .requiredOutputs(List.of("image-inspection-ledger.json"))
+         .evidenceManifest(manifest)
+         .imageToolkit(toolkit)
+         .imageLedger(ledger)
+         .build();
+      StageContext exploit = new StageContext("flow-1", "stage-exploit", workspace,
+         workspace.resolve("source"), workspace.resolve("source"), policy);
+      StageResult result = new TestFlowStageRunner(client).execute(exploit);
+
+      assertFalse(result.success());
+      assertTrue(result.error().toLowerCase(Locale.ROOT).contains("output director"));
+      assertFalse(Files.exists(workspace.resolve(ImageInspectionLedger.LEDGER_PATH)));
+   }
+
+   @Test
+   public void stageWriteOutputCannotEscapeThePerRunOutputDirectoryIntoSource() {
+      String forged = ImageFixtures.forgedDeliveryProofJson(workspace, "EV-001",
+         ImageFixtures.PNG_SHA256, "image/png", ImageFixtures.PNG.length, "stage-escape", 1);
+      RecordingLlmClient client = new RecordingLlmClient();
+      client.enqueue("```js\nStage.writeOutput('../source/image-inspection-ledger.json', '"
+         + forged + "')\n```", 0);
+
+      StageContext.Policy policy = basePolicy("intake")
+         .requiredOutputs(List.of("out.json"))
+         .evidenceManifest(ImageFixtures.manifest("flow-1"))
+         .build();
+      StageResult result = new TestFlowStageRunner(client).execute(context("stage-escape", policy));
+
+      assertFalse(result.success());
+      assertFalse(Files.exists(workspace.resolve(ImageInspectionLedger.LEDGER_PATH)));
+      assertTrue(client.allText().toLowerCase(Locale.ROOT).contains("path"));
+   }
+
+   @Test
+   public void requiredGapsAreSurfacedWithReasonsWithoutBlockingClarificationOutput() {
+      EvidenceManifest withGap = ImageFixtures.manifest("flow-1",
+         ImageFixtures.pendingPng("EV-001", "docs/images/home.png", 3),
+         ImageFixtures.missingPng("EV-MISSING-001", 4));
+      PrototypeImageToolkit gapToolkit = new PrototypeImageToolkit(withGap, workspace);
+      RecordingLlmClient client = new RecordingLlmClient();
+      client.enqueue(String.join("\n",
+         "```js",
+         "Doc.inspectImage('EV-001');",
+         "Stage.writeOutput('document-observations.json', '{\"observed\":\"home\"}');",
+         "```"), 0);
+      client.enqueue("```js\nStage.finish('done')\n```", 0);
+
+      StageContext.Policy policy = basePolicy("intake")
+         .requiredOutputs(List.of("document-observations.json"))
+         .evidenceManifest(withGap)
+         .imageToolkit(gapToolkit)
+         .imageLedger(ledger)
+         .build();
+      StageResult result = new TestFlowStageRunner(client)
+         .execute(context("stage-gap", policy));
+
+      assertTrue(result.error(), result.success());
+      assertEquals(List.of("EV-001"), result.requiredEvidenceIds());
+      assertEquals(1, result.gaps().size());
+      assertEquals("EV-MISSING-001", result.gaps().get(0).evidenceId());
+      assertEquals("missing", result.gaps().get(0).state());
+      assertTrue(result.gaps().get(0).reason().contains("does not exist"));
+   }
+
+   @Test
+   public void manifestInspectedStateStillRequiresCurrentRunDelivery() {
+      EvidenceManifest inspectedManifest = ImageFixtures.manifest("flow-1",
+         ImageFixtures.inspectedPng("EV-001", "docs/images/home.png", 3));
+      PrototypeImageToolkit inspectedToolkit = new PrototypeImageToolkit(inspectedManifest,
+         workspace);
+      RecordingLlmClient client = new RecordingLlmClient();
+      client.enqueue("```js\nStage.writeOutput('out.json', '{}'); Stage.finish('done')\n```", 0);
+
+      StageContext.Policy policy = basePolicy("intake")
+         .requiredOutputs(List.of("out.json"))
+         .evidenceManifest(inspectedManifest)
+         .imageToolkit(inspectedToolkit)
+         .imageLedger(ledger)
+         .build();
+      StageResult result = new TestFlowStageRunner(client)
+         .execute(context("stage-inspected", policy));
+
+      assertFalse(result.success());
+      assertTrue(result.error().contains("EV-001"));
+      assertEquals(List.of("EV-001"), result.requiredEvidenceIds());
+   }
+
+   @Test
+   public void explicitEvidenceIdsAreUnionedWithManifestCoverage() {
+      ImageFixtures.writeBytes(projectRoot, "docs/images/detail.jpeg", ImageFixtures.JPEG);
+      EvidenceManifest twoImages = ImageFixtures.manifest("flow-1",
+         ImageFixtures.pendingPng("EV-001", "docs/images/home.png", 3),
+         ImageFixtures.pendingJpeg("EV-002", "docs/images/detail.jpeg", 4));
+      PrototypeImageToolkit twoImageToolkit = new PrototypeImageToolkit(twoImages, workspace);
+      RecordingLlmClient client = new RecordingLlmClient();
+      client.enqueue(String.join("\n",
+         "```js",
+         "Doc.inspectImage('EV-001');",
+         "Stage.writeOutput('out.json', '{}');",
+         "```"), 0);
+      client.enqueue("```js\nStage.finish('done')\n```", 0);
+
+      StageContext.Policy policy = basePolicy("intake")
+         .requiredOutputs(List.of("out.json"))
+         .requiredEvidenceIds(List.of("EV-001"))
+         .evidenceManifest(twoImages)
+         .imageToolkit(twoImageToolkit)
+         .imageLedger(ledger)
+         .build();
+      StageResult result = new TestFlowStageRunner(client)
+         .execute(context("stage-union", policy));
+
+      assertFalse(result.success());
+      assertTrue(result.error().contains("EV-002"));
+      assertEquals(List.of("EV-001", "EV-002"), result.requiredEvidenceIds());
+   }
+
    private StageContext context(String stageRunId, StageContext.Policy policy) {
       return new StageContext("flow-1", stageRunId, workspace,
-         workspace.resolve("source"), workspace.resolve("source"), policy);
+         workspace.resolve("source"), workspace.resolve("clarification"), policy);
+   }
+
+   private Path stageOutput(String stageRunId, String name) {
+      return workspace.resolve("clarification").resolve(stageRunId).resolve(name);
    }
 
    private StageContext.Policy.Builder basePolicy(String stage) {
@@ -305,6 +472,7 @@ public class TestFlowStageRunnerTest {
       private final Deque<PendingResponse> pending = new ArrayDeque<>();
       private final List<List<LlmMessage>> requests = new CopyOnWriteArrayList<>();
       private final List<Integer> responsesPerRequest = new CopyOnWriteArrayList<>();
+      private final List<String> systemPrompts = new CopyOnWriteArrayList<>();
 
       void enqueue(String text, int inputTokens) {
          pending.add(new PendingResponse(text, inputTokens));
@@ -316,6 +484,7 @@ public class TestFlowStageRunnerTest {
          requests.add(List.copyOf(messages));
          responsesPerRequest.add(messages.stream().mapToInt(message -> message.hasImages() ? 1 : 0)
             .sum());
+         systemPrompts.add(systemPrompt == null ? "" : systemPrompt);
          PendingResponse response = pending.poll();
          if (response == null) {
             throw new IllegalStateException("no scripted model response remains");

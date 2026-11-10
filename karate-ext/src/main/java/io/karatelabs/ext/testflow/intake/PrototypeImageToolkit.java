@@ -76,7 +76,8 @@ public final class PrototypeImageToolkit {
       if (reference == null) {
          return rejected(evidenceId, "unknown evidence id");
       }
-      if (reference.state() != EvidenceReference.State.PENDING_INSPECTION) {
+      if (reference.state() != EvidenceReference.State.PENDING_INSPECTION
+         && reference.state() != EvidenceReference.State.INSPECTED) {
          return rejected(evidenceId, "evidence " + evidenceId + " is " + reference.state().wire()
             + " and cannot be delivered as inspected");
       }
@@ -95,7 +96,6 @@ public final class PrototypeImageToolkit {
       status.put("evidenceId", evidenceId);
       status.put("state", "queued");
       status.put("mediaType", reference.mediaType());
-      status.put("sha256", reference.sha256());
       status.put("size", reference.size());
       status.put("width", reference.width());
       status.put("height", reference.height());
@@ -131,7 +131,8 @@ public final class PrototypeImageToolkit {
       if (reference == null) {
          throw new IllegalStateException("unknown evidence id: " + evidenceId);
       }
-      if (reference.state() != EvidenceReference.State.PENDING_INSPECTION) {
+      if (reference.state() != EvidenceReference.State.PENDING_INSPECTION
+         && reference.state() != EvidenceReference.State.INSPECTED) {
          throw new IllegalStateException("evidence " + evidenceId + " is "
             + reference.state().wire() + " and cannot be delivered");
       }

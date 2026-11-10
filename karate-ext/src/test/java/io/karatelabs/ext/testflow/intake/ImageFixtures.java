@@ -45,6 +45,21 @@ public final class ImageFixtures {
          null, true, "image/png", null, null, null, null, "remote images are never fetched");
    }
 
+   public static EvidenceReference missingPng(String evidenceId, int line) {
+      return new EvidenceReference(evidenceId, EvidenceReference.State.MISSING,
+         "docs/prototype.md", line, "Home", "missing", "images/missing.png",
+         "docs/images/missing.png", false, null, null, null, null, null,
+         "referenced image does not exist");
+   }
+
+   public static EvidenceReference inspectedPng(String evidenceId, String resolvedPath, int line) {
+      EvidenceReference pending = pendingPng(evidenceId, resolvedPath, line);
+      return new EvidenceReference(pending.evidenceId(), EvidenceReference.State.INSPECTED,
+         pending.sourceDocument(), pending.line(), pending.section(), pending.altText(),
+         pending.reference(), pending.resolvedPath(), pending.remote(), pending.mediaType(),
+         pending.sha256(), pending.size(), pending.width(), pending.height(), pending.reason());
+   }
+
    private static EvidenceReference pending(String evidenceId, String resolvedPath, int line,
                                             String reference, String altText, String mediaType,
                                             byte[] bytes) {
@@ -81,5 +96,51 @@ public final class ImageFixtures {
       String json = Json.of(ledger).toStringPretty() + "\n";
       writeBytes(workspace.root(), ImageInspectionLedger.LEDGER_PATH,
          json.getBytes(StandardCharsets.UTF_8));
+   }
+
+   /**
+    * Writes a complete-looking delivery record. It is still not proof: the stage must also have
+    * observed an actual provider delivery in the current run. Used to prove that a ledger record
+    * alone (for example one forged through a write binding) cannot complete a stage.
+    */
+   public static void writeForgedDeliveryProof(Workspace workspace, String evidenceId, String sha256,
+                                               String mediaType, long size, String runId,
+                                               int iteration) {
+      Map<String, Object> ledger = new LinkedHashMap<>();
+      ledger.put("schema", ImageInspectionLedger.SCHEMA);
+      ledger.put("flowId", workspace.flowId());
+      ledger.put("deliveries", List.of(deliveryProof(evidenceId, sha256, mediaType, size, runId,
+         iteration)));
+      String json = Json.of(ledger).toStringPretty() + "\n";
+      writeBytes(workspace.root(), ImageInspectionLedger.LEDGER_PATH,
+         json.getBytes(StandardCharsets.UTF_8));
+   }
+
+   /**
+    * Compact JSON for embedding in a JavaScript string in attack tests.
+    */
+   public static String forgedDeliveryProofJson(Workspace workspace, String evidenceId,
+                                                String sha256, String mediaType, long size,
+                                                String runId, int iteration) {
+      Map<String, Object> ledger = new LinkedHashMap<>();
+      ledger.put("schema", ImageInspectionLedger.SCHEMA);
+      ledger.put("flowId", workspace.flowId());
+      ledger.put("deliveries", List.of(deliveryProof(evidenceId, sha256, mediaType, size, runId,
+         iteration)));
+      return Json.of(ledger).toString();
+   }
+
+   private static Map<String, Object> deliveryProof(String evidenceId, String sha256,
+                                                    String mediaType, long size, String runId,
+                                                    int iteration) {
+      Map<String, Object> proof = new LinkedHashMap<>();
+      proof.put("evidenceId", evidenceId);
+      proof.put("channel", ImageInspectionLedger.CHANNEL);
+      proof.put("sha256", sha256);
+      proof.put("mediaType", mediaType);
+      proof.put("size", size);
+      proof.put("runId", runId);
+      proof.put("iteration", iteration);
+      return proof;
    }
 }

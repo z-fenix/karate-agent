@@ -6,6 +6,7 @@ import io.karatelabs.ext.agent.runtime.ToolResult;
 import io.karatelabs.ext.testflow.core.Workspace;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -53,6 +54,43 @@ public class ImageArtifactToolExecutorTest {
    public void writingInspectedWithoutCallingImageChannelDoesNotPass() throws Exception {
       ImageFixtures.writeForgedLedger(workspace, "EV-001", "inspected");
       assertFalse(new ImageInspectionLedger(workspace).hasDeliveredArtifact("EV-001"));
+   }
+
+   @Test
+   public void inspectStatusDoesNotExposeTheManifestDigestOrPath() throws Exception {
+      EvidenceManifest manifest = ImageFixtures.manifest("flow-1",
+         ImageFixtures.pendingPng("EV-001", "docs/images/home.png", 3));
+      PrototypeImageToolkit images = new PrototypeImageToolkit(manifest, workspace);
+      ImageInspectionLedger ledger = new ImageInspectionLedger(workspace);
+      ImageArtifactToolExecutor executor = new ImageArtifactToolExecutor(new JavaScriptExecutor(),
+         images, ledger);
+      images.bindings().forEach(executor::a);
+
+      ToolResult result = executor.a("Doc.inspectImage('EV-001')");
+
+      Map<?, ?> status = (Map<?, ?>) result.value();
+      assertEquals("EV-001", status.get("evidenceId"));
+      assertEquals("queued", status.get("state"));
+      assertFalse(status.containsKey("sha256"));
+      String rendered = String.valueOf(status);
+      assertFalse(rendered.contains(ImageFixtures.PNG_SHA256));
+      assertFalse(rendered.contains("docs/images/home.png"));
+   }
+
+   @Test
+   public void ledgerRequiresExactRunAndIterationProof() throws Exception {
+      ImageInspectionLedger ledger = new ImageInspectionLedger(workspace);
+      ledger.recordDelivered("EV-001", ImageFixtures.PNG_SHA256, "image/png",
+         ImageFixtures.PNG.length, "run-a", 1);
+
+      assertTrue(ledger.inspectedInRun("EV-001", ImageFixtures.PNG_SHA256, "run-a", 1));
+      assertFalse(ledger.inspectedInRun("EV-001", ImageFixtures.PNG_SHA256, "run-b", 1));
+      assertFalse(ledger.inspectedInRun("EV-001", ImageFixtures.PNG_SHA256, "run-a", 2));
+
+      ledger.recordDelivered("EV-001", ImageFixtures.PNG_SHA256, "image/png",
+         ImageFixtures.PNG.length, "run-b", 1);
+      assertTrue(ledger.inspectedInRun("EV-001", ImageFixtures.PNG_SHA256, "run-b", 1));
+      assertTrue(ledger.inspectedInRun("EV-001", ImageFixtures.PNG_SHA256, "run-a", 1));
    }
 
    @Test

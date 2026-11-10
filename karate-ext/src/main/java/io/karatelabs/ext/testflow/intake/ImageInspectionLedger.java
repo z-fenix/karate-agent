@@ -53,16 +53,11 @@ public final class ImageInspectionLedger {
          throw new IllegalArgumentException("delivered image iteration must be positive");
       }
       List<Delivered> deliveries = new ArrayList<>(loadDeliveries());
-      for (Delivered existing : deliveries) {
-         if (existing.evidenceId().equals(evidenceId)) {
-            if (existing.sha256().equals(sha256)) {
-               return;
-            }
-            throw new IllegalStateException("evidence " + evidenceId
-               + " was already delivered with a different digest");
-         }
+      Delivered candidate = new Delivered(evidenceId, sha256, mediaType, size, runId, iteration);
+      if (deliveries.contains(candidate)) {
+         return;
       }
-      deliveries.add(new Delivered(evidenceId, sha256, mediaType, size, runId, iteration));
+      deliveries.add(candidate);
       persist(deliveries);
    }
 
@@ -84,6 +79,29 @@ public final class ImageInspectionLedger {
       }
       for (Delivered delivery : loadDeliveries()) {
          if (delivery.evidenceId().equals(evidenceId) && delivery.sha256().equals(sha256)) {
+            return true;
+         }
+      }
+      return false;
+   }
+
+   /**
+    * Strict per-run proof: the evidence digest must have been recorded for exactly this stage
+    * run and delivery iteration.
+    */
+   public synchronized boolean inspectedInRun(String evidenceId, String sha256, String runId,
+                                              int iteration) {
+      if (evidenceId == null || evidenceId.isBlank()
+         || sha256 == null
+         || runId == null || runId.isBlank()
+         || iteration <= 0) {
+         return false;
+      }
+      for (Delivered delivery : loadDeliveries()) {
+         if (delivery.evidenceId().equals(evidenceId)
+            && delivery.sha256().equals(sha256)
+            && delivery.runId().equals(runId)
+            && delivery.iteration() == iteration) {
             return true;
          }
       }
