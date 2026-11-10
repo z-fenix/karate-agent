@@ -441,16 +441,77 @@ public class BoundedRepairServiceTest {
    public void completionPersistenceRedactsTokenShapedDisclosureDetails() throws Exception {
       install();
       FormalRunBatch batch = new FormalRunBatch(FormalRunBatch.SCHEMA, "batch-token",
-         FormalRunBatch.RUN_TYPE, List.of(), 0, 0, 0, 0, 0, 0, 0,
-         List.of("evidence.link:AKIAIOSFODNN7EXAMPLE",
-            "approval.unavailable:AKIAIOSFODNN7EXAMPLE"), true);
-      persistCompletion("redact-token",
-         BoundedRepairService.incompleteDisclosures(batch));
+         FormalRunBatch.RUN_TYPE, List.of(runWithId("run-a", true), runWithId("run-b", true)),
+         5, 2, 2, 1, 2, 2, 2,
+         List.of("evidence.unreadable:run-a", "evidence.unreadable:run-b",
+            "evidence.unreadable:unknown-run", "run.not-formal:run-nonformal",
+            "evidence.link:AKIAIOSFODNN7EXAMPLE",
+            "evidence.mirror:AKIAIOSFODNN7EXAMPLE",
+            "approval.unavailable:AKIAIOSFODNN7EXAMPLE",
+            "canonical.invalid:AKIAIOSFODNN7EXAMPLE",
+            "static.failed:AKIAIOSFODNN7EXAMPLE",
+            "run.failed:AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"), true);
+      List<String> crafted = List.of(
+         "INCOMPLETE: formal.run.incomplete:AKIAIOSFODNN7EXAMPLE",
+         "INCOMPLETE: evidence.unreadable:AKIAIOSFODNN7EXAMPLE",
+         "INCOMPLETE: run.not-formal:AKIAIOSFODNN7EXAMPLE",
+         "INCOMPLETE: AKIAIOSFODNN7EXAMPLE");
+      persistCompletion("redact-token", crafted, batch);
 
       String json = completionDocument(workspace, "redact-token").toString();
-      assertTrue(json.contains("INCOMPLETE: evidence.link"));
-      assertTrue(json.contains("INCOMPLETE: approval.unavailable"));
+      assertTrue(json.contains("INCOMPLETE: evidence.unreadable:run-a"));
+      assertTrue(json.contains("INCOMPLETE: evidence.unreadable:run-b"));
+      assertTrue(json.contains("INCOMPLETE: run.not-formal:run-nonformal"));
+      for (String code : List.of("evidence.link", "evidence.mirror", "approval.unavailable",
+         "canonical.invalid", "static.failed", "run.failed")) {
+         assertTrue("fixed known code must remain: " + code,
+            json.contains("INCOMPLETE: " + code));
+      }
+      assertTrue(json.contains("INCOMPLETE: 2 approved case(s) blocked "
+         + "in the eligible-suite regression"));
+      assertTrue(json.contains("INCOMPLETE: 1 approved case(s) unimplemented "
+         + "in the eligible-suite regression"));
       assertFalse(json.contains("AKIAIOSFODNN7EXAMPLE"));
+      assertFalse("unknown shape-safe identities are omitted", json.contains("unknown-run"));
+   }
+
+   @Test
+   public void completionPersistenceWithoutTrustedBatchPersistsOnlyFixedLabels() throws Exception {
+      install();
+      persistCompletion("crafted-labels", List.of(
+         "INCOMPLETE: formal.run.incomplete:AKIAIOSFODNN7EXAMPLE",
+         "INCOMPLETE: evidence.unreadable:AKIAIOSFODNN7EXAMPLE",
+         "INCOMPLETE: run.not-formal:AKIAIOSFODNN7EXAMPLE",
+         "INCOMPLETE: AKIAIOSFODNN7EXAMPLE",
+         "INCOMPLETE: evidence.unreadable:run-a",
+         "INCOMPLETE: evidence.link:AKIAIOSFODNN7EXAMPLE",
+         "INCOMPLETE: 1 approved case(s) blocked in the eligible-suite regression"), null);
+
+      String json = completionDocument(workspace, "crafted-labels").toString();
+      assertFalse("crafted disclosure text must never be persisted",
+         json.contains("AKIAIOSFODNN7EXAMPLE"));
+      assertFalse("no identity is persisted without a trusted batch", json.contains("run-a"));
+      assertTrue(json.contains("INCOMPLETE: evidence.link"));
+      assertTrue(json.contains("INCOMPLETE: 1 approved case(s) blocked "
+         + "in the eligible-suite regression"));
+   }
+
+   @Test
+   public void runNotFormalIdentitySurvivesWithoutRunsEntry() throws Exception {
+      install();
+      FormalRunBatch batch = new FormalRunBatch(FormalRunBatch.SCHEMA, "batch-nonformal",
+         FormalRunBatch.RUN_TYPE, List.of(), 0, 0, 1, 0, 0, 0, 0,
+         List.of("run.not-formal:run-nonformal", "evidence.unreadable:run-nonformal"), true);
+      List<String> disclosures = BoundedRepairService.incompleteDisclosures(batch);
+      assertTrue("the trusted non-formal run id must survive",
+         disclosures.contains("INCOMPLETE: run.not-formal:run-nonformal"));
+      assertTrue(disclosures.contains("INCOMPLETE: evidence.unreadable"));
+      assertFalse("the run.not-formal rule must not widen evidence.unreadable",
+         disclosures.contains("INCOMPLETE: evidence.unreadable:run-nonformal"));
+
+      persistCompletion("nonformal", List.of(), batch);
+      assertTrue(completionDocument(workspace, "nonformal").toString()
+         .contains("INCOMPLETE: run.not-formal:run-nonformal"));
    }
 
    @Test
@@ -463,15 +524,30 @@ public class BoundedRepairServiceTest {
       assertTrue(disclosures.contains("INCOMPLETE: formal.run.incomplete:run-a"));
       assertFalse(disclosures.toString().contains("formal run run-a evidence incomplete"));
 
-      List<String> toPersist = new java.util.ArrayList<>(disclosures);
-      toPersist.add("INCOMPLETE: formal run run-a evidence incomplete");
-      toPersist.add("INCOMPLETE: formal.run.incomplete:raw secret value");
-      persistCompletion("persist-incomplete", toPersist);
+      persistCompletion("persist-incomplete", List.of(
+         "INCOMPLETE: formal run run-a evidence incomplete",
+         "INCOMPLETE: formal.run.incomplete:raw secret value",
+         "INCOMPLETE: formal.run.incomplete:AKIAIOSFODNN7EXAMPLE"), batch);
 
       String json = completionDocument(workspace, "persist-incomplete").toString();
       assertTrue(json.contains("INCOMPLETE: formal.run.incomplete:run-a"));
       assertFalse(json.contains("formal run run-a evidence incomplete"));
       assertFalse(json.contains("raw secret"));
+      assertFalse(json.contains("AKIAIOSFODNN7EXAMPLE"));
+   }
+
+   @Test
+   public void disclosureProjectionDropsUnknownCodesAndKeepsTrustedNonFormalIdentity() {
+      FormalRunBatch batch = new FormalRunBatch(FormalRunBatch.SCHEMA, "batch-known",
+         FormalRunBatch.RUN_TYPE, List.of(runWithId("run-a", true)), 1, 1, 0, 0, 1, 1, 1,
+         List.of("run.not-formal:run-nonformal", "AKIAIOSFODNN7EXAMPLE",
+            "evidence.unreadable:AKIAIOSFODNN7EXAMPLE"), true);
+      List<String> disclosures = BoundedRepairService.incompleteDisclosures(batch);
+      assertTrue(disclosures.contains("INCOMPLETE: run.not-formal:run-nonformal"));
+      assertFalse("unknown bare codes are not persisted as fixed issue codes",
+         disclosures.toString().contains("AKIAIOSFODNN7EXAMPLE"));
+      assertTrue(disclosures.contains("INCOMPLETE: evidence.unreadable"));
+      assertFalse(disclosures.contains("INCOMPLETE: evidence.unreadable:AKIAIOSFODNN7EXAMPLE"));
    }
 
    @Test
@@ -652,9 +728,10 @@ public class BoundedRepairServiceTest {
          Sha256.a(RepairFixtures.afterSetupOnlyChange()), "analyses/repairs/x.json", 0, 2, 2,
          List.of(), List.of("INCOMPLETE: raw secret value"), "", "", "", "", 0, 0, 0, 0, false);
       java.lang.reflect.Method persist = BoundedRepairService.class.getDeclaredMethod(
-         "persistCompletion", RepairContext.class, String.class, RepairResult.class);
+         "persistCompletion", RepairContext.class, String.class, RepairResult.class,
+         FormalRunBatch.class);
       persist.setAccessible(true);
-      persist.invoke(repairs, context, "redact-completion", rejected);
+      persist.invoke(repairs, context, "redact-completion", rejected, null);
 
       Map<?, ?> document = completionDocument(workspace, "redact-completion");
       String json = document.toString();
@@ -665,7 +742,8 @@ public class BoundedRepairServiceTest {
    }
 
    // ---- helpers ----
-   private void persistCompletion(String attemptId, List<String> disclosures) throws Exception {
+   private void persistCompletion(String attemptId, List<String> disclosures,
+                                  FormalRunBatch batch) throws Exception {
       RepairContext context = RepairFixtures.context();
       RepairResult rejected = new RepairResult(RepairResult.SCHEMA, attemptId,
          context.caseId(), context.scriptRef(), context.phase(),
@@ -674,9 +752,10 @@ public class BoundedRepairServiceTest {
          Sha256.a(RepairFixtures.afterSetupOnlyChange()), "analyses/repairs/x.json", 0, 2, 2,
          List.of(), disclosures, "", "", "", "", 0, 0, 0, 0, false);
       java.lang.reflect.Method persist = BoundedRepairService.class.getDeclaredMethod(
-         "persistCompletion", RepairContext.class, String.class, RepairResult.class);
+         "persistCompletion", RepairContext.class, String.class, RepairResult.class,
+         FormalRunBatch.class);
       persist.setAccessible(true);
-      persist.invoke(repairs, context, attemptId, rejected);
+      persist.invoke(repairs, context, attemptId, rejected, batch);
    }
 
    private RepairRequest request(String attemptId, RepairContext context, byte[] after) {
