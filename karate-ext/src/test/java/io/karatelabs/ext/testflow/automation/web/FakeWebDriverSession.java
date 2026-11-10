@@ -123,6 +123,46 @@ class FakeWebDriverSession implements WebDriverSession {
          true, "cdp");
    }
 
+   /** Navigation resets Pending; click #reveal changes the live DOM/text to Paid. */
+   static FakeWebDriverSession stateChangingRecordingPage() {
+      Map<String, String> locators = new LinkedHashMap<>(WebFixtures.defaultLocators());
+      locators.put("reveal", "#reveal");
+      Map<String, String> texts = new LinkedHashMap<>(WebFixtures.defaultTexts());
+      texts.put(WebFixtures.ASSERTION_1, "Pending");
+      texts.put("reveal", "Reveal");
+      String initialDom = WebFixtures.defaultDom().replace(">Paid<", ">Pending<")
+         .replace("</body>", "<button id=\"reveal\">Reveal</button></body>");
+      return new FakeWebDriverSession(WebFixtures.PAGE_URL, initialDom, locators, texts, texts,
+         true, "cdp") {
+         private boolean revealed;
+
+         @Override
+         public void go(String url) {
+            revealed = false;
+            super.go(url);
+         }
+
+         @Override
+         public void act(String locator, String action, String value) {
+            super.act(locator, action, value);
+            if ("#reveal".equals(locator) && "click".equals(action)) {
+               revealed = true;
+            }
+         }
+
+         @Override
+         public String dom() {
+            String value = super.dom();
+            return revealed ? value.replace(">Pending<", ">Paid<") : value;
+         }
+
+         @Override
+         public String text(String locator) {
+            return revealed && WebFixtures.LOCATOR_1.equals(locator) ? "Paid" : super.text(locator);
+         }
+      };
+   }
+
    static FakeWebDriverSession actualText(String assertionId, String actual) {
       Map<String, String> actuals = new LinkedHashMap<>(WebFixtures.defaultTexts());
       actuals.put(assertionId, actual);

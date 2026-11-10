@@ -334,12 +334,12 @@ public final class WebBrowserChannel implements AutomationChannel {
       String canonical;
       try {
          assertions = approvedAssertions(current);
-         // The recording is not an authorization gate: its validated actions drive the
-         // channel-owned driver before the approved page is captured for the canonical generator.
+         validateRecordedActionPlan(plan);
+         // The validated actions drive both this capture and the canonical clean-reset replay.
          replayRecordedActions(session, plan);
-         page = capturePage(session, context, current, assertions);
+         page = captureCurrentPage(session, context, current, assertions);
          validateRecordedActions(plan, page);
-         canonical = renderSource(current, page, assertions);
+         canonical = renderSource(current, page, assertions, plan);
       } catch (WebBlocked blocked) {
          return blocked(current, blocked.getMessage());
       }
@@ -411,6 +411,31 @@ public final class WebBrowserChannel implements AutomationChannel {
       }
       return publishCaptured(context, current, page, assertions, candidateBytes, true,
          recordingRunId, session, plan);
+   }
+
+   /** Reject unsafe or non-canonical action shapes before any driver action or artifact write. */
+   static void validateRecordedActionPlan(RecordingPlan plan) throws WebBlocked {
+      if (plan.actions().isEmpty()) {
+         throw new WebBlocked("recording.action.required: the validated recording has no actions");
+      }
+      boolean navigationSeen = false;
+      for (int index = 0; index < plan.actions().size(); index++) {
+         RecordingPlan.Action action = plan.actions().get(index);
+         if (action.navigation()) {
+            if (navigationSeen || index != 0) {
+               throw new WebBlocked("recording.action.navigation: the canonical replay accepts only "
+                  + "one leading navigation to the approved target");
+            }
+            navigationSeen = true;
+         }
+         for (String value : List.of(action.action(), action.locator(), action.value(), action.key(),
+            action.url())) {
+            if (ChannelContext.containsRawSecret(value)) {
+               throw new WebBlocked("recording.action.secret: a recorded action contains a raw "
+                  + "secret; use explicit secret:// references instead");
+            }
+         }
+      }
    }
 
    /**
@@ -487,6 +512,15 @@ public final class WebBrowserChannel implements AutomationChannel {
          context.executionPolicy(), assertions);
    }
 
+   /** Capture the state produced by recording replay; never navigate it away before reading. */
+   private static PageEvidence captureCurrentPage(WebDriverSession session,
+                                                  AuthoringContext context,
+                                                  CanonicalCase current,
+                                                  List<Assertion> assertions) throws WebBlocked {
+      return PageEvidence.capture(session, context.workspace(), current,
+         context.executionPolicy(), assertions, true);
+   }
+
    private static byte[] readFileOrBlock(Path path) {
       try {
          return Files.readAllBytes(path);
@@ -508,7 +542,7 @@ public final class WebBrowserChannel implements AutomationChannel {
       String source = new String(candidateBytes, StandardCharsets.UTF_8);
       String canonical;
       try {
-         canonical = renderSource(current, page, assertions);
+         canonical = renderSource(current, page, assertions, recordingPlan);
       } catch (WebBlocked blocked) {
          return blocked(current, blocked.getMessage());
       }
@@ -1258,6 +1292,12 @@ public final class WebBrowserChannel implements AutomationChannel {
 
    private String renderSource(CanonicalCase testCase, PageEvidence page,
                                List<Assertion> assertions) throws WebBlocked {
+      return renderSource(testCase, page, assertions, null);
+   }
+
+   private String renderSource(CanonicalCase testCase, PageEvidence page,
+                               List<Assertion> assertions, RecordingPlan recordingPlan)
+      throws WebBlocked {
       List<String> criteria = approvedCriteria(testCase);
       String scenario = scenarioId(testCase);
       String firstLocator = page.locators().get(assertions.get(0).assertionId());
@@ -1284,6 +1324,23 @@ public final class WebBrowserChannel implements AutomationChannel {
       text.append("bot.wait(").append(jsString(firstLocator)).append(");\n");
       text.append("Robot.step(").append(jsString("Reached approved page: " + page.url()))
          .append(", \"pass\");\n");
+      if (recordingPlan != null) {
+         for (RecordingPlan.Action action : recordingPlan.actions()) {
+            if (action.navigation()) {
+               continue;
+            }
+            String driverAction = driverAction(action);
+            String value = "key".equals(driverAction) && !action.key().isBlank()
+               ? action.key() : action.value();
+            text.append("bot.wait(").append(jsString(action.locator())).append(");\n");
+            text.append("bot.act(").append(jsString(action.locator())).append(", ")
+               .append(jsString(driverAction));
+            if (!value.isEmpty()) {
+               text.append(", ").append(jsString(value));
+            }
+            text.append(");\n");
+         }
+      }
       for (Assertion assertion : assertions) {
          String locator = page.locators().get(assertion.assertionId());
          String label = assertion.assertionId() + " " + testCase.caseId();
@@ -1451,6 +1508,14 @@ public final class WebBrowserChannel implements AutomationChannel {
                                   CanonicalCase testCase,
                                   CaseApprovalRequest.ExecutionPolicy policy,
                                   List<Assertion> assertions) throws WebBlocked {
+         return capture(session, workspace, testCase, policy, assertions, false);
+      }
+
+      static PageEvidence capture(WebDriverSession session, Workspace workspace,
+                                  CanonicalCase testCase,
+                                  CaseApprovalRequest.ExecutionPolicy policy,
+                                  List<Assertion> assertions,
+                                  boolean preserveCurrentPage) throws WebBlocked {
          String target = testCase.metadataText("target").trim();
          Matcher url = ABSOLUTE_WEB_URL.matcher(target);
          if (!url.find()) {
@@ -1467,7 +1532,9 @@ public final class WebBrowserChannel implements AutomationChannel {
             throw new SecurityException("desktop Web authoring requires CDP/W3C, not '"
                + session.provider() + "'");
          }
-         session.go(target);
+         if (!preserveCurrentPage) {
+            session.go(target);
+         }
          if (!target.equals(session.url())) {
             throw new WebBlocked("web.navigation.unreached: the driver did not reach the exact "
                + "approved target");

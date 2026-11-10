@@ -174,6 +174,8 @@ public class WebAuthoringServiceTest {
          summary.results().get(0).automationCandidate());
       assertEquals(AutomationManifest.NOT_IMPLEMENTED,
          summary.results().get(0).manifest().automationStatus());
+      assertEquals("an unbound recording must be rejected before browser startup", 0, provider.opens);
+      assertEquals(0, provider.closes);
       assertFalse(Files.exists(fixture.workspace().resolve(WebFixtures.CHECK_REF)));
    }
 

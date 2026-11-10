@@ -206,6 +206,16 @@ public final class WebFixtures {
       return Sha256.a(directCheckSource().getBytes(StandardCharsets.UTF_8));
    }
 
+   /** Exact canonical source for validRecording's two clicks after its leading navigation. */
+   public static String recordingCheckSource() {
+      String navigation = "Robot.step(\"Reached approved page: " + PAGE_URL + "\", \"pass\");\n";
+      String actions = "bot.wait(\"#order-status\");\n"
+         + "bot.act(\"#order-status\", \"click\");\n"
+         + "bot.wait(\"[data-testid=order-total]\");\n"
+         + "bot.act(\"[data-testid=order-total]\", \"click\");\n";
+      return directCheckSource().replace(navigation, navigation + actions);
+   }
+
    // ---- page evidence ----
 
    public static Fixture installAuthoringWorkspace(Path root) {
@@ -574,6 +584,41 @@ public final class WebFixtures {
    /** A validated recording whose distinct click targets the captured page's second element. */
    public static String recordingWithDistinctActions(Workspace workspace) {
       return validRecording(workspace);
+   }
+
+   /** A recording whose click changes the approved status from Pending to Paid. */
+   public static String stateChangingRecording(Workspace workspace) {
+      String runId = "rec-state-changing";
+      writeTranscript(workspace, runId, """
+         {"type":"human_action","action":"nav","url":"https://app.example.test/orders/ORD-001","locator":""}
+         {"type":"human_action","action":"click","locator":"#reveal","url":"https://app.example.test/orders/ORD-001"}
+         """);
+      writeRecordingMeta(workspace, runId, PAGE_URL,
+         AutomationManifest.caseDigest(approvedCase()), 2);
+      writeRecordingCatalog(workspace, runId, "cdp", PAGE_URL);
+      return runId;
+   }
+
+   /** A trusted recording with a recognized raw secret in one replayable action field. */
+   public static String recordingWithActionSecret(Workspace workspace, String field) {
+      String secret = "sk-proj-1234567890abcdef";
+      String runId = "rec-secret-" + field;
+      String action = switch (field) {
+         case "value" -> "{\"type\":\"human_action\",\"action\":\"type\","
+            + "\"locator\":\"#order-status\",\"value\":\"" + secret + "\",\"url\":\"" + PAGE_URL
+            + "\"}";
+         case "key" -> "{\"type\":\"human_action\",\"action\":\"key\","
+            + "\"locator\":\"#order-status\",\"key\":\"" + secret + "\",\"url\":\"" + PAGE_URL
+            + "\"}";
+         case "url" -> "{\"type\":\"human_action\",\"action\":\"click\","
+            + "\"locator\":\"#order-status\",\"url\":\"" + PAGE_URL + "?token=" + secret + "\"}";
+         default -> throw new IllegalArgumentException("unsupported secret action field: " + field);
+      };
+      writeTranscript(workspace, runId, action + "\n");
+      writeRecordingMeta(workspace, runId, PAGE_URL,
+         AutomationManifest.caseDigest(approvedCase()), 1);
+      writeRecordingCatalog(workspace, runId, "cdp", PAGE_URL);
+      return runId;
    }
 
    /**

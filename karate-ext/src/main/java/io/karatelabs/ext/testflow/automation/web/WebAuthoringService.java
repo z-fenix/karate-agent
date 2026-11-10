@@ -134,6 +134,23 @@ public final class WebAuthoringService {
                List.of());
          AuthoringContext context = new AuthoringContext(workspace, approval, selected, policy,
             testCase, AutomationManifest.caseDigest(testCase), channelContext);
+         if (!recordingRunId.isEmpty()) {
+            RecordingPlan plan = RecordingAuthoringAdapter.of(context).plan(recordingRunId);
+            if (plan == null || !plan.caseId().equals(testCase.caseId())
+               || !plan.approvedCaseDigest().equals(AutomationManifest.caseDigest(testCase))
+               || !plan.target().equals(testCase.metadataText("target").trim())) {
+               results.add(WebBrowserChannel.blocked(testCase,
+                  "recording.notReplayable: the recording is not a completed trusted plan bound to "
+                     + "the current approved flow/case/digest/target/policy"));
+               continue;
+            }
+            try {
+               WebBrowserChannel.validateRecordedActionPlan(plan);
+            } catch (WebBrowserChannel.WebBlocked blocked) {
+               results.add(WebBrowserChannel.blocked(testCase, blocked.getMessage()));
+               continue;
+            }
+         }
          work.add(new CaseWork(testCase, context));
       }
       if (work.isEmpty()) {

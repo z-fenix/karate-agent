@@ -307,7 +307,7 @@ public class WebBrowserChannelTest {
          try {
             Files.createDirectories(checks);
             Files.writeString(checks.resolve(WebFixtures.CASE_ID + ".js"),
-               WebFixtures.directCheckSource(), StandardCharsets.UTF_8);
+               WebFixtures.recordingCheckSource(), StandardCharsets.UTF_8);
          } catch (java.io.IOException e) {
             throw new IllegalStateException(e);
          }
@@ -320,10 +320,11 @@ public class WebBrowserChannelTest {
 
       assertTrue(result.usedRecording());
       assertEquals(WebFixtures.CHECK_REF, result.manifest().scriptRef());
-      assertEquals(WebFixtures.finalSourceDigest(), result.manifest().sourceDigest());
+      assertEquals(Sha256.a(WebFixtures.recordingCheckSource().getBytes(StandardCharsets.UTF_8)),
+         result.manifest().sourceDigest());
       assertEquals(new String(WebFixtures.read(fixture.workspace(),
          result.manifest().scriptRef()), StandardCharsets.UTF_8),
-         WebFixtures.directCheckSource());
+         WebFixtures.recordingCheckSource());
       assertFalse("the staged harness check must not remain",
          Files.exists(MaxWorkspace.checksDir(fixture.workspace().root())
             .resolve(WebFixtures.CASE_ID + ".js")));
@@ -733,10 +734,13 @@ public class WebBrowserChannelTest {
 
       assertTrue(result.usedRecording());
       assertEquals(WebFixtures.CHECK_REF, result.manifest().scriptRef());
-      assertEquals(WebFixtures.finalSourceDigest(), result.manifest().sourceDigest());
-      assertEquals(WebFixtures.directCheckSource(),
-         new String(WebFixtures.read(fixture.workspace(), result.manifest().scriptRef()),
-            StandardCharsets.UTF_8));
+      byte[] source = WebFixtures.read(fixture.workspace(), result.manifest().scriptRef());
+      String sourceText = new String(source, StandardCharsets.UTF_8);
+      assertEquals(Sha256.a(source), result.manifest().sourceDigest());
+      assertFalse("recording actions must be part of the saved executable check",
+         WebFixtures.directCheckSource().equals(sourceText));
+      assertTrue(sourceText.contains("bot.act(\"#order-status\", \"click\");"));
+      assertTrue(sourceText.contains("bot.act(\"[data-testid=order-total]\", \"click\");"));
       Map<String, Object> evidence = evidenceMap(fixture, result.manifest().evidenceRef());
       assertEquals(RunEvidence.ORIGIN_RECORDING, evidence.get("origin"));
       assertEquals(Boolean.FALSE, evidence.get("modelInvoked"));
@@ -769,6 +773,69 @@ public class WebBrowserChannelTest {
       assertTrue(recordedActions.stream()
          .anyMatch(action -> "[data-testid=order-total]"
             .equals(((Map<?, ?>) action).get("locator"))));
+   }
+
+   @Test
+   public void stateChangingRecordedActionSurvivesCaptureAndCleanResetReplay() throws Exception {
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("recording-state-changing").toPath());
+      String runId = WebFixtures.stateChangingRecording(fixture.workspace());
+      FakeWebDriverSession session = FakeWebDriverSession.stateChangingRecordingPage();
+      AuthoringContext context = WebFixtures.withDriverSession(
+         WebFixtures.withRecording(fixture.context(), runId), session);
+
+      AuthoringResult result = WebFixtures.channel(context).author(context);
+
+      assertEquals(AuthoringResult.CANDIDATE_YES, result.automationCandidate());
+      assertEquals(AutomationManifest.IMPLEMENTED, result.manifest().automationStatus());
+      String source = new String(WebFixtures.read(fixture.workspace(),
+         result.manifest().scriptRef()), StandardCharsets.UTF_8);
+      assertTrue("clean-reset replay must execute the state-changing action",
+         source.contains("bot.act(\"#reveal\", \"click\");"));
+      Map<String, Object> evidence = evidenceMap(fixture, result.manifest().evidenceRef());
+      assertEquals(RunEvidence.STATUS_PASSED, evidence.get("terminalStatus"));
+      List<?> assertions = (List<?>) evidence.get("assertions");
+      assertEquals(2, assertions.size());
+      assertTrue(assertions.stream().allMatch(item ->
+         RunEvidence.STATUS_PASSED.equals(((Map<?, ?>) item).get("status"))));
+      assertTrue(assertions.stream().anyMatch(item ->
+         WebFixtures.ASSERTION_1.equals(((Map<?, ?>) item).get("assertionId"))
+            && "Paid".equals(((Map<?, ?>) item).get("actual"))));
+   }
+
+   @Test
+   public void recordedActionSecretsBlockBeforeDriverReplayOrEvidencePublication() throws Exception {
+      String secret = "sk-proj-1234567890abcdef";
+      for (String field : List.of("value", "key", "url")) {
+         WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
+            temp.newFolder("recording-secret-" + field).toPath());
+         String runId = WebFixtures.recordingWithActionSecret(fixture.workspace(), field);
+         FakeWebDriverSession session = FakeWebDriverSession.valid();
+         AuthoringContext context = WebFixtures.withDriverSession(
+            WebFixtures.withRecording(fixture.context(), runId), session);
+
+         AuthoringResult result = WebFixtures.channel(context).author(context);
+
+         assertEquals(field, AuthoringResult.CANDIDATE_BLOCKED, result.automationCandidate());
+         if (!"url".equals(field)) {
+            assertTrue(field + " " + result.manifest().limitations(),
+               result.manifest().limitations().stream()
+                  .anyMatch(value -> value.contains("recording.action.secret")));
+         }
+         // A non-exact action URL is rejected even earlier by the trusted plan binder.
+         assertTrue(field, session.actedActions().isEmpty());
+         assertFalse(field, result.manifest().limitations().toString().contains(secret));
+         assertFalse(field, Files.exists(fixture.workspace().resolve(WebFixtures.CHECK_REF)));
+         Path automation = fixture.workspace().resolve("automation");
+         if (Files.exists(automation)) {
+            try (java.util.stream.Stream<Path> paths = Files.walk(automation)) {
+               for (Path path : paths.filter(Files::isRegularFile).toList()) {
+                  assertFalse(field + " leaked into " + path,
+                     Files.readString(path).contains(secret));
+               }
+            }
+         }
+      }
    }
 
    @Test
