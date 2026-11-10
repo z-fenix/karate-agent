@@ -1,0 +1,189 @@
+package io.karatelabs.ext.testflow.clarification;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Deterministic clarification-report fixtures shared by the clarification and requirement tests.
+ * The fixtures are deliberately plain {@code Map} values so the validator is exercised as a
+ * contract validator rather than through a convenience model.
+ */
+public final class ClarificationFixtures {
+
+   private ClarificationFixtures() {
+   }
+
+   public static Map<String, Object> baseReport() {
+      Map<String, Object> report = new LinkedHashMap<>();
+      report.put("report_meta", reportMeta());
+      report.put("admission", admission("可开测", true, false, "无阻断风险"));
+      report.put("requirement_understanding", understanding());
+      report.put("confirmed_items", new ArrayList<>());
+      report.put("excluded_items", new ArrayList<>());
+      report.put("questions", new ArrayList<>());
+      return report;
+   }
+
+   /**
+    * The brief's answered/unconfirmed P0 fixture: a non-empty raw product answer exists, but the
+    * resolution is only {@code answered} (or the basis is empty), so the P0 must stay blocking.
+    */
+   public static Map<String, Object> p0WithAnswer(String status, String basis) {
+      Map<String, Object> report = baseReport();
+      report.put("admission", admission("不建议开测", false, true, "P0 未确认"));
+      report.put("questions", new ArrayList<>(List.of(
+         question("Q001", "主流程", "删除订单是否只有主管可以操作？", "订单管理", "P0",
+            "⛔ BLOCKING", "产品答复：只有主管可以删除", "",
+            resolution(status, basis, "tester")))));
+      return report;
+   }
+
+   public static Map<String, Object> openP0() {
+      Map<String, Object> report = baseReport();
+      report.put("admission", admission("不可开测", false, true, "P0 未回答"));
+      report.put("questions", new ArrayList<>(List.of(
+         question("Q001", "主流程", "删除订单是否只有主管可以操作？", "订单管理", "P0",
+            "⛔ BLOCKING", "", "", resolution("open", "", "")))));
+      return report;
+   }
+
+   public static Map<String, Object> confirmedP0() {
+      Map<String, Object> report = baseReport();
+      report.put("admission", admission("有条件开测", true, false, "P1 风险待跟踪"));
+      report.put("confirmed_items", new ArrayList<>(List.of(
+         confirmedItem("C001", "主管可以删除任何待处理订单", "docs/prd.md#L7", "订单管理",
+            "P0 已确认"))));
+      report.put("questions", new ArrayList<>(List.of(
+         question("Q001", "主流程", "删除订单是否只有主管可以操作？", "订单管理", "P0",
+            "非阻断", "主管可删除", "产品纪要 C-017",
+            resolution("confirmed", "产品纪要 C-017", "tester")))));
+      return report;
+   }
+
+   public static Map<String, Object> answeredDocument() {
+      Map<String, Object> report = baseReport();
+      report.put("admission", admission("有条件开测", true, false, "P1 答复已记录"));
+      report.put("confirmed_items", new ArrayList<>(List.of(
+         confirmedItem("C001", "订单列表默认按创建时间倒序", "docs/prd.md#L3", "订单列表", ""))));
+      report.put("questions", new ArrayList<>(List.of(
+         question("Q001", "展示", "列表为空时展示什么？", "订单列表", "P1",
+            "非阻断", "展示空状态文案", "",
+            resolution("answered", "", "tester")))));
+      return report;
+   }
+
+   public static Map<String, Object> withQuestions(List<Map<String, Object>> questions) {
+      Map<String, Object> report = baseReport();
+      report.put("questions", new ArrayList<>(questions));
+      return report;
+   }
+
+   public static Map<String, Object> withBulkQuestions(int count) {
+      List<Map<String, Object>> questions = new ArrayList<>();
+      for (int index = 1; index <= count; index++) {
+         questions.add(question(String.format(java.util.Locale.ROOT, "Q%03d", index), "展示",
+            "第 " + index + " 个展示细节是否按现有规则执行？", "订单列表", "P2",
+            "非阻断", "", "", resolution("open", "", "")));
+      }
+      return withQuestions(questions);
+   }
+
+   public static Map<String, Object> withConfirmedAndExcluded(int confirmedCount, int excludedCount) {
+      Map<String, Object> report = baseReport();
+      List<Map<String, Object>> confirmed = new ArrayList<>();
+      for (int index = 1; index <= confirmedCount; index++) {
+         confirmed.add(confirmedItem(String.format(java.util.Locale.ROOT, "C%03d", index),
+            "已确认规则 " + index, "docs/prd.md#L" + (index + 4), "订单管理", ""));
+      }
+      List<Map<String, Object>> excluded = new ArrayList<>();
+      for (int index = 1; index <= excludedCount; index++) {
+         excluded.add(excludedItem(String.format(java.util.Locale.ROOT, "N%03d", index),
+            "不纳入范围 " + index, "本期不做", "后续版本"));
+      }
+      report.put("confirmed_items", new ArrayList<>(confirmed));
+      report.put("excluded_items", new ArrayList<>(excluded));
+      return report;
+   }
+
+   public static Map<String, Object> admission(String result, boolean canGenerate, boolean hasP0,
+                                               String largestRisk) {
+      Map<String, Object> admission = new LinkedHashMap<>();
+      admission.put("result", result);
+      admission.put("can_generate_test_cases", canGenerate);
+      admission.put("has_p0_blocking", hasP0);
+      admission.put("largest_risk", largestRisk);
+      return admission;
+   }
+
+   public static Map<String, Object> reportMeta() {
+      Map<String, Object> meta = new LinkedHashMap<>();
+      meta.put("requirement_name", "订单管理");
+      meta.put("source_name", "docs/prd.md");
+      meta.put("generated_at", "2026-11-09T00:00:00Z");
+      return meta;
+   }
+
+   public static Map<String, Object> understanding() {
+      Map<String, Object> understanding = new LinkedHashMap<>();
+      understanding.put("business_goal", "让运营安全地管理订单");
+      understanding.put("roles", "运营、主管");
+      understanding.put("entry_path", "订单列表 -> 详情");
+      understanding.put("operation_object", "订单");
+      understanding.put("main_flow", "查询订单并执行删除");
+      understanding.put("success_result", "订单状态更新且审计留痕");
+      understanding.put("failure_result", "提示原因且不改变数据");
+      return understanding;
+   }
+
+   public static Map<String, Object> confirmedItem(String id, String content, String source,
+                                                   String scope, String note) {
+      Map<String, Object> item = new LinkedHashMap<>();
+      item.put("id", id);
+      item.put("content", content);
+      item.put("source", source);
+      item.put("scope", scope);
+      item.put("note", note);
+      return item;
+   }
+
+   public static Map<String, Object> excludedItem(String id, String content, String reason,
+                                                  String followUp) {
+      Map<String, Object> item = new LinkedHashMap<>();
+      item.put("id", id);
+      item.put("content", content);
+      item.put("reason", reason);
+      item.put("follow_up", followUp);
+      return item;
+   }
+
+   public static Map<String, Object> question(String id, String category, String text,
+                                              String impactScope, String priority,
+                                              String blockingStatus, String productAnswer,
+                                              String note, Map<String, Object> resolution) {
+      Map<String, Object> question = new LinkedHashMap<>();
+      question.put("id", id);
+      question.put("category", category);
+      question.put("question", text);
+      question.put("impact_scope", impactScope);
+      question.put("priority", priority);
+      question.put("blocking_status", blockingStatus);
+      question.put("product_answer", productAnswer);
+      question.put("note", note);
+      question.put("resolution", resolution);
+      return question;
+   }
+
+   public static Map<String, Object> resolution(String status, String basis, String actor) {
+      Map<String, Object> resolution = new LinkedHashMap<>();
+      resolution.put("status", status);
+      if (basis != null) {
+         resolution.put("basis", basis);
+      }
+      if (actor != null && !actor.isBlank()) {
+         resolution.put("actor", actor);
+      }
+      return resolution;
+   }
+}

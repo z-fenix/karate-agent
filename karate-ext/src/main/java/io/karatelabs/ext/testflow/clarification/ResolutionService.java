@@ -1,0 +1,310 @@
+package io.karatelabs.ext.testflow.clarification;
+
+import io.karatelabs.common.Json;
+import io.karatelabs.ext.testflow.core.Workspace;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Applies explicit clarification resolutions and (when a workspace is supplied) persists the
+ * canonical report, the four-part Markdown view and the append-only resolution log.
+ *
+ * <p>An answer is not a confirmation. A P0 closes only when a raw product answer, a
+ * {@code confirmed} resolution and a non-empty basis/actor are all present. The service never
+ * reads document or model text to decide a resolution, and it never creates an approval: Task 5
+ * owns gate R and the trusted-actor policy.</p>
+ */
+public final class ResolutionService {
+
+   private final Workspace workspace;
+   private ClarificationReport report;
+
+   public ResolutionService(ClarificationReport report) {
+      this(null, report);
+   }
+
+   public ResolutionService(Workspace workspace, ClarificationReport report) {
+      this.workspace = workspace;
+      this.report = Objects.requireNonNull(report, "report");
+   }
+
+   public ClarificationReport report() {
+      return report;
+   }
+
+   public ClarificationReport resolve(ResolutionRequest request) {
+      return resolve(List.of(request));
+   }
+
+   public ClarificationReport resolve(List<ResolutionRequest> requests) {
+      Objects.requireNonNull(requests, "requests");
+      if (requests.isEmpty()) {
+         return report;
+      }
+      Map<String, Object> value = report.value();
+      List<Map<String, Object>> logLines = new ArrayList<>();
+      ClarificationReport nextReport = report;
+      for (ResolutionRequest request : requests) {
+         String resolvedId = apply(value, request);
+         nextReport = ClarificationReport.from(value);
+         logLines.add(logLine(request, resolvedId, nextReport.digest()));
+         value = nextReport.value();
+      }
+      report = nextReport;
+      persist(logLines);
+      return report;
+   }
+
+   private String apply(Map<String, Object> value, ResolutionRequest request) {
+      List<Map<String, Object>> questions = questions(value);
+      String resolvedId;
+      if (request.action() == ResolutionRequest.Action.FOLLOW_UP) {
+         Map<String, Object> followUp = followUpQuestion(questions.size() + 1, request);
+         resolvedId = string(followUp.get("id"));
+         questions.add(followUp);
+      } else {
+         Map<String, Object> question = find(questions, request.questionId());
+         if (question == null) {
+            throw new IllegalArgumentException("unknown question id: " + request.questionId());
+         }
+         if (request.action() == ResolutionRequest.Action.ANSWER) {
+            answer(question, request);
+         } else {
+            confirm(question, request);
+         }
+         resolvedId = request.questionId();
+      }
+      value.put("questions", questions);
+      recomputeAdmission(value);
+      return resolvedId;
+   }
+
+   private void answer(Map<String, Object> question, ResolutionRequest request) {
+      Map<String, Object> resolution = resolution(question);
+      if ("confirmed".equals(string(resolution.get("status")))) {
+         throw new IllegalArgumentException(
+            "a confirmed question cannot be downgraded to answered; open a follow-up question instead");
+      }
+      String existing = string(question.get("product_answer"));
+      String raw = request.productAnswer();
+      if (nonBlank(existing) && !existing.equals(raw)) {
+         throw new IllegalArgumentException(
+            "raw product answer must be preserved; use a follow-up question instead of rewriting it");
+      }
+      question.put("product_answer", raw);
+      resolution.put("status", "answered");
+      if (nonBlank(request.actor())) {
+         resolution.put("actor", request.actor());
+      }
+      question.put("resolution", resolution);
+      question.put("blocking_status", blockingFor(string(question.get("priority")), false));
+   }
+
+   private void confirm(Map<String, Object> question, ResolutionRequest request) {
+      Map<String, Object> resolution = resolution(question);
+      String existingAnswer = string(question.get("product_answer"));
+      String requestedAnswer = request.productAnswer();
+      String raw;
+      if (nonBlank(requestedAnswer)) {
+         if (nonBlank(existingAnswer) && !existingAnswer.equals(requestedAnswer)) {
+            throw new IllegalArgumentException(
+               "raw product answer must be preserved; confirmation cannot rewrite it");
+         }
+         raw = requestedAnswer;
+      } else {
+         raw = existingAnswer;
+      }
+      if (!nonBlank(raw)) {
+         throw new IllegalArgumentException("cannot confirm without a non-empty product_answer");
+      }
+
+      String existingBasis = string(resolution.get("basis"));
+      if (nonBlank(existingBasis) && !existingBasis.equals(request.basis())) {
+         throw new IllegalArgumentException(
+            "confirmation basis must be preserved; it cannot be rewritten");
+      }
+      String existingActor = string(resolution.get("actor"));
+      if ("confirmed".equals(string(resolution.get("status")))
+         && nonBlank(existingActor) && !existingActor.equals(request.actor())) {
+         throw new IllegalArgumentException(
+            "the actor recorded on a confirmed question must be preserved");
+      }
+
+      question.put("product_answer", raw);
+      Map<String, Object> confirmed = new LinkedHashMap<>();
+      confirmed.put("status", "confirmed");
+      confirmed.put("basis", request.basis());
+      confirmed.put("actor", request.actor());
+      question.put("resolution", confirmed);
+      question.put("blocking_status", ClarificationValidator.NON_BLOCKING);
+   }
+
+   private Map<String, Object> followUpQuestion(int number, ResolutionRequest request) {
+      Map<String, Object> question = new LinkedHashMap<>();
+      question.put("id", String.format(Locale.ROOT, "Q%03d", number));
+      question.put("category", request.category());
+      question.put("question", request.question());
+      question.put("impact_scope", request.impactScope());
+      question.put("priority", request.priority());
+      question.put("blocking_status", blockingFor(request.priority(), false));
+      question.put("product_answer", "");
+      question.put("note", "");
+      Map<String, Object> resolution = new LinkedHashMap<>();
+      resolution.put("status", "open");
+      question.put("resolution", resolution);
+      return question;
+   }
+
+   private void recomputeAdmission(Map<String, Object> value) {
+      List<Map<String, Object>> questions = questions(value);
+      boolean p0Blocking = false;
+      boolean hasP1OrP2 = false;
+      for (Map<String, Object> question : questions) {
+         String priority = string(question.get("priority"));
+         if ("P0".equals(priority)) {
+            if (!closed(question)) {
+               p0Blocking = true;
+            }
+         } else if ("P1".equals(priority) || "P2".equals(priority)) {
+            hasP1OrP2 = true;
+         }
+      }
+
+      Map<String, Object> admission = map(value.get("admission"));
+      String result = string(admission.get("result"));
+      if (p0Blocking) {
+         if (!"不建议开测".equals(result) && !"不可开测".equals(result)) {
+            admission.put("result", "不建议开测");
+            result = "不建议开测";
+         }
+      } else if ("不建议开测".equals(result)) {
+         result = hasP1OrP2 ? "有条件开测" : "可开测";
+         admission.put("result", result);
+      }
+      boolean canGenerate = !p0Blocking
+         && ("可开测".equals(result) || "有条件开测".equals(result));
+      admission.put("has_p0_blocking", p0Blocking);
+      admission.put("can_generate_test_cases", canGenerate);
+   }
+
+   private static boolean closed(Map<String, Object> question) {
+      Map<String, Object> resolution = resolution(question);
+      return "confirmed".equals(string(resolution.get("status")))
+         && nonBlank(string(question.get("product_answer")))
+         && nonBlank(string(resolution.get("basis")))
+         && nonBlank(string(resolution.get("actor")));
+   }
+
+   private void persist(List<Map<String, Object>> logLines) {
+      if (workspace == null) {
+         return;
+      }
+      byte[] json = (Json.of(report.value()).toStringPretty() + "\n")
+         .getBytes(StandardCharsets.UTF_8);
+      workspace.replaceAtomic("clarification/clarification-report.json", json);
+      workspace.replaceAtomic("clarification/clarification-report.md",
+         report.markdown().getBytes(StandardCharsets.UTF_8));
+
+      StringBuilder log = new StringBuilder();
+      Path existing = workspace.resolve("clarification/resolutions.jsonl");
+      if (Files.isRegularFile(existing)) {
+         try {
+            log.append(Files.readString(existing, StandardCharsets.UTF_8));
+         } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException("cannot read resolution log: " + existing, e);
+         }
+      }
+      for (Map<String, Object> line : logLines) {
+         log.append(Json.of(line).toString()).append('\n');
+      }
+      workspace.replaceAtomic("clarification/resolutions.jsonl",
+         log.toString().getBytes(StandardCharsets.UTF_8));
+   }
+
+   private static Map<String, Object> logLine(ResolutionRequest request, String resolvedQuestionId,
+                                               String digest) {
+      Map<String, Object> line = new LinkedHashMap<>();
+      line.put("action", request.action().name().toLowerCase(Locale.ROOT));
+      if (resolvedQuestionId != null) {
+         line.put("question_id", resolvedQuestionId);
+      }
+      if (request.productAnswer() != null) {
+         line.put("product_answer", request.productAnswer());
+      }
+      if (request.basis() != null) {
+         line.put("basis", request.basis());
+      }
+      line.put("actor", request.actor());
+      if (request.action() == ResolutionRequest.Action.FOLLOW_UP) {
+         line.put("category", request.category());
+         line.put("question", request.question());
+         line.put("impact_scope", request.impactScope());
+         line.put("priority", request.priority());
+      }
+      line.put("report_digest", digest);
+      return line;
+   }
+
+   private static Map<String, Object> find(List<Map<String, Object>> questions, String id) {
+      for (Map<String, Object> question : questions) {
+         if (id.equals(string(question.get("id")))) {
+            return question;
+         }
+      }
+      return null;
+   }
+
+   private static List<Map<String, Object>> questions(Map<String, Object> value) {
+      Object raw = value.get("questions");
+      if (!(raw instanceof List<?> list)) {
+         throw new IllegalArgumentException("clarification report has no questions array");
+      }
+      List<Map<String, Object>> questions = new ArrayList<>();
+      for (Object element : list) {
+         questions.add(map(element));
+      }
+      return questions;
+   }
+
+   private static Map<String, Object> map(Object value) {
+      if (!(value instanceof Map<?, ?> map)) {
+         throw new IllegalArgumentException("clarification contract expected an object");
+      }
+      @SuppressWarnings("unchecked")
+      Map<String, Object> cast = (Map<String, Object>) map;
+      return cast;
+   }
+
+   private static Map<String, Object> resolution(Map<String, Object> question) {
+      Object raw = question.get("resolution");
+      if (raw instanceof Map<?, ?>) {
+         return map(raw);
+      }
+      Map<String, Object> resolution = new LinkedHashMap<>();
+      resolution.put("status", "open");
+      question.put("resolution", resolution);
+      return resolution;
+   }
+
+   private static String blockingFor(String priority, boolean confirmed) {
+      if ("P0".equals(priority) && !confirmed) {
+         return ClarificationValidator.BLOCKING;
+      }
+      return ClarificationValidator.NON_BLOCKING;
+   }
+
+   private static String string(Object value) {
+      return value instanceof String text ? text : null;
+   }
+
+   private static boolean nonBlank(String value) {
+      return value != null && !value.isBlank();
+   }
+}
