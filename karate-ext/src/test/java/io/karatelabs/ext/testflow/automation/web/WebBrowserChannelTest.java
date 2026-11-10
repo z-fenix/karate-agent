@@ -2,6 +2,7 @@ package io.karatelabs.ext.testflow.automation.web;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.max.run.MaxWorkspace;
 import io.karatelabs.ext.testflow.automation.AuthoringContext;
 import io.karatelabs.ext.testflow.automation.AuthoringResult;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
@@ -9,8 +10,6 @@ import io.karatelabs.ext.testflow.automation.AutomationManifestValidator;
 import io.karatelabs.ext.testflow.automation.ChannelCapabilities;
 import io.karatelabs.ext.testflow.automation.ChannelContext;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
-import io.karatelabs.ext.testflow.core.ArtifactRef;
-import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.execution.RunEvidence;
 import java.nio.charset.StandardCharsets;
@@ -29,8 +28,8 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Direct and recording-backed desktop Web authoring: real DOM/locator evidence, deterministic
- * saved checks, current-T revalidation, confined writes and honest evidence.
+ * Direct and recording-backed desktop Web authoring: driver DOM/text evidence, deterministic saved
+ * checks, current-T revalidation, confined writes and honest evidence.
  */
 public class WebBrowserChannelTest {
 
@@ -63,20 +62,17 @@ public class WebBrowserChannelTest {
 
    @Test
    public void robotStepOrStaticPrototypeButtonIsNotAnAssertion() throws Exception {
-      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
-         temp.newFolder("prototype").toPath());
-
       assertTrue(new RobotEvidenceMapper()
          .map(WebFixtures.approvedCase(), WebFixtures.stepOnlyCheck(), WebFixtures.greenRun())
          .missingAssertionIds().contains("ASSERT-001"));
-      AuthoringContext prototype = WebFixtures.withPageEvidence(fixture.context(),
-         fixture.workspace() == null ? Map.of() : prototypeEvidence(fixture));
+      AuthoringContext prototype = WebFixtures.staticPrototypeWithoutRealDom(
+         temp.newFolder("prototype").toPath());
       assertEquals(AuthoringResult.CANDIDATE_BLOCKED,
          new WebBrowserChannel().author(prototype).automationCandidate());
    }
 
    @Test
-   public void staticPrototypeWithoutRealDomIsBlockedInsteadOfGuessed() throws Exception {
+   public void staticPrototypeWithoutDriverCaptureIsBlocked() throws Exception {
       AuthoringContext context = WebFixtures.staticPrototypeWithoutRealDom(
          temp.newFolder("static").toPath());
 
@@ -86,7 +82,7 @@ public class WebBrowserChannelTest {
       assertEquals(AutomationManifest.NOT_IMPLEMENTED, result.manifest().automationStatus());
       assertTrue(result.manifest().scriptRef().isEmpty());
       assertTrue(result.manifest().limitations().toString(),
-         result.manifest().limitations().toString().contains("live-dom"));
+         result.manifest().limitations().toString().contains("capture"));
       assertEquals(List.of(), WebFixtures.fileNames(
          context.workspace().root().resolve("automation/checks")));
    }
@@ -107,7 +103,72 @@ public class WebBrowserChannelTest {
    }
 
    @Test
-   public void directDesignIsDeterministicAndWritesRealEvidenceAndScreenshots() throws Exception {
+   public void domTextAndContradictoryCallerTextsCannotFabricateAGreenAssertion()
+      throws Exception {
+      AuthoringContext context = WebFixtures.captureWithContradictoryTexts(
+         temp.newFolder("dom-contradiction").toPath());
+
+      AuthoringResult result = new WebBrowserChannel().author(context);
+
+      assertEquals(AuthoringResult.CANDIDATE_BLOCKED, result.automationCandidate());
+      assertEquals(AutomationManifest.NOT_IMPLEMENTED, result.manifest().automationStatus());
+      assertEquals(List.of(), WebFixtures.fileNames(
+         context.workspace().root().resolve("automation/checks")));
+   }
+
+   @Test
+   public void capturedDomTextDrivesActualsEvenWhenItDisagreesWithTheApprovedValue()
+      throws Exception {
+      AuthoringContext context = WebFixtures.captureWithRefundedText(
+         temp.newFolder("dom-actual").toPath());
+      WebFixtures.Fixture fixture = new WebFixtures.Fixture(context.workspace(), null,
+         context.approval(), context.executionPolicy(), context);
+
+      AuthoringResult result = new WebBrowserChannel().author(context);
+
+      assertEquals(AutomationManifest.IMPLEMENTED, result.manifest().automationStatus());
+      assertEquals(AutomationManifest.NOT_VALIDATED, result.manifest().technicalValidation());
+      Map<String, Object> run = evidenceMap(fixture, result.manifest().evidenceRef());
+      assertEquals(RunEvidence.ORIGIN_CAPTURED, run.get("origin"));
+      assertEquals(RunEvidence.STATUS_CAPTURED, run.get("terminalStatus"));
+      assertEquals(Boolean.FALSE, run.get("settled"));
+      assertEquals(Boolean.FALSE, run.get("cleanReset"));
+      assertEquals(Boolean.TRUE, run.get("simulated"));
+      List<?> assertions = (List<?>) run.get("assertions");
+      Map<?, ?> first = (Map<?, ?>) assertions.get(0);
+      assertEquals("Refunded", first.get("actual"));
+      assertEquals("failed", first.get("status"));
+      assertEquals(Boolean.FALSE, first.get("executed"));
+      assertTrue(((List<?>) run.get("executedUnits")).isEmpty());
+   }
+
+   @Test
+   public void nonPngScreenshotEvidenceIsBlocked() throws Exception {
+      AuthoringContext context = WebFixtures.captureWithNonPngScreenshot(
+         temp.newFolder("non-png").toPath());
+
+      AuthoringResult result = new WebBrowserChannel().author(context);
+
+      assertEquals(AuthoringResult.CANDIDATE_BLOCKED, result.automationCandidate());
+      assertEquals(List.of(), WebFixtures.fileNames(
+         context.workspace().root().resolve("automation/checks")));
+   }
+
+   @Test
+   public void navigationMissIsBlockedBeforePublication() throws Exception {
+      AuthoringContext context = WebFixtures.captureWithNavigationMiss(
+         temp.newFolder("nav-miss").toPath());
+
+      AuthoringResult result = new WebBrowserChannel().author(context);
+
+      assertEquals(AuthoringResult.CANDIDATE_BLOCKED, result.automationCandidate());
+      assertEquals(List.of(), WebFixtures.fileNames(
+         context.workspace().root().resolve("automation/checks")));
+   }
+
+   @Test
+   public void directDesignIsDeterministicAndWritesReadBackEvidenceAndScreenshots()
+      throws Exception {
       WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
          temp.newFolder("deterministic").toPath());
       WebBrowserChannel channel = new WebBrowserChannel();
@@ -121,22 +182,21 @@ public class WebBrowserChannelTest {
       assertEquals(WebFixtures.directCheckSource(), new String(saved, StandardCharsets.UTF_8));
       assertFalse(first.manifest().evidenceRef().isEmpty());
 
+      byte[] evidenceBytes = WebFixtures.read(fixture.workspace(),
+         first.manifest().evidenceRef());
+      assertTrue(first.artifacts().stream().anyMatch(artifact -> artifact.path()
+         .equals(first.manifest().evidenceRef())
+         && artifact.sha256().equals(Sha256.a(evidenceBytes))));
       Map<String, Object> evidence = evidenceMap(fixture, first.manifest().evidenceRef());
-      assertEquals(RunEvidence.ORIGIN_AUTHORING, evidence.get("origin"));
+      assertEquals(RunEvidence.ORIGIN_CAPTURED, evidence.get("origin"));
       assertEquals(WebFixtures.finalSourceDigest(), evidence.get("sourceDigest"));
-      assertEquals(Boolean.TRUE, evidence.get("settled"));
-      assertEquals(Boolean.FALSE, evidence.get("dryRun"));
-      assertEquals(Boolean.FALSE, evidence.get("modelInvoked"));
-      assertTrue(evidence.get("assertions") instanceof List<?> assertions
-         && assertions.size() == 2);
+      assertEquals(Boolean.FALSE, evidence.get("settled"));
+      assertEquals(Boolean.TRUE, evidence.get("simulated"));
 
       assertTrue("check artifact must be published",
          first.artifacts().stream().anyMatch(artifact -> artifact.path()
             .equals(first.manifest().scriptRef()) && artifact.sha256()
             .equals(first.manifest().sourceDigest())));
-      assertTrue("authoring evidence artifact must be published",
-         first.artifacts().stream().anyMatch(artifact -> artifact.path()
-            .equals(first.manifest().evidenceRef())));
       assertTrue("screenshot artifacts must be published",
          first.artifacts().stream().anyMatch(artifact ->
             artifact.path().equals(WebFixtures.SCREENSHOT_1)));
@@ -162,7 +222,8 @@ public class WebBrowserChannelTest {
          "qa", "cli", "2026-11-10T00:00:00Z", "f".repeat(64), fixture.approval().snapshot());
       AuthoringContext forgedContext = new AuthoringContext(fixture.workspace(), forged,
          List.of(WebFixtures.CASE_ID), fixture.policy(), WebFixtures.approvedCase(),
-         AutomationManifest.caseDigest(WebFixtures.approvedCase()), fixture.context().channelContext());
+         AutomationManifest.caseDigest(WebFixtures.approvedCase()),
+         fixture.context().channelContext());
 
       assertThrows(SecurityException.class,
          () -> new WebBrowserChannel().author(forgedContext));
@@ -181,37 +242,40 @@ public class WebBrowserChannelTest {
    }
 
    @Test
-   public void productRedReplayRemainsImplementedAndNotValidated() throws Exception {
-      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
-         temp.newFolder("product-red").toPath());
-      Map<String, Object> evidence = new LinkedHashMap<>(
-         WebFixtures.pageEvidence(fixture.workspace()));
-      evidence.put("observedText", Map.of(WebFixtures.ASSERTION_1, "Refunded",
-         WebFixtures.ASSERTION_2, WebFixtures.EXPECTED_2));
-      AuthoringContext context = WebFixtures.withPageEvidence(fixture.context(), evidence);
-
-      AuthoringResult result = new WebBrowserChannel().author(context);
-
-      assertEquals(AutomationManifest.IMPLEMENTED, result.manifest().automationStatus());
-      assertEquals(AutomationManifest.NOT_VALIDATED, result.manifest().technicalValidation());
-      Map<String, Object> run = evidenceMap(fixture, result.manifest().evidenceRef());
-      assertEquals("failed", run.get("terminalStatus"));
-      assertTrue(run.get("assertions") instanceof List<?>);
-      assertTrue(run.get("executedUnits") instanceof List<?> units && units.size() == 1);
-      Map<?, ?> executed = (Map<?, ?>) ((List<?>) run.get("executedUnits")).get(0);
-      assertEquals(List.of(WebFixtures.ASSERTION_1), executed.get("assertionIds"));
-   }
-
-   @Test
-   public void recordingAdapterRejectsFabricatedStaleAndUnboundRecordings() throws Exception {
+   public void recordingAdapterRejectsFabricatedStaleUnboundAndUnstableRecordings()
+      throws Exception {
       WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
          temp.newFolder("recordings").toPath());
       RecordingAuthoringAdapter adapter = RecordingAuthoringAdapter.of(fixture.context());
 
       assertTrue(adapter.canAuthor(WebFixtures.validRecording(fixture.workspace())));
       assertFalse(adapter.canAuthor(WebFixtures.fabricatedRecording(fixture.workspace())));
+      assertFalse(adapter.canAuthor(
+         WebFixtures.fullySelfConsistentFabricatedRecording(fixture.workspace())));
       assertFalse(adapter.canAuthor("does-not-exist"));
       assertFalse(adapter.canAuthor("../escape"));
+
+      WebFixtures.Fixture unstable = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("unstable").toPath());
+      String unstableId = WebFixtures.unstableLocatorRecording(unstable.workspace());
+      assertFalse(RecordingAuthoringAdapter.of(unstable.context()).bind(unstableId));
+      assertFalse(RecordingAuthoringAdapter.of(unstable.context()).canAuthor(unstableId));
+
+      WebFixtures.Fixture navOnly = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("nav-only").toPath());
+      String navOnlyId = WebFixtures.navOnlyRecording(navOnly.workspace());
+      assertFalse(RecordingAuthoringAdapter.of(navOnly.context()).bind(navOnlyId));
+      assertFalse(RecordingAuthoringAdapter.of(navOnly.context()).canAuthor(navOnlyId));
+
+      WebFixtures.Fixture wrongTarget = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("wrong-target").toPath());
+      String wrongTargetId = WebFixtures.wrongTargetRecording(wrongTarget.workspace());
+      assertFalse(RecordingAuthoringAdapter.of(wrongTarget.context()).bind(wrongTargetId));
+
+      WebFixtures.Fixture count = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("count").toPath());
+      String countId = WebFixtures.countMismatchRecording(count.workspace());
+      assertFalse(RecordingAuthoringAdapter.of(count.context()).bind(countId));
    }
 
    @Test
@@ -228,13 +292,14 @@ public class WebBrowserChannelTest {
    }
 
    @Test
-   public void validRecordingUsesTheHarnessAuthorJsapiThenPublishesWorkspaceBytes()
+   public void validRecordingUsesTheHarnessAuthorJsapiAndHonestProvenance()
       throws Exception {
       WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
          temp.newFolder("recording-author").toPath());
       String runId = WebFixtures.validRecording(fixture.workspace());
       HarnessAuthorGateway gateway = (recordingRunId, options) -> {
-         Path checks = io.karatelabs.ext.max.run.MaxWorkspace.checksDir(fixture.projectRoot());
+         assertEquals(Boolean.FALSE, options.get("overwrite"));
+         Path checks = MaxWorkspace.checksDir(fixture.workspace().root());
          try {
             Files.createDirectories(checks);
             Files.writeString(checks.resolve(WebFixtures.CASE_ID + ".js"),
@@ -255,39 +320,156 @@ public class WebBrowserChannelTest {
       assertEquals(new String(WebFixtures.read(fixture.workspace(),
          result.manifest().scriptRef()), StandardCharsets.UTF_8),
          WebFixtures.directCheckSource());
+      assertFalse("the staged harness check must not remain",
+         Files.exists(MaxWorkspace.checksDir(fixture.workspace().root())
+            .resolve(WebFixtures.CASE_ID + ".js")));
+      Map<String, Object> evidence = evidenceMap(fixture, result.manifest().evidenceRef());
+      assertEquals(RunEvidence.ORIGIN_RECORDING, evidence.get("origin"));
+      assertEquals(Boolean.TRUE, evidence.get("modelInvoked"));
+      assertEquals(Boolean.FALSE, evidence.get("cleanReset"));
+      assertEquals("rec-001", evidence.get("runId"));
    }
 
    @Test
-   public void invalidRecordingIsBlockedWithoutCallingTheHarness() throws Exception {
+   public void harnessFailedOrUnchangedOutputIsBlockedWithoutResidue() throws Exception {
       WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
-         temp.newFolder("bad-record").toPath());
-      String runId = WebFixtures.fabricatedRecording(fixture.workspace());
-      HarnessAuthorGateway gateway = (recordingRunId, options) -> {
-         throw new AssertionError("the harness must not run for a fabricated recording");
-      };
+         temp.newFolder("harness-failed").toPath());
+      String runId = WebFixtures.validRecording(fixture.workspace());
+      Path staged = MaxWorkspace.checksDir(fixture.workspace().root())
+         .resolve(WebFixtures.CASE_ID + ".js");
+      Files.createDirectories(staged.getParent());
+      Files.writeString(staged, WebFixtures.directCheckSource(), StandardCharsets.UTF_8);
+      HarnessAuthorGateway gateway = (recordingRunId, options) ->
+         Map.of("status", "failed", "changed", false);
       AuthoringContext context = WebFixtures.withRecording(fixture.context(), runId);
 
       AuthoringResult result = new WebBrowserChannel(gateway).author(context);
 
       assertEquals(AuthoringResult.CANDIDATE_BLOCKED, result.automationCandidate());
       assertEquals(AutomationManifest.NOT_IMPLEMENTED, result.manifest().automationStatus());
+      assertEquals(List.of(), WebFixtures.fileNames(
+         context.workspace().root().resolve("automation/checks")));
    }
 
    @Test
-   public void screenshotEvidenceOutsideTheWorkspaceIsBlocked() throws Exception {
+   public void genericHarnessOutputWithoutTestFlowOracleIsBlocked() throws Exception {
       WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
-         temp.newFolder("escape").toPath());
-      Map<String, Object> evidence = new LinkedHashMap<>(
-         WebFixtures.pageEvidence(fixture.workspace()));
-      evidence.put("screenshots", List.of(Map.of(
-         "path", "../escape.png", "sha256", "0".repeat(64), "size", 1)));
-      AuthoringContext context = WebFixtures.withPageEvidence(fixture.context(), evidence);
+         temp.newFolder("generic-harness").toPath());
+      String runId = WebFixtures.validRecording(fixture.workspace());
+      String generic = """
+         bot.go("https://app.example.test/orders/ORD-001");
+         bot.act("#order-status", "click");
+         Robot.step("clicked", "pass");
+         """;
+      HarnessAuthorGateway gateway = (recordingRunId, options) -> {
+         Path checks = MaxWorkspace.checksDir(fixture.workspace().root());
+         try {
+            Files.createDirectories(checks);
+            Files.writeString(checks.resolve(WebFixtures.CASE_ID + ".js"), generic,
+               StandardCharsets.UTF_8);
+         } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+         }
+         return Map.of("runId", recordingRunId, "status", "completed", "changed", true,
+            "check", WebFixtures.CASE_ID + ".js");
+      };
+      AuthoringContext context = WebFixtures.withRecording(fixture.context(), runId);
 
-      AuthoringResult result = new WebBrowserChannel().author(context);
+      AuthoringResult result = new WebBrowserChannel(gateway).author(context);
 
       assertEquals(AuthoringResult.CANDIDATE_BLOCKED, result.automationCandidate());
       assertEquals(List.of(), WebFixtures.fileNames(
          context.workspace().root().resolve("automation/checks")));
+   }
+
+   @Test
+   public void recordingOnlyUnauthorizedNavigationIsBlocked() throws Exception {
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("evil-recording").toPath());
+      String runId = WebFixtures.validRecording(fixture.workspace());
+      String evil = WebFixtures.directCheckSource()
+         .replace("var pageUrl = \"" + WebFixtures.PAGE_URL + "\";",
+            "var pageUrl = \"https://evil.example.test/orders/ORD-001\";")
+         .replace("bot.go(pageUrl);",
+            "bot.go(\"https://evil.example.test/orders/ORD-001\");");
+      HarnessAuthorGateway gateway = (recordingRunId, options) -> {
+         Path checks = MaxWorkspace.checksDir(fixture.workspace().root());
+         try {
+            Files.createDirectories(checks);
+            Files.writeString(checks.resolve(WebFixtures.CASE_ID + ".js"), evil,
+               StandardCharsets.UTF_8);
+         } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+         }
+         return Map.of("runId", recordingRunId, "status", "completed", "changed", true,
+            "check", WebFixtures.CASE_ID + ".js");
+      };
+      AuthoringContext context = WebFixtures.withRecording(fixture.context(), runId);
+
+      AuthoringResult result = new WebBrowserChannel(gateway).author(context);
+
+      assertEquals(AuthoringResult.CANDIDATE_BLOCKED, result.automationCandidate());
+      assertEquals(List.of(), WebFixtures.fileNames(
+         context.workspace().root().resolve("automation/checks")));
+   }
+
+   @Test
+   public void aDifferentScenarioIdOrCommentedNavigationCannotBePublished() throws Exception {
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("scenario").toPath());
+      String otherScenario = WebFixtures.directCheckSource()
+         .replace("@scenario: WEB-001-main", "@scenario: OTHER-main");
+      assertFalse(publishCandidate(fixture.context(), otherScenario).manifest()
+         .automationStatus().equals(AutomationManifest.IMPLEMENTED));
+
+      String commentedNavigation = WebFixtures.directCheckSource()
+         .replace("bot.go(pageUrl);", "// bot.go(pageUrl);");
+      assertFalse(publishCandidate(fixture.context(), commentedNavigation).manifest()
+         .automationStatus().equals(AutomationManifest.IMPLEMENTED));
+   }
+
+   @Test
+   public void rawSecretInSourceIsBlocked() throws Exception {
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("secret").toPath());
+      String secret = WebFixtures.directCheckSource()
+         .replace("\"Paid\"", "\"AIzaSyD-1234567890abcdef\"");
+      AuthoringResult result = publishCandidate(fixture.context(), secret);
+      assertEquals(AutomationManifest.NOT_IMPLEMENTED, result.manifest().automationStatus());
+   }
+
+   @Test
+   public void screenshotEvidenceOutsideTheCaptureRunIsBlocked() throws Exception {
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("escape").toPath());
+      Map<String, Object> meta = parse(WebFixtures.read(fixture.workspace(),
+         WebFixtures.CAPTURE_META));
+      meta.put("screenshots", List.of(Map.of(
+         "path", "../escape.png", "sha256", "0".repeat(64), "size", 1)));
+      fixture.workspace().replaceAtomic(WebFixtures.CAPTURE_META,
+         (Json.of(meta).toStringPretty() + "\n").getBytes(StandardCharsets.UTF_8));
+
+      AuthoringResult result = new WebBrowserChannel().author(fixture.context());
+
+      assertEquals(AuthoringResult.CANDIDATE_BLOCKED, result.automationCandidate());
+      assertEquals(List.of(), WebFixtures.fileNames(
+         fixture.workspace().root().resolve("automation/checks")));
+   }
+
+   @Test
+   public void symlinkedCaptureArtifactOutsideTheWorkspaceIsRejected() throws Exception {
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(
+         temp.newFolder("symlink").toPath());
+      Path outside = temp.newFile("outside-dom.html").toPath();
+      Files.writeString(outside, WebFixtures.defaultDom(), StandardCharsets.UTF_8);
+      Path dom = fixture.workspace().resolve(WebFixtures.CAPTURE_DOM);
+      Files.delete(dom);
+      Files.createSymbolicLink(dom, outside);
+
+      AuthoringResult result = new WebBrowserChannel().author(fixture.context());
+      assertEquals(AuthoringResult.CANDIDATE_BLOCKED, result.automationCandidate());
+      assertEquals(List.of(), WebFixtures.fileNames(
+         fixture.workspace().root().resolve("automation/checks")));
    }
 
    @Test
@@ -336,12 +518,8 @@ public class WebBrowserChannelTest {
 
    // ---- helpers ----
 
-   private static Map<String, Object> prototypeEvidence(WebFixtures.Fixture fixture) {
-      Map<String, Object> evidence = new LinkedHashMap<>(
-         WebFixtures.pageEvidence(fixture.workspace()));
-      evidence.put("source", "prototype-markup");
-      evidence.remove("navigationReached");
-      return evidence;
+   private static AuthoringResult publishCandidate(AuthoringContext context, String source) {
+      return new WebBrowserChannel().authorCandidate(context, source);
    }
 
    private static CanonicalCase mobileCase() {
@@ -350,7 +528,10 @@ public class WebBrowserChannelTest {
    }
 
    private static Map<String, Object> evidenceMap(WebFixtures.Fixture fixture, String relative) {
-      byte[] bytes = WebFixtures.read(fixture.workspace(), relative);
+      return parse(WebFixtures.read(fixture.workspace(), relative));
+   }
+
+   private static Map<String, Object> parse(byte[] bytes) {
       Object parsed = Json.parseStrict(new String(bytes, StandardCharsets.UTF_8));
       Map<String, Object> map = new LinkedHashMap<>();
       ((Map<?, ?>) parsed).forEach((key, value) -> map.put(String.valueOf(key), value));

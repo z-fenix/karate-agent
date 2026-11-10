@@ -86,8 +86,9 @@ public final class WebAuthoringExtension implements AgentExtension {
 
    private Map<String, Object> pageEvidenceView() {
       Object value = context.channelContext().protocolAssets()
-         .get(WebBrowserChannel.PAGE_EVIDENCE_ASSET);
-      return value instanceof Map<?, ?> map ? cast(map) : Map.of();
+         .get(WebBrowserChannel.CAPTURE_RUN_ASSET);
+      return value instanceof String captureRunId
+         ? Map.of("captureRunId", captureRunId) : Map.of();
    }
 
    private Map<String, Object> validate(String text) {
@@ -127,12 +128,6 @@ public final class WebAuthoringExtension implements AgentExtension {
          views.add(value);
       }
       return List.copyOf(views);
-   }
-
-   private static Map<String, Object> cast(Map<?, ?> map) {
-      Map<String, Object> copy = new LinkedHashMap<>();
-      map.forEach((key, value) -> copy.put(String.valueOf(key), value));
-      return Map.copyOf(copy);
    }
 
    private static String string(Object[] args, int index) {

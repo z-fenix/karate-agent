@@ -2,6 +2,7 @@ package io.karatelabs.ext.testflow.automation.web;
 
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.automation.AssertionMapping;
+import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.execution.RunEvidence;
 import java.io.IOException;
@@ -77,8 +78,9 @@ public final class RobotEvidenceMapper {
          facts = new WebBrowserChannel.SourceFacts("", List.of(), List.of());
       }
 
-      boolean sourceBound = bytes != null
-         && evidence.sourceBoundTo(Sha256.a(bytes));
+      boolean provenance = provenanceValid(testCase, evidence, criteria, approved);
+      boolean sourceBound = bytes != null && evidence.sourceBoundTo(Sha256.a(bytes))
+         && provenance && facts.scenarioStableId().equals(WebBrowserChannel.scenarioId(testCase));
       boolean executable = sourceBound && !evidence.dryRun();
       List<AssertionMapping> mappings = new ArrayList<>();
       List<String> missing = new ArrayList<>();
@@ -92,19 +94,73 @@ public final class RobotEvidenceMapper {
             missing.add(assertion.assertionId());
             continue;
          }
-         String criterion = criteria.get(Math.min(index, criteria.size() - 1));
+         String criterion = criteria.get(index);
          mappings.add(new AssertionMapping(assertion.assertionId(), facts.scenarioStableId(),
             criterion));
       }
 
       return new Mapping(facts.scenarioStableId(), sourceBound, evidence.dryRun(),
-         evidence.target().navigationReached(), mappings, missing,
+         provenance && evidence.target().navigationReached(), mappings, missing,
          new ArrayList<>(executedIds));
+   }
+
+   /**
+    * Approved-case digest, exact target/provider, real settled clean-reset terminal state and
+    * selected/executed unit coverage. A captured or simulated evaluation is not execution proof.
+    */
+   private static boolean provenanceValid(CanonicalCase testCase, RunEvidence evidence,
+                                          List<String> criteria,
+                                          List<WebBrowserChannel.Assertion> approved) {
+      if (!AutomationManifest.caseDigest(testCase).equals(evidence.approvedCaseDigest())) {
+         return false;
+      }
+      if (!testCase.metadataText("target").equals(evidence.target().url())) {
+         return false;
+      }
+      String provider = evidence.target().provider().toLowerCase(java.util.Locale.ROOT);
+      if (!java.util.Set.of("cdp", "w3c").contains(provider)
+         || !evidence.target().navigationReached()) {
+         return false;
+      }
+      if (!evidence.settled() || evidence.dryRun() || evidence.simulated()
+         || !evidence.cleanReset()) {
+         return false;
+      }
+      if (!RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus())
+         && !RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus())) {
+         return false;
+      }
+      if (criteria.size() != approved.size()) {
+         return false;
+      }
+      if (evidence.selectedUnits().isEmpty() || evidence.executedUnits().isEmpty()) {
+         return false;
+      }
+      java.util.Set<String> selectedAssertions = new java.util.LinkedHashSet<>();
+      for (RunEvidence.Unit unit : evidence.selectedUnits()) {
+         if (unit.selected()) {
+            selectedAssertions.addAll(unit.assertionIds());
+         }
+      }
+      for (WebBrowserChannel.Assertion assertion : approved) {
+         if (!selectedAssertions.contains(assertion.assertionId())) {
+            return false;
+         }
+      }
+      for (RunEvidence.Unit unit : evidence.executedUnits()) {
+         if (!unit.executed() || unit.scenarioStableId().isBlank()) {
+            return false;
+         }
+      }
+      return true;
    }
 
    private static RunEvidence.AssertionOutcome executedOutcome(RunEvidence evidence,
                                                                String assertionId,
                                                                String scenarioStableId) {
+      if (!coveredByExecutedUnit(evidence, assertionId)) {
+         return null;
+      }
       for (RunEvidence.AssertionOutcome outcome : evidence.assertions()) {
          if (!outcome.actualAssertion() || !outcome.assertionId().equals(assertionId)) {
             continue;
@@ -116,6 +172,15 @@ public final class RobotEvidenceMapper {
          return outcome;
       }
       return null;
+   }
+
+   private static boolean coveredByExecutedUnit(RunEvidence evidence, String assertionId) {
+      for (RunEvidence.Unit unit : evidence.executedUnits()) {
+         if (unit.executed() && unit.assertionIds().contains(assertionId)) {
+            return true;
+         }
+      }
+      return false;
    }
 
    private static byte[] read(Path check) {

@@ -34,6 +34,8 @@ public record RunEvidence(
    boolean settled,
    boolean dryRun,
    boolean modelInvoked,
+   boolean cleanReset,
+   boolean simulated,
    String sourceDigest,
    String approvedCaseDigest,
    TargetEvidence target,
@@ -49,6 +51,7 @@ public record RunEvidence(
    public static final String ORIGIN_AUTHORING = "authoring";
    public static final String ORIGIN_FORMAL = "formal";
    public static final String ORIGIN_RECORDING = "recording";
+   public static final String ORIGIN_CAPTURED = "captured-dom";
    public static final String ORIGIN_STATIC = "static";
 
    public static final String STATUS_PASSED = "passed";
@@ -59,9 +62,10 @@ public record RunEvidence(
    public static final String STATUS_INTERRUPTED = "interrupted";
    public static final String STATUS_EMPTY = "empty";
    public static final String STATUS_UNKNOWN = "unknown";
+   public static final String STATUS_CAPTURED = "captured";
    public static final Set<String> TERMINAL_STATUSES = Set.of(
       STATUS_PASSED, STATUS_FAILED, STATUS_STOPPED, STATUS_TERMINATED, STATUS_BLOCKED,
-      STATUS_INTERRUPTED, STATUS_EMPTY, STATUS_UNKNOWN);
+      STATUS_INTERRUPTED, STATUS_EMPTY, STATUS_UNKNOWN, STATUS_CAPTURED);
 
    public static final String KIND_ASSERTION = "assertion";
    public static final String KIND_STEP = "step";
@@ -94,12 +98,24 @@ public record RunEvidence(
    /** A run that produced no evidence at all. It is never green and satisfies no assertion. */
    public static RunEvidence empty() {
       return new RunEvidence(SCHEMA, "", ORIGIN_STATIC, "", STATUS_EMPTY, true, false, false,
-         "", "", TargetEvidence.none(), List.of(), List.of(), List.of(), List.of(), Map.of());
+         false, false, "", "", TargetEvidence.none(), List.of(), List.of(), List.of(), List.of(),
+         Map.of());
    }
 
-   /** True only for a settled, non-dry, non-empty run of the given exact source bytes. */
+   /**
+    * True only for a settled, clean-reset, non-simulated, non-dry run of the given exact source
+    * bytes that reached a terminal passed/failed state. Captured DOM evidence, dry runs,
+    * simulations, stopped/interrupted/unknown runs and a different source are never proof.
+    */
    public boolean sourceBoundTo(String digest) {
-      return settled && !dryRun && sha256(sourceDigest) && sourceDigest.equals(digest);
+      return settled && !dryRun && !simulated && cleanReset
+         && (STATUS_PASSED.equals(terminalStatus) || STATUS_FAILED.equals(terminalStatus))
+         && sha256(sourceDigest) && sourceDigest.equals(digest);
+   }
+
+   /** True only when this is a real executed run, not a capture or simulation. */
+   public boolean realRun() {
+      return settled && !dryRun && !simulated && cleanReset;
    }
 
    public boolean hasExecutedAssertion() {

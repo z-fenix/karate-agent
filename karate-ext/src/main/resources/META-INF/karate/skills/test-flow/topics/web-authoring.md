@@ -21,21 +21,28 @@ Before writing or running anything:
 ### 1. Recording-backed authoring
 
 Use the recording path only when a real, current, replayable recording exists and is bound to the
-approved case and policy. `RecordingAuthoringAdapter.canAuthor(recordingRunId)` must return true:
-the transcript must contain actual replayable `human_action` events, its exact bytes must still
-match the recording evidence, and the recorded case/definition digest, flow, host and desktop
-provider must match the current authorization. **Never fabricate** a recording id or a transcript,
-never reuse a stale recording, and never substitute a static prototype or markup for a recording.
-Only a validated recording may call `Harness.author` through its JSAPI. A missing or rejected
-recording blocks the case instead of inventing evidence.
+approved case and policy. The recording must be a persisted harness run with a completed
+`meta.json` (`runId`, flow, case, approved definition digest, exact target, desktop provider and
+finished time) and a transcript whose exact bytes, replayable-action count and stable locators
+match. The flow-scoped binding under `automation/recording-bindings/` is written by the trusted
+binder, not by the caller. `RecordingAuthoringAdapter.canAuthor(recordingRunId)` accepts only that
+binding; a nav-only, unstable, stale, unbound or fabricated transcript answers false.
+**Never fabricate** a recording id, transcript or binding, never reuse a stale recording, and never
+substitute a static prototype or markup for a recording. Only a validated recording may call
+`Harness.author` through its JSAPI; a failed/unchanged harness result or a pre-existing check is
+refused, and staged harness output stays inside the flow workspace.
 
 ### 2. Direct approved-design authoring
 
 With no recording, use direct approved-design → Robot/bot authoring: read the **real DOM/page** in
-the authorized environment, then write a deterministic `checks/*.js` Karate Web check. Static
-prototype images and markup are **not proof** of a real page, its navigation or its locators — a
-prototype button or a guessed URL is not executable evidence. Do not force a prototype into a fake
-recording, and do not use `markup` or `app-authoring` as a substitute for a Web test.
+the authorized environment, then write a deterministic `checks/*.js` Karate Web check. Evidence
+comes from a persisted driver capture run (`runs/<id>/meta.json`, `dom.html`, navigation,
+screenshots), bound to the flow, approved case/definition digest, exact target and CDP/W3C
+provider. Assertion actuals are extracted from that captured DOM, never from a caller-declared text
+map; a DOM/text contradiction blocks. Static prototype images and markup are **not proof** of a
+real page, its navigation or its locators — a prototype button or a guessed URL is not executable
+evidence. Do not force a prototype into a fake recording, and do not use `markup` or
+`app-authoring` as a substitute for a Web test.
 
 The approved canonical case is the only source of business expectations (assertion ids and exact
 expected values). The real page supplies navigation evidence, stable locators, observed text and
@@ -61,14 +68,19 @@ tags. `RobotEvidenceMapper` links those ids to observed assertion outcomes: a st
 a dry run, a digest mismatch or an unfinished run leaves the approved assertion missing. Tagged
 assertion evidence and real screenshots are saved with the run; `Robot.step` only narrates.
 
-## Deterministic saved source and clean replay
+## Deterministic saved source and evidence honesty
 
 - Write only `automation/checks/<caseId>.js` in the flow workspace, atomically and confined. The
-  manifest `sourceDigest` must be the exact SHA-256 of the final saved bytes.
-- Saved checks are replayed deterministically by Robot/Check with a **clean reset** and **no LLM at
-  replay time**. Use only the restricted `bot`, `Robot.step`, `match` and `bot.screenshot`
-  bindings; a check must not call `Robot.success`/`Robot.failure`, `Harness`, shell or network
-  tools.
+  manifest `sourceDigest` must be the exact SHA-256 of the final saved bytes, and every evidence
+  artifact (including the evidence JSON itself) is read back and compared.
+- Authoring evaluates the approved assertions against the **captured driver DOM** and records
+  expected/actual observations as captured, simulated evidence: `origin=captured-dom`,
+  `terminalStatus=captured`, `settled=false`, `cleanReset=false`, `simulated=true` and empty
+  executed units. Authoring does **not** claim a clean-reset Robot/Check run; genuine clean-reset
+  replay is unavailable at this stage and Task 4 owns final-source run validation. Never mark a
+  captured evaluation as settled/executed proof.
+- Saved checks use only the restricted `bot`, `Robot.step`, `match` and `bot.screenshot` bindings;
+  a check must not call `Robot.success`/`Robot.failure`, `Harness`, shell or network tools.
 - Authoring leaves `automationStatus=implemented` and `technicalValidation=not-validated`. It never
   claims `verified-green` or `validated-product-red`, and never writes the business `执行结果`.
   Task 4 owns final-source technical validation and the product-red/automation-defect distinction.
