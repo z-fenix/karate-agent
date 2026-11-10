@@ -20,6 +20,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -270,6 +271,182 @@ public class CaseApprovalServiceTest {
          ((Number) policy.get("maxRetries")).intValue());
       assertEquals(request.acceptedAuditFindingIds(), record.get("acceptedAuditFindingIds"));
       assertEquals(request.acceptedCandidateCaseIds(), record.get("acceptedCandidateCaseIds"));
+   }
+
+   @Test
+   public void rejectedRevisionsLeaveTheFlowAndCaseBytesUnchanged() throws Exception {
+      Path root = temp.newFolder("revision-rejections-unchanged").toPath();
+      DesignFixtures.installCaseReviewForReview(root);
+      Workspace workspace = DesignFixtures.workspace();
+      CaseRevisionService revisions = new CaseRevisionService();
+      FlowStore store = new FlowStore(workspace);
+      byte[] canonicalBefore = Files.readAllBytes(workspace.resolve("design/canonical-cases.json"));
+      byte[] flowBefore = Files.readAllBytes(workspace.resolve("flow.json"));
+
+      assertThrows(ApprovalRequiredException.class, () -> revisions.revise(
+         DesignFixtures.validRenameRequest().withActorOrigin("stage", "stage")));
+      assertUnchanged(store, workspace, canonicalBefore, flowBefore);
+
+      assertThrows(ApprovalRequiredException.class, () -> revisions.revise(
+         DesignFixtures.validRenameRequest().withExpectedDigest("0".repeat(64))));
+      assertUnchanged(store, workspace, canonicalBefore, flowBefore);
+
+      assertThrows(IllegalArgumentException.class,
+         () -> revisions.revise(DesignFixtures.duplicateReplacementRequest()));
+      assertUnchanged(store, workspace, canonicalBefore, flowBefore);
+
+      assertThrows(ApprovalRequiredException.class,
+         () -> revisions.revise(DesignFixtures.dropSourceLinksRequest()));
+      assertUnchanged(store, workspace, canonicalBefore, flowBefore);
+   }
+
+   @Test
+   public void failedPostCanonicalWriteRollsBackCanonicalAuditStateAndTPointer() throws Exception {
+      Path root = temp.newFolder("revision-rollback").toPath();
+      DesignFixtures.installCaseReview(root);
+      ApprovalService approvals = DesignFixtures.approvals();
+      ApprovalRecord approval = approvals.approveCases(DesignFixtures.FLOW_ID,
+         ApprovalFixtures.validT());
+      Workspace workspace = DesignFixtures.workspace();
+      FlowStore store = new FlowStore(workspace);
+      store.update(flow -> new TestFlowStateMachine().transition(flow,
+         TestFlowState.AUDITING));
+
+      byte[] canonicalBefore = Files.readAllBytes(workspace.resolve("design/canonical-cases.json"));
+      byte[] auditBefore = Files.readAllBytes(workspace.resolve("design/case-audit.json"));
+      byte[] auditMdBefore = Files.readAllBytes(workspace.resolve("design/case-audit.md"));
+      Path revisionsPath = workspace.resolve("design/case-revisions.json");
+      Files.createDirectory(revisionsPath);
+
+      assertThrows(RuntimeException.class,
+         () -> new CaseRevisionService().revise(DesignFixtures.validRenameRequest()));
+
+      assertArrayEquals(canonicalBefore,
+         Files.readAllBytes(workspace.resolve("design/canonical-cases.json")));
+      assertArrayEquals(auditBefore,
+         Files.readAllBytes(workspace.resolve("design/case-audit.json")));
+      assertArrayEquals(auditMdBefore,
+         Files.readAllBytes(workspace.resolve("design/case-audit.md")));
+      assertEquals(TestFlowState.AUDITING, store.load().state());
+      Map<String, Object> pointer = asMap(store.load().data().get("casesApproval"));
+      assertEquals(approval.approvalId(), pointer.get("approvalId"));
+      assertTrue("the forced failure path must remain in place", Files.isDirectory(revisionsPath));
+   }
+
+   @Test
+   public void ambiguousGapTextKeepsRealJsonArraysAndRehashesThroughTheSameProjection()
+      throws Exception {
+      Path root = temp.newFolder("ambiguous-gap").toPath();
+      DesignFixtures.installCaseReview(root);
+      String gap = "a, b] [c \"d\"";
+      DesignFixtures.changeCandidateGap("TC-CAND-001", gap);
+      DesignFixtures.refreshAudit();
+      ApprovalService approvals = DesignFixtures.approvals();
+      CaseApprovalRequest request = ApprovalFixtures.validT();
+
+      ApprovalRecord approval = approvals.approveCases(DesignFixtures.FLOW_ID, request);
+
+      Map<String, Object> snapshot = read(DesignFixtures.workspace().resolve(
+         "approvals/cases-" + approval.approvalId() + ".snapshot.json"));
+      assertTrue("selectedCaseIds must be a real array",
+         snapshot.get("selectedCaseIds") instanceof List);
+      Map<String, Object> audit = asMap(snapshot.get("audit"));
+      assertTrue("acceptedFindingIds must be a real array",
+         audit.get("acceptedFindingIds") instanceof List);
+      assertTrue("unresolvedItems must be a real array",
+         audit.get("unresolvedItems") instanceof List);
+      assertTrue(((List<?>) audit.get("unresolvedItems")).stream()
+         .anyMatch(value -> value instanceof String text && text.contains(gap)));
+
+      Map<String, Object> definition = new LinkedHashMap<>(snapshot);
+      definition.put("schema", ApprovalService.T_DEFINITION_SCHEMA);
+      definition.remove("kind");
+      definition.remove("digest");
+      definition.remove("acceptedAuditFindingIds");
+      definition.remove("acceptedCandidateCaseIds");
+      assertEquals("snapshot must re-hash through the approved T projection",
+         approval.digest(), ApprovalService.definitionDigest(definition));
+   }
+
+   @Test
+   public void revisionHistoryAndMappingsAreBoundIntoTAndTamperMakesItStale() throws Exception {
+      Path root = temp.newFolder("revision-history").toPath();
+      DesignFixtures.installCaseReviewForReview(root);
+      new CaseRevisionService().revise(DesignFixtures.validRenameRequest());
+      TestFlowService flow = new TestFlowService(root);
+      flow.resume(DesignFixtures.FLOW_ID);
+      flow.resume(DesignFixtures.FLOW_ID);
+
+      ApprovalService approvals = DesignFixtures.approvals();
+      ApprovalRecord approval = approvals.approveCases(DesignFixtures.FLOW_ID,
+         ApprovalFixtures.validT());
+      Map<String, Object> snapshot = read(DesignFixtures.workspace().resolve(
+         "approvals/cases-" + approval.approvalId() + ".snapshot.json"));
+      assertTrue("revision history/mappings must be in the T definition",
+         snapshot.get("caseRevisions") instanceof List);
+      Map<String, Object> entry = asMap(((List<?>) snapshot.get("caseRevisions")).get(0));
+      Map<String, Object> mapping = asMap(((List<?>) entry.get("mappings")).get(0));
+      assertEquals("TC-FORMAL-001", mapping.get("oldCaseId"));
+      assertEquals("TC-FORMAL-003", mapping.get("newCaseId"));
+
+      DesignFixtures.tamperRevisionMappingChangeReason("tampered after review");
+      assertFalse(approvals.isCurrent(approval));
+      assertNotEquals(approval.digest(), approvals.currentCasesDigest(
+         DesignFixtures.FLOW_ID, ApprovalFixtures.selectedFormalIds(DesignFixtures.workspace()),
+         ApprovalFixtures.validPolicy()));
+   }
+
+   @Test
+   public void missingClassificationOrAutomationAssessmentCannotBeSelected() throws Exception {
+      assertSelectionRejected("unclassified", null);
+      assertSelectionRejected(null, "unassessed");
+      assertSelectionRejected("", null);
+      assertSelectionRejected(null, "");
+   }
+
+   private void assertSelectionRejected(String caseType, String automationCandidate)
+      throws Exception {
+      Path root = temp.newFolder("selection-" + System.nanoTime()).toPath();
+      DesignFixtures.installCaseReview(root);
+      if (caseType != null) {
+         DesignFixtures.changeCaseType("TC-FORMAL-001", caseType);
+      }
+      if (automationCandidate != null) {
+         DesignFixtures.changeAutomationCandidate("TC-FORMAL-001", automationCandidate);
+      }
+      ApprovalService approvals = DesignFixtures.approvals();
+      List<String> selected = ApprovalFixtures.selectedFormalIds(DesignFixtures.workspace());
+      assertThrows(ApprovalRequiredException.class, () -> approvals.currentCasesDigest(
+         DesignFixtures.FLOW_ID, selected, ApprovalFixtures.validPolicy()));
+   }
+
+   @Test
+   public void staleRInvalidationClearsBothApprovalPointersWithProvenance() throws Exception {
+      Path root = temp.newFolder("stale-r").toPath();
+      DesignFixtures.installCaseReview(root);
+      ApprovalService approvals = DesignFixtures.approvals();
+      approvals.approveCases(DesignFixtures.FLOW_ID, ApprovalFixtures.validT());
+      ApprovalFixtures.changeAcceptedRequirementText();
+
+      TestFlowService flow = new TestFlowService(root);
+      assertThrows(StaleApprovalException.class,
+         () -> flow.resume(DesignFixtures.FLOW_ID));
+
+      FlowStore store = new FlowStore(DesignFixtures.workspace());
+      assertEquals(TestFlowState.CLARIFYING, store.load().state());
+      assertFalse(store.load().data().containsKey("requirementsApproval"));
+      assertFalse(store.load().data().containsKey("casesApproval"));
+      assertNotNull(store.load().data().get("requirementsApprovalInvalidated"));
+      assertNotNull(store.load().data().get("casesApprovalInvalidated"));
+   }
+
+   private static void assertUnchanged(FlowStore store, Workspace workspace,
+                                       byte[] canonicalBefore, byte[] flowBefore)
+      throws Exception {
+      assertEquals(TestFlowState.AWAITING_CASE_REVIEW, store.load().state());
+      assertArrayEquals(canonicalBefore,
+         Files.readAllBytes(workspace.resolve("design/canonical-cases.json")));
+      assertArrayEquals(flowBefore, Files.readAllBytes(workspace.resolve("flow.json")));
    }
 
    private static long approvalFileCount(Workspace workspace) {

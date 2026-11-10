@@ -33,6 +33,10 @@ public record RevisionRequest(
          comments);
    }
 
+   public RevisionRequest withExpectedDigest(String newDigest) {
+      return new RevisionRequest(workspace, actor, origin, newDigest, revisions, reason, comments);
+   }
+
    /** Copy used by the control-surface tests to prove an internal caller is rejected. */
    public static RevisionRequest withoutHumanActor(RevisionRequest request) {
       Objects.requireNonNull(request, "request");

@@ -109,10 +109,7 @@ public final class CaseRevisionService {
          throw new ApprovalRequiredException(
             "revision is only available before case approval, not " + flow.state().name());
       }
-      if (flow.state() != TestFlowState.CASE_REVISING) {
-         store.update(current -> STATE_MACHINE.transition(current, TestFlowState.CASE_REVISING));
-      }
-
+      // Validate the entire revision before changing any state or artifact.
       JsonNode currentDocument = readDocument(workspace);
       String previousDigest = definitionDigest(currentDocument);
       if (request.expectedDigest() == null || request.expectedDigest().isBlank()) {
@@ -173,7 +170,6 @@ public final class CaseRevisionService {
       String canonicalDigest = definitionDigest(document);
       byte[] canonicalBytes = (MAPPER.writeValueAsString(document) + "\n")
          .getBytes(StandardCharsets.UTF_8);
-      workspace.replaceAtomic(CANONICAL_PATH, canonicalBytes);
 
       String revisionId = "revision-" + UUID.randomUUID();
       String revisedAt = Instant.now().toString();
@@ -188,16 +184,80 @@ public final class CaseRevisionService {
          row.put("changeReason", revision.changeReason());
          mappingRows.add(row);
       }
-      appendRevision(workspace, request, revisionId, revisedAt, previousDigest, canonicalDigest,
-         mappingRows);
-      invalidateT(store);
 
-      CaseAudit audit = new CaseAuditService().audit(AuditRequest.of(workspace, true));
-      TestFlowState target = CaseAudit.INSUFFICIENT.equals(audit.admission())
-         ? TestFlowState.CLARIFYING : TestFlowState.AUDITING;
-      store.update(snapshot -> STATE_MACHINE.transition(snapshot, target));
-      return new RevisionResult(revisionId, workspace.flowId(), previousDigest, canonicalDigest,
-         audit.digest(), mappings, audit, target);
+      // Everything above is validation only. The remaining writes are transactional under the
+      // existing re-entrant flow lock: on any failure, canonical cases, revision history, audit
+      // artifacts, flow state and the T pointer are restored to their pre-revision values.
+      RestorePoint restore = RestorePoint.capture(workspace, store.load());
+      try {
+         if (flow.state() != TestFlowState.CASE_REVISING) {
+            store.update(currentFlow -> STATE_MACHINE.transition(currentFlow,
+               TestFlowState.CASE_REVISING));
+         }
+         workspace.replaceAtomic(CANONICAL_PATH, canonicalBytes);
+         appendRevision(workspace, request, revisionId, revisedAt, previousDigest,
+            canonicalDigest, mappingRows);
+         invalidateT(store);
+
+         CaseAudit audit = new CaseAuditService().audit(AuditRequest.of(workspace, true));
+         TestFlowState target = CaseAudit.INSUFFICIENT.equals(audit.admission())
+            ? TestFlowState.CLARIFYING : TestFlowState.AUDITING;
+         store.update(snapshot -> STATE_MACHINE.transition(snapshot, target));
+         return new RevisionResult(revisionId, workspace.flowId(), previousDigest,
+            canonicalDigest, audit.digest(), mappings, audit, target);
+      } catch (RuntimeException | Error e) {
+         restore.rollback(workspace, store);
+         throw e;
+      }
+   }
+
+   private record RestorePoint(TestFlowSnapshot flow, byte[] canonical, byte[] auditJson,
+                               byte[] auditMd, byte[] revisions) {
+
+      static RestorePoint capture(Workspace workspace, TestFlowSnapshot flow) {
+         return new RestorePoint(flow,
+            readBytes(workspace, "design/canonical-cases.json"),
+            readBytes(workspace, "design/case-audit.json"),
+            readBytes(workspace, "design/case-audit.md"),
+            readBytes(workspace, "design/case-revisions.json"));
+      }
+
+      void rollback(Workspace workspace, FlowStore store) {
+         restore(workspace, "design/canonical-cases.json", canonical);
+         restore(workspace, "design/case-audit.json", auditJson);
+         restore(workspace, "design/case-audit.md", auditMd);
+         restore(workspace, "design/case-revisions.json", revisions);
+         store.update(current -> current.withState(flow.state()).withData(flow.data()));
+      }
+
+      private static byte[] readBytes(Workspace workspace, String relative) {
+         Path path = workspace.resolve(relative);
+         if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+         }
+         try {
+            return Files.readAllBytes(path);
+         } catch (IOException e) {
+            throw new UncheckedIOException("cannot snapshot revision artifact: " + path, e);
+         }
+      }
+
+      private static void restore(Workspace workspace, String relative, byte[] bytes) {
+         Path path = workspace.resolve(relative);
+         if (bytes != null) {
+            workspace.replaceAtomic(relative, bytes);
+            return;
+         }
+         if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+            && !Files.isSymbolicLink(path)) {
+            try {
+               Files.delete(path);
+            } catch (IOException e) {
+               throw new UncheckedIOException(
+                  "cannot remove partially written revision artifact: " + path, e);
+            }
+         }
+      }
    }
 
    private void retainSourceLinks(CanonicalCase original, CanonicalCase replacement)
@@ -248,16 +308,26 @@ public final class CaseRevisionService {
                                List<Map<String, Object>> mappings) {
       Path path = workspace.resolve("design/case-revisions.json");
       List<Map<String, Object>> history = new ArrayList<>();
+      Set<String> knownRevisionIds = new LinkedHashSet<>();
       if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
          try {
             Object parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
-            if (parsed instanceof Map<?, ?> map && map.get("history") instanceof List<?> list) {
-               for (Object element : list) {
-                  if (element instanceof Map<?, ?> row) {
-                     Map<String, Object> copy = new LinkedHashMap<>();
-                     row.forEach((key, value) -> copy.put(String.valueOf(key), value));
-                     history.add(copy);
+            if (parsed instanceof Map<?, ?> map) {
+               if (map.get("history") instanceof List<?> list) {
+                  for (Object element : list) {
+                     if (element instanceof Map<?, ?> row) {
+                        Map<String, Object> copy = copyMap(row);
+                        history.add(copy);
+                        if (copy.get("revisionId") instanceof String id) {
+                           knownRevisionIds.add(id);
+                        }
+                     }
                   }
+               }
+               Map<String, Object> previous = copyMap(map);
+               if (previous.get("revisionId") instanceof String id
+                  && knownRevisionIds.add(id)) {
+                  history.add(previous);
                }
             }
          } catch (IOException e) {
@@ -406,6 +476,12 @@ public final class CaseRevisionService {
 
    private static String text(JsonNode node) {
       return node == null || node.isNull() ? "" : node.asText();
+   }
+
+   private static Map<String, Object> copyMap(Map<?, ?> map) {
+      Map<String, Object> copy = new LinkedHashMap<>();
+      map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+      return copy;
    }
 
    private static String canonicalJson(Object value) {

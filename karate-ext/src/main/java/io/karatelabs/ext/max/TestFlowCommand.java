@@ -240,7 +240,14 @@ public class TestFlowCommand implements Callable<Integer> {
       if (safe(selectedCaseIds).isEmpty()) {
          return emit(service.status(flowId));
       }
-      return emit(service.status(flowId, safe(selectedCaseIds), executionPolicy()));
+      TestFlowService.Status status = service.status(flowId, safe(selectedCaseIds),
+         executionPolicy());
+      if (status.casesDigest() == null) {
+         throw new IllegalArgumentException(
+            "the requested T proposal is incomplete: a complete execution policy and an "
+               + "可执行 audit are required to obtain casesDigest");
+      }
+      return emit(status);
    }
 
    private int resolve(TestFlowService service) throws ApprovalRequiredException {
@@ -460,6 +467,7 @@ public class TestFlowCommand implements Callable<Integer> {
       values.put("blockers", status.blockers());
       values.put("pendingInput", status.pendingInput());
       values.put("casesDigest", status.casesDigest());
+      values.put("canonicalCasesDigest", status.canonicalCasesDigest());
       values.put("caseAuditAdmission", status.caseAuditAdmission());
       values.put("casesApprovalCurrent", status.casesApprovalCurrent());
       values.put("casesApprovalId", status.casesApprovalId());

@@ -7,7 +7,6 @@ import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
-import io.karatelabs.ext.testflow.design.CaseRevisionService;
 import io.karatelabs.ext.testflow.design.DesignFixtures;
 import io.karatelabs.ext.testflow.stage.StageContext;
 import io.karatelabs.ext.testflow.stage.StageResult;
@@ -248,11 +247,18 @@ public class TestFlowCommandTest {
       DesignFixtures.installCaseReviewForReview(root);
       TestFlowCommand command = command(TestFlowService.at(root));
       Path revisionFile = revisionFile();
-      command.operation = "revise";
+      command.operation = "status";
       command.flowId = "flow-1";
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      String canonicalDigest = (String) json(out).get("canonicalCasesDigest");
+      assertNotNull("the external CLI status must expose the canonical cases digest",
+         canonicalDigest);
+      clear();
+
+      command.operation = "revise";
       command.actor = "tester";
       command.origin = "cli";
-      command.digest = CaseRevisionService.definitionDigest(DesignFixtures.workspace());
+      command.digest = canonicalDigest;
       command.reason = "rename through CLI";
       command.revisionFile = revisionFile.toString();
 
@@ -269,6 +275,21 @@ public class TestFlowCommandTest {
       command.origin = "stage";
       assertEquals(TestFlowCommand.EXIT_APPROVAL_REQUIRED, command.run());
       assertEquals("APPROVAL_REQUIRED", json(err).get("code"));
+   }
+
+   @Test
+   public void incompleteTProposalIsAUsageErrorInsteadOfASilentNullDigest() throws Exception {
+      DesignFixtures.installCaseReview(root);
+      io.karatelabs.ext.testflow.core.CaseApprovalRequest valid = ApprovalFixtures.validT();
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "status";
+      command.flowId = "flow-1";
+      command.selectedCaseIds = valid.selectedCaseIds();
+      // No target environment / hosts / protocols / mock policy: the T proposal is incomplete.
+
+      assertEquals(TestFlowCommand.EXIT_USAGE, command.run());
+      assertEquals("BAD_REQUEST", json(err).get("code"));
+      assertTrue(String.valueOf(json(err).get("error")).contains("T proposal"));
    }
 
    private Path revisionFile() throws Exception {

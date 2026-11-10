@@ -296,6 +296,7 @@ public final class TestFlow extends JsDispatch {
       values.put("blockers", status.blockers());
       values.put("pendingInput", status.pendingInput());
       values.put("casesDigest", status.casesDigest());
+      values.put("canonicalCasesDigest", status.canonicalCasesDigest());
       values.put("caseAuditAdmission", status.caseAuditAdmission());
       values.put("casesApprovalCurrent", status.casesApprovalCurrent());
       values.put("casesApprovalId", status.casesApprovalId());

@@ -570,6 +570,36 @@ public final class DesignFixtures {
       writeJson("design/canonical-cases.json", document);
    }
 
+   public static void changeCaseType(String caseId, String caseType) {
+      Map<String, Object> document = readJson("design/canonical-cases.json");
+      Map<String, Object> metadata = directMap(caseMap(document, caseId).get("metadata"));
+      metadata.put("caseType", caseType);
+      writeJson("design/canonical-cases.json", document);
+   }
+
+   public static void changeAutomationCandidate(String caseId, String candidate) {
+      Map<String, Object> document = readJson("design/canonical-cases.json");
+      Map<String, Object> metadata = directMap(caseMap(document, caseId).get("metadata"));
+      Map<String, Object> automation = directMap(metadata.get("automation"));
+      automation.put("candidate", candidate);
+      metadata.put("automation", automation);
+      writeJson("design/canonical-cases.json", document);
+   }
+
+   public static CaseAudit refreshAudit() {
+      return new CaseAuditService().audit(AuditRequest.of(workspace, true));
+   }
+
+   public static void tamperRevisionMappingChangeReason(String newReason) {
+      Map<String, Object> document = readJson("design/case-revisions.json");
+      Object mappings = document.get("mappings");
+      if (!(mappings instanceof List<?> list) || list.isEmpty()) {
+         throw new IllegalStateException("no revision mapping to tamper");
+      }
+      directMap(list.get(0)).put("changeReason", newReason);
+      writeJson("design/case-revisions.json", document);
+   }
+
    public static Map<String, Object> readJson(String relative) {
       try {
          Object parsed = Json.parseStrict(Files.readString(workspace.resolve(relative),

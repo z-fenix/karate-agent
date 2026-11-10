@@ -181,9 +181,16 @@ public final class TestFlowService {
             casesDigest = null;
          }
       }
+      String canonicalCasesDigest = null;
+      try {
+         canonicalCasesDigest = io.karatelabs.ext.testflow.design.CaseRevisionService
+            .definitionDigest(workspace);
+      } catch (RuntimeException e) {
+         // Canonical cases do not exist yet (before Design).
+      }
       return new Status(flowId, flow.state(), flow.version(), digest, current,
          approval == null ? null : approval.approvalId(), statusBlockers(workspace, flow),
-         pendingInput(flow), casesDigest, auditAdmission(workspace),
+         pendingInput(flow), casesDigest, canonicalCasesDigest, auditAdmission(workspace),
          caseCurrent, caseApproval == null ? null : caseApproval.approvalId());
    }
 
@@ -1171,6 +1178,7 @@ public final class TestFlowService {
       List<String> blockers,
       List<String> pendingInput,
       String casesDigest,
+      String canonicalCasesDigest,
       String caseAuditAdmission,
       boolean casesApprovalCurrent,
       String casesApprovalId

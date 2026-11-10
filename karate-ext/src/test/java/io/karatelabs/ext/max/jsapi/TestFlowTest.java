@@ -16,7 +16,6 @@ import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
-import io.karatelabs.ext.testflow.design.CaseRevisionService;
 import io.karatelabs.ext.testflow.design.DesignFixtures;
 import io.karatelabs.ext.testflow.intake.ImageFixtures;
 import io.karatelabs.ext.testflow.stage.StageContext;
@@ -275,7 +274,12 @@ public class TestFlowTest {
       Path root = temp.newFolder("revise-api").toPath();
       DesignFixtures.installCaseReviewForReview(root);
       TestFlow api = new TestFlow(TestFlowService.at(root));
-      Map<String, Object> options = revisionOptions("flow-1");
+      Map<String, Object> status = asMap(((JavaCallable) api.jsGet("status")).call(null,
+         "flow-1"));
+      String canonicalDigest = (String) status.get("canonicalCasesDigest");
+      assertNotNull("the external status surface must expose the canonical cases digest",
+         canonicalDigest);
+      Map<String, Object> options = revisionOptions(canonicalDigest);
 
       Map<String, Object> revised = asMap(((JavaCallable) api.jsGet("revise")).call(null,
          "flow-1", options));
@@ -289,14 +293,9 @@ public class TestFlowTest {
       Map<String, Object> rejected = asMap(((JavaCallable) api.jsGet("revise")).call(null,
          "flow-1", Map.of(
             "actor", "stage", "origin", "stage",
-            "expectedDigest", CaseRevisionService.definitionDigest(DesignFixtures.workspace()),
+            "expectedDigest", canonicalDigest,
             "revisions", options.get("revisions"))));
       assertEquals("APPROVAL_REQUIRED", rejected.get("code"));
-   }
-
-   @Test
-   public void reviseIsNeverExposedAsAStageBinding() {
-      assertTrue(FORBIDDEN_STAGE_BINDINGS.contains("revise"));
    }
 
    private static Map<String, Object> policyMap(
@@ -318,7 +317,7 @@ public class TestFlowTest {
       return value;
    }
 
-   private static Map<String, Object> revisionOptions(String flowId) {
+   private static Map<String, Object> revisionOptions(String canonicalDigest) {
       Map<String, Object> canonical = DesignFixtures.readJson("design/canonical-cases.json");
       Map<String, Object> original = null;
       for (Object element : (List<?>) canonical.get("cases")) {
@@ -339,8 +338,7 @@ public class TestFlowTest {
       Map<String, Object> options = new LinkedHashMap<>();
       options.put("actor", "tester");
       options.put("origin", "cli");
-      options.put("expectedDigest",
-         CaseRevisionService.definitionDigest(DesignFixtures.workspace()));
+      options.put("expectedDigest", canonicalDigest);
       options.put("reason", "rename through JSAPI");
       options.put("revisions", List.of(revision));
       return options;

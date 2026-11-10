@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -505,8 +506,10 @@ public final class ApprovalService {
       Map<String, Object> auditDefinition = new LinkedHashMap<>();
       auditDefinition.put("digest", audit.digest());
       auditDefinition.put("admission", audit.admission());
-      auditDefinition.put("acceptedFindingIds", new TreeSet<>(audit.nonBlockingFindingIds()));
-      auditDefinition.put("unresolvedItems", new TreeSet<>(audit.unresolvedItems()));
+      auditDefinition.put("acceptedFindingIds",
+         List.copyOf(new TreeSet<>(audit.nonBlockingFindingIds())));
+      auditDefinition.put("unresolvedItems",
+         List.copyOf(new TreeSet<>(audit.unresolvedItems())));
 
       Map<String, Object> definition = new LinkedHashMap<>();
       definition.put("schema", T_DEFINITION_SCHEMA);
@@ -518,7 +521,8 @@ public final class ApprovalService {
       definition.put("formalCases", formalCases);
       definition.put("candidateCases", candidateCases);
       definition.put("audit", auditDefinition);
-      definition.put("selectedCaseIds", new TreeSet<>(selected));
+      definition.put("caseRevisions", caseRevisionsDefinition(workspace));
+      definition.put("selectedCaseIds", List.copyOf(new TreeSet<>(selected)));
       definition.put("executionPolicy", policyMap(policy));
       String digest = Sha256.a(canonicalJson(definition));
       return new TDefinition(digest, definition, cases, audit, requirements.approvalId());
@@ -570,8 +574,11 @@ public final class ApprovalService {
 
    private void invalidateCasesLocked(Workspace workspace, FlowStore store, String approvalId,
                                       String reason) {
-      TestFlowState target = requirementsCurrent(workspace)
+      boolean requirementsCurrent = requirementsCurrent(workspace);
+      TestFlowState target = requirementsCurrent
          ? TestFlowState.AUDITING : TestFlowState.CLARIFYING;
+      ApprovalRecord staleRequirements = requirementsCurrent ? null
+         : requirementsApproval(workspace.flowId());
       store.update(current -> {
          TestFlowSnapshot next = current;
          if (current.state() != target && current.mode() != TestFlowMode.ANALYSIS
@@ -592,6 +599,13 @@ public final class ApprovalService {
          marker.put("approvalId", approvalId);
          marker.put("reason", reason);
          data.put("casesApprovalInvalidated", marker);
+         if (staleRequirements != null) {
+            data.remove("requirementsApproval");
+            Map<String, Object> requirementsMarker = new LinkedHashMap<>();
+            requirementsMarker.put("approvalId", staleRequirements.approvalId());
+            requirementsMarker.put("reason", "requirements-changed-with-stale-t");
+            data.put("requirementsApprovalInvalidated", requirementsMarker);
+         }
          return next.withData(data);
       });
    }
@@ -608,8 +622,78 @@ public final class ApprovalService {
       }
    }
 
-   private CaseAudit freshAudit(Workspace workspace) throws ApprovalRequiredException {
+   /**
+    * Deterministic revision history/mappings from {@code design/case-revisions.json}. Actor,
+    * origin, timestamps and free comments are approval metadata and deliberately excluded, but a
+    * mapping or change-reason/digest-history tamper must change T.
+    */
+   private List<Map<String, Object>> caseRevisionsDefinition(Workspace workspace)
+      throws ApprovalRequiredException {
+      Path path = workspace.resolve("design/case-revisions.json");
+      if (!Files.isRegularFile(path)) {
+         return List.of();
+      }
+      Map<String, Object> raw;
       try {
+         raw = parseObject(Files.readAllBytes(path), path);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read case revisions: " + path, e);
+      }
+      if (!io.karatelabs.ext.testflow.design.CaseRevisionService.REVISIONS_SCHEMA
+         .equals(raw.get("schema"))
+         || !workspace.flowId().equals(raw.get("flowId"))) {
+         throw new ApprovalRequiredException("case revisions are not valid for flow "
+            + workspace.flowId());
+      }
+      List<Map<String, Object>> entries = new ArrayList<>();
+      for (Object element : list(raw.get("history"))) {
+         entries.add(revisionEntry(element));
+      }
+      entries.add(revisionEntry(raw));
+      return List.copyOf(entries);
+   }
+
+   private Map<String, Object> revisionEntry(Object raw) throws ApprovalRequiredException {
+      Map<String, Object> row = asMap(raw);
+      String revisionId = string(row.get("revisionId"));
+      String previousDigest = string(row.get("previousDigest"));
+      String canonicalDigest = string(row.get("canonicalDigest"));
+      if (revisionId == null || revisionId.isBlank()
+         || previousDigest == null || !previousDigest.matches("[0-9a-f]{64}")
+         || canonicalDigest == null || !canonicalDigest.matches("[0-9a-f]{64}")) {
+         throw new ApprovalRequiredException(
+            "case revision history is missing deterministic digest provenance");
+      }
+      List<Map<String, Object>> mappings = new ArrayList<>();
+      for (Object element : list(row.get("mappings"))) {
+         Map<String, Object> mapping = asMap(element);
+         String oldCaseId = string(mapping.get("oldCaseId"));
+         String newCaseId = string(mapping.get("newCaseId"));
+         String changeReason = string(mapping.get("changeReason"));
+         if (oldCaseId == null || oldCaseId.isBlank()
+            || newCaseId == null || newCaseId.isBlank()) {
+            throw new ApprovalRequiredException(
+               "case revision mapping is missing an old/new case ID");
+         }
+         Map<String, Object> value = new LinkedHashMap<>();
+         value.put("oldCaseId", oldCaseId);
+         value.put("newCaseId", newCaseId);
+         value.put("changeReason", changeReason == null ? "" : changeReason);
+         mappings.add(value);
+      }
+      Map<String, Object> entry = new LinkedHashMap<>();
+      entry.put("revisionId", revisionId);
+      entry.put("previousDigest", previousDigest);
+      entry.put("canonicalDigest", canonicalDigest);
+      entry.put("mappings", mappings);
+      return entry;
+   }
+
+   private static List<?> list(Object value) {
+      return value instanceof List<?> list ? list : List.of();
+   }
+
+   private CaseAudit freshAudit(Workspace workspace) throws ApprovalRequiredException {      try {
          return new CaseAuditService().audit(AuditRequest.of(workspace, false));
       } catch (RuntimeException e) {
          throw new ApprovalRequiredException(
@@ -668,15 +752,19 @@ public final class ApprovalService {
             throw new ApprovalRequiredException(
                "selected case is not a current formal case: " + id);
          }
-         if ("unclassified".equals(value.metadataText("caseType"))) {
+         String caseType = value.metadataText("caseType");
+         if (caseType.isBlank() || "unclassified".equals(caseType)
+            || !io.karatelabs.ext.testflow.design.CanonicalCaseValidator.CASE_TYPES
+               .contains(caseType)) {
             throw new ApprovalRequiredException(
-               "unclassified case cannot be silently executed: " + id);
+               "selected case has no classified caseType and cannot be executed: " + id);
          }
          Map<String, Object> automation = value.metadataMap("automation");
          Object candidate = automation.get("candidate");
-         if ("no".equals(candidate) || "blocked".equals(candidate)) {
+         if (!"yes".equals(candidate)) {
             throw new ApprovalRequiredException(
-               "case is not authorized for automation (" + candidate + "): " + id);
+               "selected case has no explicit automation-eligible assessment (candidate=yes): "
+                  + id);
          }
       }
       return selected;
@@ -865,6 +953,11 @@ public final class ApprovalService {
       return out.toString();
    }
 
+   /** Package-visible rehash hook so tests can prove the snapshot uses the same projection. */
+   static String definitionDigest(Map<String, Object> definition) {
+      return Sha256.a(canonicalJson(definition));
+   }
+
    private static void canonical(Object value, StringBuilder out) {
       if (value == null) {
          out.append("null");
@@ -884,10 +977,10 @@ public final class ApprovalService {
             canonical(map.get(key), out);
          }
          out.append('}');
-      } else if (value instanceof List<?> list) {
+      } else if (value instanceof Collection<?> collection) {
          out.append('[');
          boolean first = true;
-         for (Object element : list) {
+         for (Object element : collection) {
             if (!first) {
                out.append(',');
             }
@@ -1101,11 +1194,16 @@ public final class ApprovalService {
          }
          Map<String, Object> data = new LinkedHashMap<>(next.data());
          data.remove("requirementsApproval");
-         data.remove("casesApproval");
+         boolean clearedCases = data.remove("casesApproval") != null;
          Map<String, Object> marker = new LinkedHashMap<>();
          marker.put("approvalId", approvalId);
          marker.put("reason", "definition-changed");
          data.put("requirementsApprovalInvalidated", marker);
+         if (clearedCases) {
+            Map<String, Object> casesMarker = new LinkedHashMap<>();
+            casesMarker.put("reason", "requirements-changed");
+            data.put("casesApprovalInvalidated", casesMarker);
+         }
          return next.withData(data);
       });
    }
