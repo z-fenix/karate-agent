@@ -207,6 +207,15 @@ public final class ApiFixtures {
             CRITERION_1, CRITERION_2));
    }
 
+   /** Approved contract with one additional body clause appended to the assertion plan. */
+   public static CanonicalCase caseWithAssertionPlanClause(String bodyClause) {
+      return withTexts(approvedCase(),
+         "1. 响应状态 200\n2. 业务码 0",
+         METHOD_PATH + "\nrequest body " + REQUEST_BODY,
+         List.of(METHOD_PATH, "request body " + REQUEST_BODY, "status 200",
+            "business.code 0", bodyClause, CRITERION_1, CRITERION_2));
+   }
+
    /** A negative body comparison must never be captured as a literal value. */
    public static CanonicalCase caseWithNegativeComparisonBody() {
       return withTexts(approvedCase(), approvedCase().expectedResult(),

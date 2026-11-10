@@ -52,11 +52,19 @@ public final class ApiAssertionMapper {
    private static final Pattern BODY_PREFIX = Pattern.compile(
       "(?i)^(?:body|response|响应体)[\\s.:]*([A-Za-z_][A-Za-z0-9_.]*)"
          + "\\s*(.*)$");
+   /** One restricted positive equality-operator set, used by first and subsequent clauses. */
+   private static final List<String> EQUALITY_OPERATORS = List.of("==", "=", "等于", "为", "是");
+   private static final String EQUALITY_OPERATOR_REGEX =
+      String.join("|", EQUALITY_OPERATORS);
    private static final Pattern BODY_SUBSEQUENT = Pattern.compile(
-      "(?i)^([A-Za-z_][A-Za-z0-9_]*)\\s*(?:==|=|等于|为|是)\\s*(.+)$");
-   private static final Pattern NEGATIVE_COMPARISON = Pattern.compile(
-      "(?i)^\\s*(!=|<>|不等于|不为|不是|not\\s+equals?\\b|does\\s+not\\b|"
-         + "should\\s+not\\b)");
+      "(?i)^([A-Za-z_][A-Za-z0-9_]*)\\s*(?:" + EQUALITY_OPERATOR_REGEX + ")\\s*(.+)$");
+   /** Unquoted values must be one exact literal; these symbols imply combined/comparison prose. */
+   private static final String UNQUOTED_UNSAFE_SYMBOLS = "=<>!≠,，;；、&|";
+   private static final List<String> UNQUOTED_UNSAFE_PHRASES =
+      List.of("不等于", "不为", "不是", "以及");
+   /** Comparison/connector words that cannot occur inside an unquoted exact literal. */
+   private static final Set<String> UNQUOTED_UNSAFE_WORDS = Set.of(
+      "and", "or", "is", "equals", "equal", "should", "must", "cannot", "can't", "does");
    private static final Pattern STEP_METHOD = Pattern.compile("(?i)^method\\s+(\\S+)\\s*$");
    private static final Pattern STEP_PATH = Pattern.compile("(?i)^(?:url|path)\\s+(.+)$");
    private static final Pattern STEP_REQUEST = Pattern.compile("(?i)^request\\b(.*)$");
@@ -326,12 +334,7 @@ public final class ApiAssertionMapper {
             throw new IllegalArgumentException("approved body clause is empty");
          }
          if (index == 0) {
-            String value = stripBodyOperator(clause);
-            if (NEGATIVE_COMPARISON.matcher(value).find()) {
-               throw new IllegalArgumentException(
-                  "approved body clause uses a negative comparison: " + field + " " + clause);
-            }
-            addBodyValue(field, value, bodyValues);
+            addBodyValue(field, stripBodyOperator(clause), bodyValues);
             continue;
          }
          Matcher nested = BODY_PREFIX.matcher(clause);
@@ -341,12 +344,7 @@ public final class ApiAssertionMapper {
          }
          Matcher subsequent = BODY_SUBSEQUENT.matcher(clause);
          if (subsequent.matches()) {
-            String value = subsequent.group(2).trim();
-            if (NEGATIVE_COMPARISON.matcher(value).find()) {
-               throw new IllegalArgumentException(
-                  "approved body clause uses a negative comparison: " + clause);
-            }
-            addBodyValue(subsequent.group(1), value, bodyValues);
+            addBodyValue(subsequent.group(1), subsequent.group(2).trim(), bodyValues);
             continue;
          }
          throw new IllegalArgumentException(
@@ -356,7 +354,7 @@ public final class ApiAssertionMapper {
 
    private static String stripBodyOperator(String clause) {
       String value = clause.trim();
-      for (String operator : List.of("==", "=", "等于", "为", "是")) {
+      for (String operator : EQUALITY_OPERATORS) {
          if (value.startsWith(operator)) {
             return value.substring(operator.length()).trim();
          }
@@ -648,7 +646,7 @@ public final class ApiAssertionMapper {
          }
          Matcher code = STEP_MATCH_BUSINESS.matcher(text);
          if (code.matches()) {
-            Literal literal = candidateLiteral(code.group(1), false);
+            Literal literal = candidateLiteral(stripTrailingComment(code.group(1)), false);
             if (literal == null) {
                issues.add(ValidationIssue.of("expectation.businessCode.unparseable",
                   "business-code assertion is not a literal: " + text));
@@ -665,7 +663,7 @@ public final class ApiAssertionMapper {
          Matcher body = STEP_MATCH_BODY.matcher(text);
          if (body.matches()) {
             String field = body.group(1);
-            Literal literal = candidateLiteral(body.group(2), false);
+            Literal literal = candidateLiteral(stripTrailingComment(body.group(2)), false);
             if (literal == null) {
                issues.add(ValidationIssue.of("expectation.body.unparseable",
                   "body assertion is not an explicit literal: " + text));
@@ -919,11 +917,8 @@ public final class ApiAssertionMapper {
 
    private static Literal approvedLiteral(String raw) {
       String value = cleanValue(raw);
-      if (value.startsWith("不等于") || value.startsWith("不为") || value.startsWith("不是")
-         || value.startsWith("!=") || value.startsWith("<>")) {
-         throw new IllegalArgumentException(
-            "approved body clause uses a negative comparison and requires clarification: "
-               + raw);
+      if (!isQuotedOrJsonLiteral(value)) {
+         rejectUnsafeUnquotedValue(value, raw);
       }
       Literal literal = candidateLiteral(value, true);
       if (literal == null) {
@@ -931,6 +926,95 @@ public final class ApiAssertionMapper {
             "approved body value is not an explicit literal: " + raw);
       }
       return literal;
+   }
+
+   /**
+    * Restricted deterministic unquoted grammar: plain exact words such as {@code not found},
+    * URL/template/secret-shaped approved tokens and scalar literals remain valid, while
+    * connectors, comparison operators and combined prose require explicit quotes.
+    */
+   private static void rejectUnsafeUnquotedValue(String value, String raw) {
+      if (value.isEmpty()) {
+         throw new IllegalArgumentException("approved body value is empty: " + raw);
+      }
+      for (int index = 0; index < value.length(); index++) {
+         if (UNQUOTED_UNSAFE_SYMBOLS.indexOf(value.charAt(index)) >= 0) {
+            throw new IllegalArgumentException(
+               "approved body value contains an unsupported connector/operator symbol and "
+                  + "requires quotes: " + raw);
+         }
+      }
+      for (String phrase : UNQUOTED_UNSAFE_PHRASES) {
+         if (value.contains(phrase)) {
+            throw new IllegalArgumentException(
+               "approved body value contains unsupported combined/comparison prose and "
+                  + "requires quotes: " + raw);
+         }
+      }
+      if (value.contains("和") || value.contains("非")) {
+         throw new IllegalArgumentException(
+            "approved body value contains an unsupported connector/negation token and "
+               + "requires quotes: " + raw);
+      }
+      for (String token : value.split("\\s+")) {
+         String word = token.toLowerCase(Locale.ROOT)
+            .replaceAll("^[^a-z0-9]+", "").replaceAll("[^a-z0-9]+$", "");
+         if (UNQUOTED_UNSAFE_WORDS.contains(word)) {
+            throw new IllegalArgumentException(
+               "approved body value contains an unsupported comparison/connector token and "
+                  + "requires quotes: " + raw);
+         }
+      }
+   }
+
+   private static boolean isQuotedOrJsonLiteral(String value) {
+      if (value.length() >= 2
+         && ((value.startsWith("'") && value.endsWith("'"))
+            || (value.startsWith("\"") && value.endsWith("\"")))) {
+         return true;
+      }
+      return (value.startsWith("{") && value.endsWith("}"))
+         || (value.startsWith("[") && value.endsWith("]"));
+   }
+
+   /** Removes a trailing comment outside quotes; {@code #} inside a quoted literal is kept. */
+   private static String stripTrailingComment(String raw) {
+      if (raw == null || raw.isEmpty()) {
+         return "";
+      }
+      char quote = 0;
+      boolean escape = false;
+      for (int index = 0; index < raw.length(); index++) {
+         char value = raw.charAt(index);
+         if (quote != 0) {
+            if (escape) {
+               escape = false;
+            } else if (value == '\\') {
+               escape = true;
+            } else if (value == quote) {
+               quote = 0;
+            }
+            continue;
+         }
+         if (value == '\'' || value == '"') {
+            quote = value;
+            continue;
+         }
+         if (value == '#') {
+            return raw.substring(0, index).trim();
+         }
+      }
+      return raw.trim();
+   }
+
+   /** True only for a parsed response body equality-assertion step; used for mask eligibility. */
+   static boolean isResponseBodyAssertionStep(Step step) {
+      if (step == null) {
+         return false;
+      }
+      String keyword = step.getKeyword() == null ? "" : step.getKeyword();
+      String text = step.getText() == null ? "" : step.getText();
+      return STEP_MATCH_BODY.matcher((keyword + " " + text).trim()).matches();
    }
 
    /**

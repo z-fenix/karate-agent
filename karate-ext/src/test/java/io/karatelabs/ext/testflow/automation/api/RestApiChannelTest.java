@@ -471,6 +471,70 @@ public class RestApiChannelTest {
          .passed());
    }
 
+   @Test
+   public void responseLookingLineInsideADocstringIsFullyScannedAndRejected() throws Exception {
+      String source = ApiFixtures.approvedFeature().text().replace(
+         "    * method get\n",
+         "    * method get\n"
+            + "      \"\"\"\n"
+            + "      * match response.id == '" + ApiFixtures.RAW_SECRET + "'\n"
+            + "      \"\"\"\n");
+      List<io.karatelabs.ext.testflow.core.ValidationIssue> issues =
+         RestApiChannel.candidatePolicyIssues(ApiFixtures.approvedCase(),
+            ApiFixtures.channelContext(), ApiFixtures.defaultPolicy(), source);
+      assertTrue(source, issues.toString().contains("source.rawSecret"));
+      FeatureSource parsed = FeatureSource.of(source);
+      assertTrue("the docstring source must parse as a feature", parsed.feature() != null);
+      assertTrue("the response-looking line must be docstring content, not a step",
+         parsed.feature().getSections().get(0).getScenario().getSteps().get(0)
+            .getDocString().contains(ApiFixtures.RAW_SECRET));
+
+      ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+         temp.newFolder("docstring-secret").toPath());
+      assertThrows(SecurityException.class, () -> new RestApiChannel().author(
+         withFeatureAsset(fixture.context(), source)));
+      assertEquals(List.of(), ApiFixtures.fileNames(
+         fixture.workspace().root().resolve("automation/features")));
+   }
+
+   @Test
+   public void responseLookingLineInsideAFeatureDescriptionIsFullyScannedAndRejected()
+      throws Exception {
+      String source = ApiFixtures.approvedFeature().text().replace(
+         "Feature: USR-001 approved REST scenario\n",
+         "Feature: USR-001 approved REST scenario\n"
+            + "  * match response.id == '" + ApiFixtures.RAW_SECRET + "'\n");
+      List<io.karatelabs.ext.testflow.core.ValidationIssue> issues =
+         RestApiChannel.candidatePolicyIssues(ApiFixtures.approvedCase(),
+            ApiFixtures.channelContext(), ApiFixtures.defaultPolicy(), source);
+      assertTrue(source, issues.toString().contains("source.rawSecret"));
+      FeatureSource parsed = FeatureSource.of(source);
+      assertTrue("the description source must parse as a feature", parsed.feature() != null);
+      assertTrue("the response-looking line must be feature description text, not a step",
+         parsed.feature().getDescription() != null
+            && parsed.feature().getDescription().contains(ApiFixtures.RAW_SECRET));
+
+      ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+         temp.newFolder("description-secret").toPath());
+      assertThrows(SecurityException.class, () -> new RestApiChannel().author(
+         withFeatureAsset(fixture.context(), source)));
+      assertEquals(List.of(), ApiFixtures.fileNames(
+         fixture.workspace().root().resolve("automation/features")));
+   }
+
+   @Test
+   public void benignTrailingCommentAfterAResponseAssertionIsAccepted() {
+      String source = ApiFixtures.approvedFeature().text().replace(
+         "match response.id == 'USR-001'",
+         "match response.id == 'USR-001' # approved user id");
+      List<io.karatelabs.ext.testflow.core.ValidationIssue> issues =
+         RestApiChannel.candidatePolicyIssues(ApiFixtures.approvedCase(),
+            ApiFixtures.channelContext(), ApiFixtures.defaultPolicy(), source);
+      assertTrue(issues.toString(), issues.isEmpty());
+      assertTrue(new ApiTechnicalReviewGate()
+         .review(ApiFixtures.approvedCase(), FeatureSource.of(source)).passed());
+   }
+
    private AuthoringContext withFeatureAsset(AuthoringContext context, String feature) {
       Map<String, Object> assets = new LinkedHashMap<>(context.channelContext().protocolAssets());
       assets.put(ApiFixtures.FEATURE_ASSET, feature);

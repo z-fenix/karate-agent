@@ -22,6 +22,10 @@ import io.karatelabs.ext.testflow.core.ValidationIssue;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.design.CanonicalCaseValidator;
+import io.karatelabs.gherkin.Feature;
+import io.karatelabs.gherkin.FeatureSection;
+import io.karatelabs.gherkin.Scenario;
+import io.karatelabs.gherkin.Step;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -404,13 +408,14 @@ public final class RestApiChannel implements AutomationChannel {
                                                       CaseApprovalRequest.ExecutionPolicy policy,
                                                       String source) {
       List<ValidationIssue> issues = new ArrayList<>();
-      if (containsNonResponseRawSecret(source)) {
+      FeatureSource candidateSource = FeatureSource.of(source);
+      if (containsNonResponseRawSecret(source, candidateSource.feature())) {
          issues.add(ValidationIssue.of("source.rawSecret",
             "the candidate source contains a recognized raw secret outside approved response "
                + "assertion literals; use a secret:// reference"));
       }
       ApiAssertionMapper.Inspection inspection = new ApiAssertionMapper().inspect(testCase,
-         FeatureSource.of(source));
+         candidateSource);
       for (ApiAssertionMapper.ScenarioFacts facts : inspection.scenarios()) {
          if (facts.unresolvedPath()) {
             issues.add(ValidationIssue.of("request.path.unresolved",
@@ -459,13 +464,21 @@ public final class RestApiChannel implements AutomationChannel {
    }
 
    /**
-    * Scans all source regions except the literal value of a parsed response-assertion step.
-    * Comments, feature/scenario names, tags, request steps and other text are never masked.
+    * Scans all source regions except the exact literal token of a parsed response-assertion step.
+    * Mask eligibility comes only from parsed Feature/Scenario/Step line identities, never from a
+    * raw-line prefix: a response-looking line inside a docstring, feature description or comment
+    * is not an assertion and is fully scanned.
     */
-   private static boolean containsNonResponseRawSecret(String source) {
-      for (String line : source.split("\\R", -1)) {
-         Matcher response = RESPONSE_ASSERTION_PREFIX.matcher(line);
-         if (!response.matches()) {
+   private static boolean containsNonResponseRawSecret(String source, Feature feature) {
+      Set<Integer> assertionLines = responseAssertionLines(feature);
+      String[] lines = source.split("\\R", -1);
+      for (int index = 0; index < lines.length; index++) {
+         String line = lines[index];
+         Matcher response = null;
+         if (assertionLines.contains(index + 1)) {
+            response = RESPONSE_ASSERTION_PREFIX.matcher(line);
+         }
+         if (response == null || !response.matches()) {
             if (ChannelContext.containsRawSecret(line)) {
                return true;
             }
@@ -481,6 +494,30 @@ public final class RestApiChannel implements AutomationChannel {
          }
       }
       return false;
+   }
+
+   /** 1-based source lines of real parsed response body equality-assertion steps. */
+   private static Set<Integer> responseAssertionLines(Feature feature) {
+      Set<Integer> lines = new LinkedHashSet<>();
+      if (feature == null || feature.getSections() == null) {
+         return lines;
+      }
+      for (FeatureSection section : feature.getSections()) {
+         if (section == null || section.isOutline()) {
+            continue;
+         }
+         Scenario scenario = section.getScenario();
+         if (scenario == null || scenario.getSteps() == null) {
+            continue;
+         }
+         for (Step step : scenario.getSteps()) {
+            if (step != null && step.getLine() > 0
+               && ApiAssertionMapper.isResponseBodyAssertionStep(step)) {
+               lines.add(step.getLine());
+            }
+         }
+      }
+      return lines;
    }
 
    /** End offset of the exact response literal token so only that token is masked. */

@@ -462,6 +462,104 @@ public class ApiAssertionMapperTest {
          codes(result.issues()).contains("approved.expectation.unparseable"));
    }
 
+   @Test
+   public void unsupportedUnquotedCombinedBodyClausesAreRejectedInsteadOfCollapsed() {
+      for (String clause : List.of(
+         "body.id USR-001 and name 等于 alice",
+         "body.id USR-001，name 等于 alice",
+         "body.id USR-001 以及 name 等于 alice",
+         "body.id USR-001 和 name 等于 alice",
+         "body.id USR-001 、 name 等于 alice",
+         "body.id USR-001 & name 等于 alice",
+         "body.id USR-001 且 name is alice")) {
+         io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+            ApiFixtures.caseWithAssertionPlanClause(clause);
+         TechnicalReviewResult result = new ApiTechnicalReviewGate()
+            .review(testCase, ApiFixtures.approvedFeature());
+         assertFalse("combined unquoted clause must not collapse: " + clause,
+            result.passed());
+         assertTrue(clause, codes(result.issues()).toString()
+            .contains("approved.expectation.unparseable"));
+      }
+   }
+
+   @Test
+   public void negativeAndComparisonBodyProseIsRejectedForClarification() {
+      for (String clause : List.of(
+         "body.message is not WRONG",
+         "body.message cannot be WRONG",
+         "body.message must not be WRONG",
+         "body.message 非 WRONG",
+         "body.message != WRONG",
+         "body.message <> WRONG",
+         "body.message < WRONG",
+         "body.message > WRONG",
+         "body.message <= WRONG",
+         "body.message >= WRONG",
+         "body.message ≠ WRONG",
+         "body.message is WRONG",
+         "body.message equals WRONG",
+         "body.message should be WRONG",
+         "body.message does not equal WRONG")) {
+         io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+            ApiFixtures.caseWithAssertionPlanClause(clause);
+         TechnicalReviewResult result = new ApiTechnicalReviewGate()
+            .review(testCase, ApiFixtures.approvedFeature());
+         assertFalse("negative/comparison prose must not be a literal: " + clause,
+            result.passed());
+         assertTrue(clause, codes(result.issues()).toString()
+            .contains("approved.expectation.unparseable"));
+      }
+   }
+
+   @Test
+   public void quotedJsonAndPlainNotBodyValuesRemainValidExactLiterals() {
+      io.karatelabs.ext.testflow.design.CanonicalCase quoted =
+         ApiFixtures.caseWithAssertionPlanClause(
+            "body.message 'not found and is <ok>，以及'");
+      String quotedSource = new ApiAssertionMapper().renderFeature(quoted);
+      assertTrue(quotedSource, quotedSource.contains(
+         "match response.message == \"not found and is <ok>，以及\""));
+      assertTrue(quotedSource, new ApiTechnicalReviewGate()
+         .review(quoted, FeatureSource.of(quotedSource)).passed());
+
+      io.karatelabs.ext.testflow.design.CanonicalCase json =
+         ApiFixtures.caseWithAssertionPlanClause(
+            "body.meta {\"note\":\"a and b，以及 not\"}");
+      String jsonSource = new ApiAssertionMapper().renderFeature(json);
+      assertTrue(jsonSource, jsonSource.contains(
+         "\"note\":\"a and b，以及 not\""));
+      assertTrue(jsonSource, new ApiTechnicalReviewGate()
+         .review(json, FeatureSource.of(jsonSource)).passed());
+
+      io.karatelabs.ext.testflow.design.CanonicalCase plain =
+         ApiFixtures.caseWithNotLiteralBodyMessage();
+      String plainSource = new ApiAssertionMapper().renderFeature(plain);
+      assertTrue(plainSource, plainSource.contains("\"not found\""));
+      assertTrue(plainSource, new ApiTechnicalReviewGate()
+         .review(plain, FeatureSource.of(plainSource)).passed());
+   }
+
+   @Test
+   public void samePositiveEqualityOperatorsWorkInFirstAndSubsequentClauses() {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+         ApiFixtures.caseWithAssertionPlanClause(
+            "body.id 等于 USR-001 且 name 是 alice");
+      String generated = new ApiAssertionMapper().renderFeature(testCase);
+
+      assertTrue(generated, generated.contains("match response.id == \"USR-001\""));
+      assertTrue(generated, generated.contains("match response.name == \"alice\""));
+      assertTrue(generated, new ApiTechnicalReviewGate()
+         .review(testCase, FeatureSource.of(generated)).passed());
+
+      io.karatelabs.ext.testflow.design.CanonicalCase equalsOperators =
+         ApiFixtures.caseWithAssertionPlanClause(
+            "body.id = USR-001 且 name = alice");
+      String equalsSource = new ApiAssertionMapper().renderFeature(equalsOperators);
+      assertTrue(equalsSource, equalsSource.contains("match response.id == \"USR-001\""));
+      assertTrue(equalsSource, equalsSource.contains("match response.name == \"alice\""));
+   }
+
    private static Set<String> codes(List<ValidationIssue> issues) {
       Set<String> codes = new TreeSet<>();
       for (ValidationIssue issue : issues) {
