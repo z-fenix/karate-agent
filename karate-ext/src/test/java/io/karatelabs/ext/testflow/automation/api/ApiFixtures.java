@@ -167,12 +167,15 @@ public final class ApiFixtures {
             CRITERION_1, CRITERION_2));
    }
 
-   /** Explicit literal value containing negation words must remain a valid body oracle. */
+   /**
+    * Explicit quoted literal value containing negation words must remain a valid body oracle.
+    * Unquoted multiword prose is no longer a literal under the restricted token grammar.
+    */
    public static CanonicalCase caseWithNotLiteralBodyMessage() {
       return withTexts(approvedCase(), approvedCase().expectedResult(),
          approvedCase().steps(),
          List.of(METHOD_PATH, "request body " + REQUEST_BODY, "status 200", "business.code 0",
-            "body.id USR-001", "body.name alice", "body.message not found",
+            "body.id USR-001", "body.name alice", "body.message \"not found\"",
             CRITERION_1, CRITERION_2));
    }
 

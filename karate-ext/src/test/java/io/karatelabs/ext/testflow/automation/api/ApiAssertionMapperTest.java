@@ -309,16 +309,16 @@ public class ApiAssertionMapperTest {
    }
 
    @Test
-   public void explicitLiteralContainingNegationWordsRemainsAValidOracle() {
+   public void quotedLiteralContainingNegationWordsRemainsAValidOracle() {
       io.karatelabs.ext.testflow.design.CanonicalCase testCase =
          ApiFixtures.caseWithNotLiteralBodyMessage();
       String generated;
       try {
          generated = new ApiAssertionMapper().renderFeature(testCase);
       } catch (RuntimeException e) {
-         throw new AssertionError("an explicit literal must not be scanned for negation: " + e, e);
+         throw new AssertionError("an explicit quoted literal must remain a valid oracle: " + e, e);
       }
-      assertTrue(generated, generated.contains("not found"));
+      assertTrue(generated, generated.contains("\"not found\""));
       TechnicalReviewResult result = new ApiTechnicalReviewGate()
          .review(testCase, FeatureSource.of(generated));
       assertTrue(result.issues().toString(), result.passed());
@@ -513,7 +513,7 @@ public class ApiAssertionMapperTest {
    }
 
    @Test
-   public void quotedJsonAndPlainNotBodyValuesRemainValidExactLiterals() {
+   public void quotedJsonAndQuotedNotBodyValuesRemainValidExactLiterals() {
       io.karatelabs.ext.testflow.design.CanonicalCase quoted =
          ApiFixtures.caseWithAssertionPlanClause(
             "body.message 'not found and is <ok>，以及'");
@@ -558,6 +558,112 @@ public class ApiAssertionMapperTest {
       String equalsSource = new ApiAssertionMapper().renderFeature(equalsOperators);
       assertTrue(equalsSource, equalsSource.contains("match response.id == \"USR-001\""));
       assertTrue(equalsSource, equalsSource.contains("match response.name == \"alice\""));
+   }
+
+   @Test
+   public void unquotedValuesAreOnlyScalarsOrOneAsciiSafeToken() {
+      for (String clause : List.of(
+         "body.message not found",
+         "body.message 用户不存在",
+         "body.message less than WRONG",
+         "body.message contains WRONG",
+         "body.message starts with WRONG",
+         "body.message isn't WRONG",
+         "body.message doesn't WRONG",
+         "body.message never WRONG",
+         "body.message 不应为 WRONG",
+         "body.message 不得为 WRONG",
+         "body.message is WRONG",
+         "body.message equals WRONG")) {
+         assertUnparseable("unquoted prose must require quotes: " + clause, clause);
+      }
+   }
+
+   @Test
+   public void unsupportedBodyValueFormsFailIdenticallyInFirstAndSubsequentClauses() {
+      for (String value : List.of(
+         "less than WRONG",
+         "contains WRONG",
+         "starts with WRONG",
+         "isn't WRONG",
+         "doesn't WRONG",
+         "never WRONG",
+         "不应为 WRONG",
+         "不得为 WRONG",
+         "非 WRONG",
+         "not found",
+         "用户不存在",
+         "is WRONG",
+         "equals WRONG")) {
+         assertUnparseable("unsupported first clause must fail: " + value,
+            "body.message " + value);
+         assertUnparseable("unsupported subsequent clause must fail: " + value,
+            "body.id USR-001 且 name " + value);
+      }
+   }
+
+   @Test
+   public void duplicateEqualityOperatorsAndMalformedQuotesAreRejectedStructurally() {
+      for (String clause : List.of(
+         "body.message 等于 等于 USR-001",
+         "body.message == == USR-001",
+         "body.message = = USR-001",
+         "body.id USR-001 且 name 等于 等于 alice",
+         "body.id USR-001 且 name 为 = alice",
+         "body.message 'not found",
+         "body.message \"not found",
+         "body.message not found'",
+         "body.message USR-001\"",
+         "body.message 'not found\"")) {
+         assertUnparseable("malformed or duplicate operator clause must fail: " + clause,
+            clause);
+      }
+   }
+
+   @Test
+   public void quotedComplexValuesAndAsciiSafeTokensRemainExactOracles() {
+      io.karatelabs.ext.testflow.design.CanonicalCase nonAscii =
+         ApiFixtures.caseWithAssertionPlanClause("body.message \"用户 不存在\"");
+      String nonAsciiSource = new ApiAssertionMapper().renderFeature(nonAscii);
+      assertTrue(nonAsciiSource,
+         nonAsciiSource.contains("match response.message == \"用户 不存在\""));
+      assertTrue(nonAsciiSource, new ApiTechnicalReviewGate()
+         .review(nonAscii, FeatureSource.of(nonAsciiSource)).passed());
+
+      io.karatelabs.ext.testflow.design.CanonicalCase fragment =
+         ApiFixtures.caseWithAssertionPlanClause(
+            "body.url \"https://cdn.example.test/avatar#frag\"");
+      String fragmentSource = new ApiAssertionMapper().renderFeature(fragment);
+      assertTrue(fragmentSource, fragmentSource.contains(
+         "match response.url == \"https://cdn.example.test/avatar#frag\""));
+      assertTrue(fragmentSource, new ApiTechnicalReviewGate()
+         .review(fragment, FeatureSource.of(fragmentSource)).passed());
+
+      io.karatelabs.ext.testflow.design.CanonicalCase hash =
+         ApiFixtures.caseWithAssertionPlanClause("body.message \"# not a comment\"");
+      String hashSource = new ApiAssertionMapper().renderFeature(hash);
+      assertTrue(hashSource,
+         hashSource.contains("match response.message == \"# not a comment\""));
+      assertTrue(hashSource, new ApiTechnicalReviewGate()
+         .review(hash, FeatureSource.of(hashSource)).passed());
+
+      io.karatelabs.ext.testflow.design.CanonicalCase token =
+         ApiFixtures.caseWithAssertionPlanClause("body.template ${user-id}");
+      String tokenSource = new ApiAssertionMapper().renderFeature(token);
+      assertTrue(tokenSource,
+         tokenSource.contains("match response.template == \"${user-id}\""));
+      assertTrue(tokenSource, new ApiTechnicalReviewGate()
+         .review(token, FeatureSource.of(tokenSource)).passed());
+   }
+
+   private static void assertUnparseable(String message, String clause) {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+         ApiFixtures.caseWithAssertionPlanClause(clause);
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(testCase, ApiFixtures.approvedFeature());
+      assertFalse(message, result.passed());
+      assertTrue(message + " issues=" + codes(result.issues()),
+         codes(result.issues()).contains("approved.expectation.unparseable"));
    }
 
    private static Set<String> codes(List<ValidationIssue> issues) {

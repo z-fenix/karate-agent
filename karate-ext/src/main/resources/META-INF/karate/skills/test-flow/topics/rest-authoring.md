@@ -42,7 +42,13 @@ The saved feature must contain all of the approved evidence:
 
 A status-only, happy-path or body-less source is a **weak** assertion and cannot pass technical
 review. The approved `assertionPlan` must use complete positive clauses; negated or unstructured
-prose is rejected for clarification rather than guessed. `sourceDigest` must be the exact SHA-256
+prose is rejected for clarification rather than guessed. Unquoted approved body values are limited
+to numbers, booleans, `null` or one ASCII-safe token matching `[A-Za-z0-9_./:@${}-]+`. Any value
+containing whitespace, Chinese or other non-ASCII text, quotes, connectors or operators must be a
+properly closed quoted string (for example `body.message "not found"`) or valid JSON; malformed or
+unbalanced quotes and repeated equality operators are rejected. Trailing `#` comments are accepted
+after any supported step when preceded by whitespace, while URL fragments and quoted `#` values are
+preserved. `sourceDigest` must be the exact SHA-256
 of the final saved bytes; the manifest, the review artifact and the saved source must all agree.
 
 ## Stable ids and leaf criterion anchors

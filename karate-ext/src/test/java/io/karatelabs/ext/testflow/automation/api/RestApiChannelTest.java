@@ -460,14 +460,41 @@ public class RestApiChannelTest {
          ApiFixtures.approvedCase().steps(),
          List.of("GET /api/users/USR-001", "request body {\"name\":\"alice\"}",
             "status 200", "business.code 0", "body.id USR-001", "body.name alice",
-            "body.message not found # ok", ApiFixtures.CRITERION_1, ApiFixtures.CRITERION_2));
+            "body.message \"not found # ok\"", ApiFixtures.CRITERION_1,
+            ApiFixtures.CRITERION_2));
       String source = new ApiAssertionMapper().renderFeature(testCase);
+      assertTrue(source, source.contains("match response.message == \"not found # ok\""));
 
       List<io.karatelabs.ext.testflow.core.ValidationIssue> issues =
          RestApiChannel.candidatePolicyIssues(testCase, ApiFixtures.channelContext(),
             ApiFixtures.defaultPolicy(), source);
       assertTrue(issues.toString(), issues.isEmpty());
-      assertTrue(new ApiTechnicalReviewGate().review(testCase, FeatureSource.of(source))
+      assertTrue(source, new ApiTechnicalReviewGate().review(testCase, FeatureSource.of(source))
+         .passed());
+   }
+
+   @Test
+   public void methodUrlStatusAndBusinessTrailingCommentsAreStrippedOutsideQuotes()
+      throws Exception {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase = ApiFixtures.withTexts(
+         ApiFixtures.approvedCase(),
+         "1. 响应状态 200\n2. 业务码 0\n3. 响应体 id 等于 USR-001\n4. 响应体 name 等于 alice",
+         "GET /api/users/USR-001#frag\nrequest body {\"name\":\"alice\"}",
+         List.of("GET /api/users/USR-001#frag", "request body {\"name\":\"alice\"}",
+            "status 200", "business.code 0", "body.id USR-001", "body.name alice",
+            ApiFixtures.CRITERION_1, ApiFixtures.CRITERION_2));
+      String source = ApiFixtures.approvedFeature().text()
+         .replace("* method get", "* method get # approved method")
+         .replace("* url '/api/users/USR-001'",
+            "* url '/api/users/USR-001#frag' # approved url")
+         .replace("* status 200", "* status 200 # approved status")
+         .replace("* match response.code == 0",
+            "* match response.code == 0 # approved business code");
+      List<io.karatelabs.ext.testflow.core.ValidationIssue> issues =
+         RestApiChannel.candidatePolicyIssues(testCase, ApiFixtures.channelContext(),
+            ApiFixtures.defaultPolicy(), source);
+      assertTrue(issues.toString(), issues.isEmpty());
+      assertTrue(source, new ApiTechnicalReviewGate().review(testCase, FeatureSource.of(source))
          .passed());
    }
 

@@ -54,17 +54,15 @@ public final class ApiAssertionMapper {
          + "\\s*(.*)$");
    /** One restricted positive equality-operator set, used by first and subsequent clauses. */
    private static final List<String> EQUALITY_OPERATORS = List.of("==", "=", "等于", "为", "是");
-   private static final String EQUALITY_OPERATOR_REGEX =
-      String.join("|", EQUALITY_OPERATORS);
-   private static final Pattern BODY_SUBSEQUENT = Pattern.compile(
-      "(?i)^([A-Za-z_][A-Za-z0-9_]*)\\s*(?:" + EQUALITY_OPERATOR_REGEX + ")\\s*(.+)$");
-   /** Unquoted values must be one exact literal; these symbols imply combined/comparison prose. */
-   private static final String UNQUOTED_UNSAFE_SYMBOLS = "=<>!≠,，;；、&|";
-   private static final List<String> UNQUOTED_UNSAFE_PHRASES =
-      List.of("不等于", "不为", "不是", "以及");
-   /** Comparison/connector words that cannot occur inside an unquoted exact literal. */
-   private static final Set<String> UNQUOTED_UNSAFE_WORDS = Set.of(
-      "and", "or", "is", "equals", "equal", "should", "must", "cannot", "can't", "does");
+   private static final Pattern BODY_SUBSEQUENT_FIELD =
+      Pattern.compile("^([A-Za-z_][A-Za-z0-9_]*)(.*)$");
+   /**
+    * The complete positive unquoted-literal grammar: numeric/boolean/null scalars or exactly one
+    * ASCII-safe token. Any whitespace, non-ASCII text, quotes, connector or operator requires a
+    * properly closed quoted string or valid JSON value.
+    */
+   private static final Pattern UNQUOTED_TOKEN =
+      Pattern.compile("[A-Za-z0-9_./:@${}-]+");
    private static final Pattern STEP_METHOD = Pattern.compile("(?i)^method\\s+(\\S+)\\s*$");
    private static final Pattern STEP_PATH = Pattern.compile("(?i)^(?:url|path)\\s+(.+)$");
    private static final Pattern STEP_REQUEST = Pattern.compile("(?i)^request\\b(.*)$");
@@ -334,7 +332,7 @@ public final class ApiAssertionMapper {
             throw new IllegalArgumentException("approved body clause is empty");
          }
          if (index == 0) {
-            addBodyValue(field, stripBodyOperator(clause), bodyValues);
+            addBodyValue(field, bodyClauseValue(clause), bodyValues);
             continue;
          }
          Matcher nested = BODY_PREFIX.matcher(clause);
@@ -342,24 +340,62 @@ public final class ApiAssertionMapper {
             parseBodyClauses(nested.group(1), nested.group(2), bodyValues);
             continue;
          }
-         Matcher subsequent = BODY_SUBSEQUENT.matcher(clause);
-         if (subsequent.matches()) {
-            addBodyValue(subsequent.group(1), subsequent.group(2).trim(), bodyValues);
-            continue;
+         Matcher subsequent = BODY_SUBSEQUENT_FIELD.matcher(clause);
+         if (!subsequent.matches()) {
+            throw new IllegalArgumentException(
+               "unrecognized approved body sub-clause: " + clause);
          }
-         throw new IllegalArgumentException(
-            "unrecognized approved body sub-clause: " + clause);
+         String rest = subsequent.group(2);
+         if (rest.isEmpty()) {
+            throw new IllegalArgumentException(
+               "approved body sub-clause has no value for field " + subsequent.group(1));
+         }
+         String value;
+         if (startsWithEqualityOperator(rest)) {
+            value = bodyClauseValue(rest);
+         } else if (Character.isWhitespace(rest.charAt(0))) {
+            value = bodyClauseValue(rest.trim());
+         } else {
+            throw new IllegalArgumentException(
+               "unrecognized approved body sub-clause: " + clause);
+         }
+         addBodyValue(subsequent.group(1), value, bodyValues);
       }
    }
 
-   private static String stripBodyOperator(String clause) {
+   /**
+    * Applies the same optional equality-operator rule to the first and every subsequent clause.
+    * A leftover or repeated operator is rejected structurally, never folded into the literal.
+    */
+   private static String bodyClauseValue(String clause) {
       String value = clause.trim();
+      if (value.isEmpty()) {
+         throw new IllegalArgumentException("approved body clause has no value");
+      }
       for (String operator : EQUALITY_OPERATORS) {
          if (value.startsWith(operator)) {
-            return value.substring(operator.length()).trim();
+            String remainder = value.substring(operator.length()).trim();
+            if (remainder.isEmpty()) {
+               throw new IllegalArgumentException(
+                  "approved body clause has no value after the equality operator: " + clause);
+            }
+            if (startsWithEqualityOperator(remainder)) {
+               throw new IllegalArgumentException(
+                  "approved body clause repeats an equality operator: " + clause);
+            }
+            return remainder;
          }
       }
       return value;
+   }
+
+   private static boolean startsWithEqualityOperator(String value) {
+      for (String operator : EQUALITY_OPERATORS) {
+         if (value.startsWith(operator)) {
+            return true;
+         }
+      }
+      return false;
    }
 
    /** Splits on explicit connectors outside quotes/JSON so literals are never truncated. */
@@ -593,6 +629,7 @@ public final class ApiAssertionMapper {
          String bodyText = step.getText() == null ? "" : step.getText();
          String text = (keyword + " " + bodyText).trim()
             .replaceFirst("(?i)^(Given|When|Then|And|But)\\s+", "");
+         text = stripTrailingComment(text);
          if (text.isEmpty()) {
             continue;
          }
@@ -646,7 +683,7 @@ public final class ApiAssertionMapper {
          }
          Matcher code = STEP_MATCH_BUSINESS.matcher(text);
          if (code.matches()) {
-            Literal literal = candidateLiteral(stripTrailingComment(code.group(1)), false);
+            Literal literal = candidateLiteral(code.group(1), false);
             if (literal == null) {
                issues.add(ValidationIssue.of("expectation.businessCode.unparseable",
                   "business-code assertion is not a literal: " + text));
@@ -663,7 +700,7 @@ public final class ApiAssertionMapper {
          Matcher body = STEP_MATCH_BODY.matcher(text);
          if (body.matches()) {
             String field = body.group(1);
-            Literal literal = candidateLiteral(stripTrailingComment(body.group(2)), false);
+            Literal literal = candidateLiteral(body.group(2), false);
             if (literal == null) {
                issues.add(ValidationIssue.of("expectation.body.unparseable",
                   "body assertion is not an explicit literal: " + text));
@@ -915,12 +952,39 @@ public final class ApiAssertionMapper {
       return literal.canonical();
    }
 
+   /**
+    * Applies the restricted literal grammar. Quoted strings and JSON values may contain arbitrary
+    * exact text; unquoted values must be one numeric/boolean/null scalar or one ASCII-safe token.
+    * Malformed, unbalanced or mismatched quotes are rejected structurally, never accepted as a
+    * plain literal.
+    */
    private static Literal approvedLiteral(String raw) {
       String value = cleanValue(raw);
-      if (!isQuotedOrJsonLiteral(value)) {
-         rejectUnsafeUnquotedValue(value, raw);
+      if (value.isEmpty()) {
+         throw new IllegalArgumentException("approved body value is empty: " + raw);
       }
-      Literal literal = candidateLiteral(value, true);
+      Literal literal;
+      if (value.startsWith("'") || value.startsWith("\"")) {
+         char quote = value.charAt(0);
+         if (!isClosedQuoted(value, quote)) {
+            throw new IllegalArgumentException(
+               "approved body value has unbalanced or mismatched quotes: " + raw);
+         }
+         literal = candidateLiteral(value, true);
+      } else if (value.startsWith("{") || value.startsWith("[")) {
+         literal = candidateLiteral(value, true);
+      } else {
+         if (value.indexOf('\'') >= 0 || value.indexOf('"') >= 0) {
+            throw new IllegalArgumentException(
+               "approved body value has unbalanced or mismatched quotes: " + raw);
+         }
+         if (!UNQUOTED_TOKEN.matcher(value).matches()) {
+            throw new IllegalArgumentException(
+               "approved body value must be quoted (only numbers, booleans, null or one "
+                  + "ASCII-safe token may be unquoted): " + raw);
+         }
+         literal = candidateLiteral(value, true);
+      }
       if (literal == null) {
          throw new IllegalArgumentException(
             "approved body value is not an explicit literal: " + raw);
@@ -929,55 +993,29 @@ public final class ApiAssertionMapper {
    }
 
    /**
-    * Restricted deterministic unquoted grammar: plain exact words such as {@code not found},
-    * URL/template/secret-shaped approved tokens and scalar literals remain valid, while
-    * connectors, comparison operators and combined prose require explicit quotes.
+    * True only when {@code value} starts with {@code quote} and its one closing quote is the final
+    * character. Escaped quotes are ignored.
     */
-   private static void rejectUnsafeUnquotedValue(String value, String raw) {
-      if (value.isEmpty()) {
-         throw new IllegalArgumentException("approved body value is empty: " + raw);
-      }
-      for (int index = 0; index < value.length(); index++) {
-         if (UNQUOTED_UNSAFE_SYMBOLS.indexOf(value.charAt(index)) >= 0) {
-            throw new IllegalArgumentException(
-               "approved body value contains an unsupported connector/operator symbol and "
-                  + "requires quotes: " + raw);
+   private static boolean isClosedQuoted(String value, char quote) {
+      boolean escape = false;
+      for (int index = 1; index < value.length(); index++) {
+         char current = value.charAt(index);
+         if (escape) {
+            escape = false;
+         } else if (current == '\\') {
+            escape = true;
+         } else if (current == quote) {
+            return index == value.length() - 1;
          }
       }
-      for (String phrase : UNQUOTED_UNSAFE_PHRASES) {
-         if (value.contains(phrase)) {
-            throw new IllegalArgumentException(
-               "approved body value contains unsupported combined/comparison prose and "
-                  + "requires quotes: " + raw);
-         }
-      }
-      if (value.contains("和") || value.contains("非")) {
-         throw new IllegalArgumentException(
-            "approved body value contains an unsupported connector/negation token and "
-               + "requires quotes: " + raw);
-      }
-      for (String token : value.split("\\s+")) {
-         String word = token.toLowerCase(Locale.ROOT)
-            .replaceAll("^[^a-z0-9]+", "").replaceAll("[^a-z0-9]+$", "");
-         if (UNQUOTED_UNSAFE_WORDS.contains(word)) {
-            throw new IllegalArgumentException(
-               "approved body value contains an unsupported comparison/connector token and "
-                  + "requires quotes: " + raw);
-         }
-      }
+      return false;
    }
 
-   private static boolean isQuotedOrJsonLiteral(String value) {
-      if (value.length() >= 2
-         && ((value.startsWith("'") && value.endsWith("'"))
-            || (value.startsWith("\"") && value.endsWith("\"")))) {
-         return true;
-      }
-      return (value.startsWith("{") && value.endsWith("}"))
-         || (value.startsWith("[") && value.endsWith("]"));
-   }
-
-   /** Removes a trailing comment outside quotes; {@code #} inside a quoted literal is kept. */
+   /**
+    * Removes a trailing comment outside quotes. {@code #} starts a comment only at the beginning
+    * of the text or when preceded by whitespace, so URL fragments ({@code /path#frag}) and
+    * {@code #} inside a quoted literal survive unchanged.
+    */
    private static String stripTrailingComment(String raw) {
       if (raw == null || raw.isEmpty()) {
          return "";
@@ -1000,7 +1038,8 @@ public final class ApiAssertionMapper {
             quote = value;
             continue;
          }
-         if (value == '#') {
+         if (value == '#'
+            && (index == 0 || Character.isWhitespace(raw.charAt(index - 1)))) {
             return raw.substring(0, index).trim();
          }
       }
