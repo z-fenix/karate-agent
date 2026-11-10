@@ -3,11 +3,15 @@ package io.karatelabs.ext.testflow.design;
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
+import io.karatelabs.ext.testflow.core.ApprovalRequiredException;
 import io.karatelabs.ext.testflow.core.ApprovalService;
+import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.FlowStore;
+import io.karatelabs.ext.testflow.core.TestFlowSnapshot;
 import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.TestFlowStateMachine;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.export.DesignExportRequest;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -780,6 +784,7 @@ public final class DesignFixtures {
       store.update(flow -> machine.transition(flow, TestFlowState.AUDITING));
       writeCanonicalDocument(List.of(candidateCase("TC-CAND-001", MODULE_ORDER,
          "L0 evidence cannot produce formal cases", "TP-GEN-MAIN")), "L0");
+      installDesignBindingAndData(approvals.requirementsApproval(FLOW_ID));
    }
 
    private static void installBase(Path root, boolean reviewOnly) {
@@ -787,8 +792,9 @@ public final class DesignFixtures {
       projectRoot = root.toAbsolutePath().normalize();
       workspace = ApprovalFixtures.workspace();
       approvals = ApprovalFixtures.approvals();
+      ApprovalRecord approval;
       try {
-         approvals.approveRequirements(FLOW_ID,
+         approval = approvals.approveRequirements(FLOW_ID,
             ApprovalFixtures.validRWithDesignEvidence(generalDesignEvidence()));
       } catch (Exception e) {
          throw new IllegalStateException("cannot install case review fixture", e);
@@ -798,13 +804,44 @@ public final class DesignFixtures {
       store.update(flow -> machine.transition(flow, TestFlowState.DESIGNING));
       store.update(flow -> machine.transition(flow, TestFlowState.AUDITING));
       writeCanonicalDocument(generalCases(), "L2");
+      DesignBinding binding = installDesignBindingAndData(approval);
       CaseAudit audit = new CaseAuditService().audit(AuditRequest.of(workspace, true));
       if (!audit.admissible()) {
          throw new IllegalStateException("fixture audit is not admissible: " + audit.toMap());
       }
       store.update(flow -> machine.transition(flow, TestFlowState.AWAITING_CASE_REVIEW));
       if (!reviewOnly) {
-         store.update(flow -> machine.transition(flow, TestFlowState.AWAITING_CASE_APPROVAL));
+         java.util.List<ArtifactRef> exported = new io.karatelabs.ext.testflow.export
+            .DesignExportService().export(io.karatelabs.ext.testflow.export.DesignExportRequest
+               .all(workspace, approval));
+         store.update(flow -> {
+            TestFlowSnapshot next = machine.transition(flow, TestFlowState.AWAITING_CASE_APPROVAL);
+            Map<String, Object> data = new LinkedHashMap<>(next.data());
+            data.put("designExport", io.karatelabs.ext.testflow.export.DesignExportService
+               .exportState(binding, audit, exported));
+            return next.withData(data);
+         });
+      }
+   }
+
+   private static DesignBinding installDesignBindingAndData(ApprovalRecord approval) {
+      if (approval == null) {
+         throw new IllegalStateException("the fixture has no current R approval");
+      }
+      try {
+         byte[] canonical = Files.readAllBytes(workspace.resolve("design/canonical-cases.json"));
+         DesignBinding binding = DesignBinding.create(workspace, approval, "design-fixture",
+            canonical);
+         binding.write(workspace);
+         FlowStore store = new FlowStore(workspace);
+         store.update(flow -> {
+            Map<String, Object> data = new LinkedHashMap<>(flow.data());
+            data.put("designBinding", binding.toMap());
+            return flow.withData(data);
+         });
+         return binding;
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot install the design binding fixture", e);
       }
    }
 
@@ -856,6 +893,11 @@ public final class DesignFixtures {
    }
 
    private static void writeCanonicalDocument(List<CanonicalCase> cases, String level) {
+      writeCanonicalDocument(cases, level, List.of());
+   }
+
+   public static void writeCanonicalDocument(List<CanonicalCase> cases, String level,
+                                             List<Map<String, Object>> analysisRows) {
       ObjectNode document = MAPPER.createObjectNode();
       document.put("schema", CanonicalCaseValidator.SCHEMA);
       document.put("evidenceLevel", level);
@@ -863,8 +905,114 @@ public final class DesignFixtures {
       for (CanonicalCase value : cases) {
          array.add(toNode(value));
       }
+      ArrayNode analysis = document.putArray("analysis");
+      for (Map<String, Object> row : analysisRows) {
+         analysis.add(MAPPER.valueToTree(row));
+      }
       workspace.replaceAtomic("design/canonical-cases.json",
          (MAPPER.writeValueAsString(document) + "\n").getBytes(StandardCharsets.UTF_8));
+   }
+
+   // ---- offline design export fixtures ----
+
+   /**
+    * Installs a real R approval and a current, admissible canonical design outcome plus the
+    * durable design binding. Export tests exercise the same production path the review handoff
+    * uses; there is no synthetic caller evidence or bypass binding.
+    */
+   public static void installExport(Path root) {
+      ApprovalFixtures.install(root);
+      projectRoot = root.toAbsolutePath().normalize();
+      workspace = ApprovalFixtures.workspace();
+      approvals = ApprovalFixtures.approvals();
+      ApprovalRecord approval;
+      try {
+         approval = approvals.approveRequirements(FLOW_ID,
+            ApprovalFixtures.validRWithDesignEvidence(generalDesignEvidence()));
+      } catch (ApprovalRequiredException e) {
+         throw new IllegalStateException("cannot install the R approval for export", e);
+      }
+      writeCanonicalDocument(exportCases(), "L2", exportAnalysisRows());
+      persistExportBinding(approval);
+      CaseAudit audit = new CaseAuditService().audit(AuditRequest.of(workspace, true));
+      if (!audit.admissible()) {
+         throw new IllegalStateException("export fixture audit is not admissible: "
+            + audit.toMap());
+      }
+   }
+
+   /** Canonical cases with candidate gaps and automation metadata that must survive export. */
+   public static List<CanonicalCase> exportCases() {
+      return List.of(
+         formalCase("GEN-001", MODULE_ORDER, "functional",
+            "TP-MODULE-" + MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY"),
+         distinctFormalCase("GEN-002", MODULE_ORDER,
+            "TP-MODULE-" + MODULE_ORDER, "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY"),
+         candidateCase("GEN-C-001", MODULE_ORDER,
+            "等待产品确认金额阈值", "TP-GEN-MAIN"));
+   }
+
+   /** Normalized legacy analysis rows that are not cases and must keep their provenance. */
+   public static List<Map<String, Object>> exportAnalysisRows() {
+      Map<String, Object> first = new LinkedHashMap<>();
+      first.put("sheet", "分析");
+      first.put("row", 2);
+      first.put("column", "备注");
+      first.put("value", "保留的额外分析行");
+      Map<String, Object> second = new LinkedHashMap<>();
+      second.put("sheet", "分析");
+      second.put("row", 3);
+      second.put("column", "额外列");
+      second.put("value", "第二行");
+      return List.of(first, second);
+   }
+
+   /**
+    * Rewrites the first formal case title as a new persisted design attempt (canonical bytes,
+    * binding and audit are all refreshed) and returns an all-format export request.
+    */
+   public static DesignExportRequest withTitle(String title) {
+      if (workspace == null || approvals == null) {
+         throw new IllegalStateException("installExport must be called before withTitle");
+      }
+      Map<String, Object> document;
+      try {
+         document = readJson("design/canonical-cases.json");
+      } catch (RuntimeException e) {
+         throw new IllegalStateException("the export fixture has no canonical cases", e);
+      }
+      @SuppressWarnings("unchecked")
+      List<Map<String, Object>> cases = (List<Map<String, Object>>) document.get("cases");
+      cases.get(0).put("title", title);
+      writeJson("design/canonical-cases.json", document);
+      ApprovalRecord approval = approvals.requirementsApproval(FLOW_ID);
+      if (approval == null) {
+         throw new IllegalStateException("the export fixture lost its R approval");
+      }
+      persistExportBinding(approval);
+      new CaseAuditService().audit(AuditRequest.of(workspace, true));
+      return DesignExportRequest.all(workspace, approval);
+   }
+
+   public static DesignExportRequest exportRequest() {
+      if (workspace == null || approvals == null) {
+         throw new IllegalStateException("installExport must be called before exportRequest");
+      }
+      ApprovalRecord approval = approvals.requirementsApproval(FLOW_ID);
+      if (approval == null) {
+         throw new IllegalStateException("the export fixture lost its R approval");
+      }
+      return DesignExportRequest.all(workspace, approval);
+   }
+
+   private static void persistExportBinding(ApprovalRecord approval) {
+      try {
+         byte[] canonical = Files.readAllBytes(workspace.resolve("design/canonical-cases.json"));
+         DesignBinding.create(workspace, approval, "design-export-fixture", canonical)
+            .write(workspace);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot persist the export design binding", e);
+      }
    }
 
    /** Deterministic digest of the in-memory duplicate-intent fixture document. */

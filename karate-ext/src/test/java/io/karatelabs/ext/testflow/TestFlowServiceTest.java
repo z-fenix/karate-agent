@@ -11,6 +11,7 @@ import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.DesignFixtures;
 import io.karatelabs.ext.testflow.stage.StageContext;
 import io.karatelabs.ext.testflow.stage.StageResult;
 import io.karatelabs.ext.testflow.stage.TestFlowStageExecutor;
@@ -122,7 +123,7 @@ public class TestFlowServiceTest {
    }
 
    @Test
-   public void externalRequirementsApprovalAloneUnlocksDesignOnTheNextResume()
+   public void externalRequirementsApprovalUnlocksDesignAndResumeRunsTheDesignerAndAudit()
       throws Exception {
       ScriptedStageExecutor executor = new ScriptedStageExecutor(validReport());
       TestFlowService service = new TestFlowService(projectRoot, executor);
@@ -139,13 +140,26 @@ public class TestFlowServiceTest {
 
       TestFlowService.Status designing = service.resume("flow-1");
       assertEquals(TestFlowState.DESIGNING, designing.state());
-      long version = service.status("flow-1").version();
-
-      // Repeated resume at the next gate is idempotent and does not re-run a stage.
-      assertEquals(TestFlowState.DESIGNING, service.resume("flow-1").state());
-      assertEquals(version, service.status("flow-1").version());
       assertEquals(1, executor.executions());
+
+      // The DESIGNING state must actually invoke the real designer; only a valid current
+      // canonical document advances to AUDITING.
+      assertEquals(TestFlowState.AUDITING, service.resume("flow-1").state());
+      assertEquals(2, executor.executions());
+      assertEquals(TestFlowState.AWAITING_CASE_REVIEW, service.resume("flow-1").state());
+
+      assertEquals(TestFlowState.AWAITING_CASE_APPROVAL, service.resume("flow-1").state());
       Workspace workspace = Workspace.open(projectRoot, "flow-1");
+      assertTrue(Files.isRegularFile(workspace.resolve("design/design-binding.json")));
+      assertTrue(Files.isRegularFile(workspace.resolve("reports/design/test-cases.html")));
+      assertFalse(Files.exists(workspace.resolve("runs/formal")));
+      assertTrue(service.approvals().casesApproval("flow-1") == null);
+
+      long settled = service.status("flow-1").version();
+      assertThrows(ApprovalRequiredException.class, () -> service.resume("flow-1"));
+      assertEquals(TestFlowState.AWAITING_CASE_APPROVAL, service.status("flow-1").state());
+      assertEquals(settled, service.status("flow-1").version());
+      assertEquals(2, executor.executions());
       assertFalse(Files.exists(workspace.resolve("runs/formal")));
    }
 
@@ -313,6 +327,9 @@ public class TestFlowServiceTest {
     */
    private static final class ScriptedStageExecutor implements TestFlowStageExecutor {
       private final byte[] report;
+      private final byte[] designCandidate = DesignFixtures.candidateJson("L2",
+            DesignFixtures.generalFormalCases("订单管理"))
+         .getBytes(StandardCharsets.UTF_8);
       private final AtomicInteger executions = new AtomicInteger();
       private volatile boolean fail;
       private volatile String lastTask;
@@ -340,15 +357,25 @@ public class TestFlowServiceTest {
          lastTask = context.policy().task();
          if (fail) {
             return new StageResult(context.flowId(), context.stageRunId(),
-               StageResult.Status.FAILED, null, null, "scripted clarification failure",
+               StageResult.Status.FAILED, null, null, "scripted stage failure",
                List.of(), null, context.stageOutputDir(), List.of(), List.of());
          }
-         Path output = context.stageOutputDir().resolve("clarification-report.json");
          try {
+            if ("design".equals(context.policy().stage())) {
+               Path output = context.stageOutputDir().resolve("design-candidate.json");
+               Files.createDirectories(output.getParent());
+               Files.write(output, designCandidate);
+               return new StageResult(context.flowId(), context.stageRunId(),
+                  StageResult.Status.COMPLETED, "design", "scripted", null,
+                  List.of(new ArtifactRef("design-candidate.json", Sha256.a(designCandidate),
+                     designCandidate.length)), null, context.stageOutputDir(), List.of(),
+                  List.of());
+            }
+            Path output = context.stageOutputDir().resolve("clarification-report.json");
             Files.createDirectories(output.getParent());
             Files.write(output, report);
          } catch (IOException e) {
-            throw new UncheckedIOException("cannot write scripted clarification report", e);
+            throw new UncheckedIOException("cannot write scripted stage output", e);
          }
          return new StageResult(context.flowId(), context.stageRunId(),
             StageResult.Status.COMPLETED, "clarification", "scripted", null,

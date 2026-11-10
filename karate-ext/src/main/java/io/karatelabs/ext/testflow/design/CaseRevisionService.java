@@ -2,7 +2,9 @@ package io.karatelabs.ext.testflow.design;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalRequiredException;
+import io.karatelabs.ext.testflow.core.ApprovalService;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.TestFlowMode;
 import io.karatelabs.ext.testflow.core.TestFlowSnapshot;
@@ -200,9 +202,18 @@ public final class CaseRevisionService {
          invalidateT(store);
 
          CaseAudit audit = new CaseAuditService().audit(AuditRequest.of(workspace, true));
+         DesignBinding binding = revisedBinding(workspace, canonicalBytes, revisionId);
+         binding.write(workspace);
          TestFlowState target = CaseAudit.INSUFFICIENT.equals(audit.admission())
             ? TestFlowState.CLARIFYING : TestFlowState.AUDITING;
-         store.update(snapshot -> STATE_MACHINE.transition(snapshot, target));
+         store.update(snapshot -> {
+            TestFlowSnapshot advanced = STATE_MACHINE.transition(snapshot, target);
+            Map<String, Object> data = new LinkedHashMap<>(advanced.data());
+            data.put("designBinding", binding.toMap());
+            data.remove("designExport");
+            data.remove("designAudit");
+            return advanced.withData(data);
+         });
          return new RevisionResult(revisionId, workspace.flowId(), previousDigest,
             canonicalDigest, audit.digest(), mappings, audit, target);
       } catch (RuntimeException | Error e) {
@@ -211,15 +222,33 @@ public final class CaseRevisionService {
       }
    }
 
+   private DesignBinding revisedBinding(Workspace workspace, byte[] canonicalBytes,
+                                        String revisionId) throws ApprovalRequiredException {
+      ApprovalService approvals = new ApprovalService(workspace.projectRoot());
+      ApprovalRecord approval = approvals.requirementsApproval(workspace.flowId());
+      if (approval == null || !approvals.isCurrent(approval)) {
+         throw new ApprovalRequiredException(
+            "an authorized revision requires a current R approval");
+      }
+      String attemptId;
+      try {
+         attemptId = DesignBinding.read(workspace).attemptId();
+      } catch (RuntimeException e) {
+         attemptId = "design-" + revisionId;
+      }
+      return DesignBinding.create(workspace, approval, attemptId, canonicalBytes);
+   }
+
    private record RestorePoint(TestFlowSnapshot flow, byte[] canonical, byte[] auditJson,
-                               byte[] auditMd, byte[] revisions) {
+                               byte[] auditMd, byte[] revisions, byte[] binding) {
 
       static RestorePoint capture(Workspace workspace, TestFlowSnapshot flow) {
          return new RestorePoint(flow,
             readBytes(workspace, "design/canonical-cases.json"),
             readBytes(workspace, "design/case-audit.json"),
             readBytes(workspace, "design/case-audit.md"),
-            readBytes(workspace, "design/case-revisions.json"));
+            readBytes(workspace, "design/case-revisions.json"),
+            readBytes(workspace, DesignBinding.PATH));
       }
 
       void rollback(Workspace workspace, FlowStore store) {
@@ -227,6 +256,7 @@ public final class CaseRevisionService {
          restore(workspace, "design/case-audit.json", auditJson);
          restore(workspace, "design/case-audit.md", auditMd);
          restore(workspace, "design/case-revisions.json", revisions);
+         restore(workspace, DesignBinding.PATH, binding);
          store.update(current -> current.withState(flow.state()).withData(flow.data()));
       }
 

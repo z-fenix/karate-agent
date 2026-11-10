@@ -595,12 +595,15 @@ public final class ApprovalService {
          }
          Map<String, Object> data = new LinkedHashMap<>(next.data());
          data.remove("casesApproval");
+         data.remove("designExport");
+         data.remove("designAudit");
          Map<String, Object> marker = new LinkedHashMap<>();
          marker.put("approvalId", approvalId);
          marker.put("reason", reason);
          data.put("casesApprovalInvalidated", marker);
          if (staleRequirements != null) {
             data.remove("requirementsApproval");
+            data.remove("designBinding");
             Map<String, Object> requirementsMarker = new LinkedHashMap<>();
             requirementsMarker.put("approvalId", staleRequirements.approvalId());
             requirementsMarker.put("reason", "requirements-changed-with-stale-t");
@@ -1194,6 +1197,9 @@ public final class ApprovalService {
          }
          Map<String, Object> data = new LinkedHashMap<>(next.data());
          data.remove("requirementsApproval");
+         data.remove("designBinding");
+         data.remove("designAudit");
+         data.remove("designExport");
          boolean clearedCases = data.remove("casesApproval") != null;
          Map<String, Object> marker = new LinkedHashMap<>();
          marker.put("approvalId", approvalId);

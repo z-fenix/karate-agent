@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+:root{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#f6f8fb;color:#1f2933}
+main{max-width:1100px;margin:0 auto;padding:32px 20px 64px}
+h1{font-size:1.7rem;margin:0 0 8px}
+h2{font-size:1.2rem;margin:28px 0 10px}
+h3{font-size:1rem;margin:18px 0 6px}
+.summary{padding:14px 18px;background:#fff;border:1px solid #d9e2ec;border-radius:12px}
+.summary ul{margin:0;padding-left:18px;color:#334e68}
+.notice{margin:14px 0;padding:12px 16px;border-radius:10px;background:#fff8e6;border:1px solid #f0c36d;color:#4a3200}
+.case{padding:12px 16px;margin:10px 0;background:#fff;border:1px solid #e4ebf2;border-radius:10px}
+.case.candidate{background:#fffaf0;border-color:#f0c36d}
+.case-id{font-weight:700;color:#243b53}
+.badge{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:999px;font-size:.78rem;font-weight:700}
+.badge.formal{background:#d9f2e3;color:#145c35}
+.badge.candidate{background:#f0c36d;color:#4a3200}
+dl{margin:8px 0 0;display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}
+dt{color:#52606d;font-weight:600}
+dd{margin:0;white-space:pre-wrap}
+table{border-collapse:collapse;width:100%;background:#fff}
+th,td{border:1px solid #d9e2ec;padding:6px 8px;text-align:left;vertical-align:top}
+th{background:#eef2f7}
+a{color:#0b69a3;word-break:break-all}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.86rem}
+.empty{color:#7b8794;font-style:italic}
+</style>
+</head>
+<body>
+<main>
+<h1>{{TITLE}}</h1>
+<div class="notice">离线静态设计报告：只展示已批准的当前 R 与本次 canonical 设计结果，不包含正式执行证据，不构成执行授权，也不会自动批准或执行任何用例。语义正确性评估为 NOT_RUN/EVALUATION_UNAVAILABLE。</div>
+{{SUMMARY}}
+{{EVIDENCE}}
+{{CASES}}
+{{CANDIDATES}}
+{{ANALYSIS}}
+{{VIEWS}}
+<pre id="design-report-data" hidden>{{DATA}}</pre>
+</main>
+</body>
+</html>

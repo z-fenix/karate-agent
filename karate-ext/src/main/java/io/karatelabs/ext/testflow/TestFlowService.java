@@ -28,6 +28,12 @@ import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.design.CanonicalCaseValidator;
 import io.karatelabs.ext.testflow.design.CaseAudit;
 import io.karatelabs.ext.testflow.design.CaseAuditService;
+import io.karatelabs.ext.testflow.design.CaseRevisionService;
+import io.karatelabs.ext.testflow.design.DesignBinding;
+import io.karatelabs.ext.testflow.design.DesignRequest;
+import io.karatelabs.ext.testflow.design.TestCaseDesigner;
+import io.karatelabs.ext.testflow.export.DesignExportRequest;
+import io.karatelabs.ext.testflow.export.DesignExportService;
 import io.karatelabs.ext.testflow.intake.EvidenceManifest;
 import io.karatelabs.ext.testflow.intake.EvidenceReference;
 import io.karatelabs.ext.testflow.intake.ImageInspectionLedger;
@@ -47,6 +53,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -70,8 +77,16 @@ import java.util.regex.Pattern;
 public final class TestFlowService {
 
    private static final String CLARIFICATION_REPORT = "clarification-report.json";
+   private static final String CANONICAL_CASES = "design/canonical-cases.json";
+   private static final String CASE_AUDIT = "design/case-audit.json";
+   private static final String CASE_AUDIT_MARKDOWN = "design/case-audit.md";
+   private static final String DESIGN_ATTEMPTS = "design/attempts";
+   private static final String DESIGN_REPORTS = "reports/design";
+   private static final String REPORT_HISTORY = "reports/history";
    private static final Pattern FLOW_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
    private static final TestFlowStateMachine STATE_MACHINE = new TestFlowStateMachine();
+   private static final tools.jackson.databind.json.JsonMapper MAPPER =
+      tools.jackson.databind.json.JsonMapper.builder().build();
 
    private final Path projectRoot;
    private final TestFlowStageExecutor stageExecutor;
@@ -329,6 +344,11 @@ public final class TestFlowService {
       throws ApprovalRequiredException {
       store.recover();
       TestFlowSnapshot flow = store.load();
+      if (flow.state() == TestFlowState.CLARIFYING
+         || flow.state() == TestFlowState.AWAITING_REQUIREMENTS_APPROVAL) {
+         archiveInvalidCurrentDesign(workspace, store);
+         flow = store.load();
+      }
       if (flow.mode() == TestFlowMode.ANALYSIS || flow.state().isTerminal()) {
          return status(workspace.flowId());
       }
@@ -361,10 +381,9 @@ public final class TestFlowService {
          return status(workspace.flowId());
       }
       if (flow.state() == TestFlowState.DESIGNING) {
-         // Design itself belongs to the next plan; this gate check prevents a stale R from being
-         // used to continue a run that was interrupted after the approval.
          ApprovalRecord approval = approvals.requirementsApproval(workspace.flowId());
          if (approval == null || !approvals.isCurrent(approval)) {
+            archiveCurrentDesign(workspace, store);
             TestFlowSnapshot current = store.load();
             if (current.state() != TestFlowState.CLARIFYING
                && !current.state().isTerminal()) {
@@ -377,7 +396,7 @@ public final class TestFlowService {
             throw new ApprovalRequiredException(
                "the requirements approval is stale or invalid; return to CLARIFYING");
          }
-         return status(workspace.flowId());
+         return designLocked(workspace, store, approval);
       }
       if (flow.state() == TestFlowState.CLARIFYING) {
          if (!Files.isRegularFile(workspace.resolve("clarification/clarification-report.json"))) {
@@ -418,9 +437,15 @@ public final class TestFlowService {
     * Runs the read-only audit from persisted canonical cases. {@code 可执行} advances to the
     * validated review-ready handoff; {@code 证据不足} returns to clarification; any revision-required
     * or non-admissible conclusion stays in {@code AUDITING} for an authorized revision.
+    *
+    * <p>The current R approval and the durable design binding are rechecked first, so a stale or
+    * tampered canonical document cannot be audited as the current design attempt.</p>
     */
-   private Status auditLocked(Workspace workspace, FlowStore store) {
-      if (!Files.isRegularFile(workspace.resolve("design/canonical-cases.json"))) {
+   private Status auditLocked(Workspace workspace, FlowStore store)
+      throws ApprovalRequiredException {
+      ApprovalRecord approval = currentRequirements(workspace, store);
+      verifyCurrentDesign(workspace, store, approval);
+      if (!Files.isRegularFile(workspace.resolve(CANONICAL_CASES))) {
          return status(workspace.flowId());
       }
       CaseAudit audit;
@@ -433,25 +458,34 @@ public final class TestFlowService {
          store.update(current -> STATE_MACHINE.transition(current, TestFlowState.CLARIFYING));
          return status(workspace.flowId());
       }
+      Map<String, Object> data = new LinkedHashMap<>();
+      data.put("designAudit", auditData(audit));
       if (audit.admissible()) {
-         store.update(current -> STATE_MACHINE.transition(current,
-            TestFlowState.AWAITING_CASE_REVIEW));
+         advance(store, TestFlowState.AWAITING_CASE_REVIEW, data);
+      } else {
+         updateData(store, data);
       }
       return status(workspace.flowId());
    }
 
    /**
-    * The review-ready handoff: a validated audit plus a nonempty formal set may move to
-    * {@code AWAITING_CASE_APPROVAL}. This is never a T approval and writes no approval record.
+    * The review-ready handoff: the current R, the current canonical binding and a fresh
+    * admissible audit are revalidated, then the complete offline report set is published before
+    * {@code AWAITING_CASE_APPROVAL} opens. This is never a T approval and writes no approval
+    * record.
     */
    private Status reviewHandoffLocked(Workspace workspace, FlowStore store)
       throws ApprovalRequiredException {
+      ApprovalRecord approval = currentRequirements(workspace, store);
+      DesignBinding binding = verifyCurrentDesign(workspace, store, approval);
       CaseAudit audit;
       try {
-         audit = new CaseAuditService().audit(AuditRequest.of(workspace, true));
+         audit = verifyPersistedAudit(workspace);
+      } catch (IllegalStateException e) {
+         throw e;
       } catch (RuntimeException e) {
          throw new ApprovalRequiredException(
-            "case review requires a valid audit: " + message(e), e);
+            "case review requires a current admissible audit: " + message(e), e);
       }
       if (CaseAudit.INSUFFICIENT.equals(audit.admission())) {
          store.update(current -> STATE_MACHINE.transition(current, TestFlowState.CLARIFYING));
@@ -467,8 +501,18 @@ public final class TestFlowService {
          throw new ApprovalRequiredException(
             "no formal case is selected or available; the second gate cannot open");
       }
-      store.update(current -> STATE_MACHINE.transition(current,
-         TestFlowState.AWAITING_CASE_APPROVAL));
+      List<ArtifactRef> exported;
+      try {
+         exported = new DesignExportService().export(
+            DesignExportRequest.all(workspace, approval));
+      } catch (RuntimeException e) {
+         throw new IllegalStateException(
+            "the complete design export set could not be published: " + message(e), e);
+      }
+      Map<String, Object> data = new LinkedHashMap<>();
+      data.put("designExport",
+         DesignExportService.exportState(binding, audit, exported));
+      advance(store, TestFlowState.AWAITING_CASE_APPROVAL, data);
       return status(workspace.flowId());
    }
 
@@ -480,8 +524,14 @@ public final class TestFlowService {
             "an external case approval is required before authoring");
       }
       if (!approvals.isCurrent(caseApproval)) {
+         ApprovalRecord staleRequirements = approvals.requirementsApproval(workspace.flowId());
+         boolean requirementsCurrent = staleRequirements != null
+            && approvals.isCurrent(staleRequirements);
          approvals.invalidateCases(workspace.flowId(), caseApproval.approvalId(),
             "definition-changed");
+         if (!requirementsCurrent) {
+            archiveCurrentDesign(workspace, store);
+         }
          throw new StaleApprovalException(
             "the case approval is stale or invalid; return to AUDITING");
       }
@@ -507,8 +557,413 @@ public final class TestFlowService {
                "the approved selection references a missing formal case: " + id);
          }
       }
+      ApprovalRecord requirements = currentRequirements(workspace, store);
+      DesignBinding binding = verifyCurrentDesign(workspace, store, requirements);
+      CaseAudit audit = verifyPersistedAudit(workspace);
+      if (!audit.admissible()) {
+         throw new StaleApprovalException(
+            "the current audit is " + audit.admission()
+               + "; a fresh admissible audit is required before authoring");
+      }
+      verifyCurrentExport(workspace, store, binding, audit);
       store.update(current -> STATE_MACHINE.transition(current, TestFlowState.AUTHORING));
       return status(workspace.flowId());
+   }
+
+   /**
+    * DESIGNING invokes the only design entry point. Prior current references are archived before
+    * the stage starts, so a failed attempt leaves the flow before the next gate and never exposes
+    * a complete-looking current summary. Only a validated canonical document produces the durable
+    * binding and the transition to AUDITING.
+    */
+   private Status designLocked(Workspace workspace, FlowStore store, ApprovalRecord approval)
+      throws ApprovalRequiredException {
+      archiveCurrentDesign(workspace, store);
+      String attemptId = "design-" + UUID.randomUUID();
+      try {
+         new TestCaseDesigner().design(
+            new DesignRequest(workspace, approval, stageExecutor, null, attemptId));
+      } catch (ApprovalRequiredException e) {
+         archiveCurrentDesign(workspace, store);
+         throw e;
+      } catch (RuntimeException e) {
+         archiveCurrentDesign(workspace, store);
+         throw new IllegalStateException("design stage failed: " + message(e), e);
+      }
+
+      byte[] canonical = readRegular(workspace.resolve(CANONICAL_CASES), limits());
+      List<ValidationIssue> issues = new CanonicalCaseValidator().validate(parseTree(canonical));
+      if (!issues.isEmpty()) {
+         archiveCurrentDesign(workspace, store);
+         throw new IllegalStateException(
+            "design produced canonical cases that violate the contract: " + summarize(issues));
+      }
+      DesignBinding binding = DesignBinding.create(workspace, approval, attemptId, canonical);
+      binding.write(workspace);
+      Map<String, Object> data = new LinkedHashMap<>();
+      data.put("designBinding", binding.toMap());
+      data.put("designAudit", null);
+      data.put("designExport", null);
+      advance(store, TestFlowState.AUDITING, data);
+      return status(workspace.flowId());
+   }
+
+   private ApprovalRecord currentRequirements(Workspace workspace, FlowStore store)
+      throws ApprovalRequiredException {
+      ApprovalRecord approval = approvals.requirementsApproval(workspace.flowId());
+      if (approval == null) {
+         archiveCurrentDesign(workspace, store);
+         throw new ApprovalRequiredException(
+            "the requirements approval is missing; the design gates cannot proceed");
+      }
+      if (!approvals.isCurrent(approval)) {
+         archiveCurrentDesign(workspace, store);
+         throw new ApprovalRequiredException(
+            "the requirements approval is stale or invalid; return to CLARIFYING");
+      }
+      return approval;
+   }
+
+   private DesignBinding verifyCurrentDesign(Workspace workspace, FlowStore store,
+                                             ApprovalRecord approval) {
+      DesignBinding binding = DesignBinding.read(workspace);
+      if (!workspace.flowId().equals(binding.flowId()) || !binding.matches(approval)) {
+         throw new IllegalStateException(
+            "the current design binding does not belong to the current R approval");
+      }
+      Object dataValue = store.load().data().get("designBinding");
+      if (!(dataValue instanceof Map<?, ?> dataBinding)
+         || !binding.toMap().equals(stringMap(dataBinding))) {
+         throw new IllegalStateException(
+            "the flow design binding is missing or does not match the durable manifest");
+      }
+      Path path = workspace.resolve(CANONICAL_CASES);
+      byte[] bytes;
+      try {
+         if (Files.isSymbolicLink(path)
+            || !Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("canonical cases are missing: " + path);
+         }
+         bytes = Files.readAllBytes(path);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read canonical cases: " + path, e);
+      }
+      if (!Sha256.a(bytes).equals(binding.canonicalSha256())) {
+         throw new IllegalStateException(
+            "canonical cases do not match the durable design binding");
+      }
+      try {
+         if (!CaseRevisionService.definitionDigest(MAPPER.readTree(bytes))
+            .equals(binding.canonicalDefinitionDigest())) {
+            throw new IllegalStateException(
+               "canonical definition digest does not match the durable design binding");
+         }
+      } catch (IllegalStateException e) {
+         throw e;
+      } catch (RuntimeException e) {
+         throw new IllegalStateException("canonical cases are not valid JSON", e);
+      }
+      return binding;
+   }
+
+   private CaseAudit verifyPersistedAudit(Workspace workspace) {
+      Path path = workspace.resolve(CASE_AUDIT);
+      if (Files.isSymbolicLink(path)
+         || !Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+         throw new IllegalStateException("the current case audit is missing: " + path);
+      }
+      CaseAudit persisted;
+      try {
+         persisted = CaseAudit.from(parseObject(Files.readAllBytes(path), path));
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read the case audit: " + path, e);
+      }
+      if (!workspace.flowId().equals(persisted.flowId())) {
+         throw new IllegalStateException("the case audit belongs to another flow");
+      }
+      CaseAudit fresh = new CaseAuditService().audit(AuditRequest.of(workspace, false));
+      if (!fresh.equals(persisted)) {
+         throw new IllegalStateException(
+            "the persisted case audit is stale or tampered; refusing to consume it");
+      }
+      return persisted;
+   }
+
+   private void verifyCurrentExport(Workspace workspace, FlowStore store, DesignBinding binding,
+                                    CaseAudit audit) throws ApprovalRequiredException {
+      Object raw = store.load().data().get("designExport");
+      if (!(raw instanceof Map<?, ?> export)) {
+         throw new StaleApprovalException(
+            "no current design export set is recorded; return to case review");
+      }
+      Map<String, Object> values = stringMap(export);
+      if (!binding.attemptId().equals(values.get("attemptId"))
+         || !binding.canonicalSha256().equals(values.get("canonicalSha256"))
+         || !binding.requirementsApprovalId().equals(values.get("requirementsApprovalId"))
+         || !binding.requirementsDigest().equals(values.get("requirementsDigest"))
+         || !audit.auditId().equals(values.get("auditId"))
+         || !audit.digest().equals(values.get("auditDigest"))) {
+         throw new StaleApprovalException(
+            "the current design export references a different design or audit; return to review");
+      }
+      Object artifacts = values.get("artifacts");
+      if (!(artifacts instanceof List<?> list) || list.isEmpty()) {
+         throw new StaleApprovalException(
+            "the current design export set is empty; return to case review");
+      }
+      List<ArtifactRef> refs = new ArrayList<>();
+      for (Object element : list) {
+         if (!(element instanceof Map<?, ?> map)) {
+            throw new StaleApprovalException(
+               "the current design export set is malformed; return to case review");
+         }
+         Map<String, Object> row = stringMap(map);
+         Object path = row.get("path");
+         Object sha256 = row.get("sha256");
+         Object size = row.get("size");
+         if (!(path instanceof String text) || !text.startsWith("reports/")
+            || !(sha256 instanceof String hash) || !(size instanceof Number number)) {
+            throw new StaleApprovalException(
+               "the current design export set is malformed; return to case review");
+         }
+         refs.add(new ArtifactRef(text, hash, number.longValue()));
+      }
+      try {
+         DesignExportService.verifyArtifacts(workspace, refs);
+      } catch (IllegalStateException e) {
+         throw new StaleApprovalException(
+            "the current design export set is missing or tampered: " + message(e), e);
+      }
+   }
+
+   private Map<String, Object> auditData(CaseAudit audit) {
+      Map<String, Object> data = new LinkedHashMap<>();
+      data.put("auditId", audit.auditId());
+      data.put("digest", audit.digest());
+      data.put("admission", audit.admission());
+      return data;
+   }
+
+   /**
+    * Moves the current design attempt's canonical cases, audit and report set into hash-bearing
+    * history and removes the current references. Historical bytes are never rewritten and are no
+    * longer reachable as the current successful attempt.
+    */
+   private void archiveCurrentDesign(Workspace workspace, FlowStore store) {
+      Path bindingPath = workspace.resolve(DesignBinding.PATH);
+      Path canonicalPath = workspace.resolve(CANONICAL_CASES);
+      Path auditPath = workspace.resolve(CASE_AUDIT);
+      Path auditMarkdown = workspace.resolve(CASE_AUDIT_MARKDOWN);
+      Path reports = workspace.resolve(DESIGN_REPORTS);
+      boolean hasBinding = Files.exists(bindingPath, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+      boolean hasCanonical = Files.isRegularFile(canonicalPath,
+         java.nio.file.LinkOption.NOFOLLOW_LINKS);
+      boolean hasAudit = Files.exists(auditPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+         || Files.exists(auditMarkdown, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+      boolean hasReports = Files.exists(reports, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+      if (!hasBinding && !hasCanonical && !hasAudit && !hasReports) {
+         clearDesignData(store);
+         return;
+      }
+      if (Files.isSymbolicLink(reports)) {
+         throw new IllegalStateException(
+            "refusing to archive a symbolic-link design report directory");
+      }
+
+      TestFlowSnapshot flow = store.load();
+      DesignBinding oldBinding = null;
+      try {
+         oldBinding = DesignBinding.read(workspace);
+      } catch (RuntimeException ignored) {
+         Object dataValue = flow.data().get("designBinding");
+         if (dataValue instanceof Map<?, ?> map) {
+            try {
+               oldBinding = DesignBinding.from(stringMap(map));
+            } catch (RuntimeException ignoredAgain) {
+               oldBinding = null;
+            }
+         }
+      }
+      byte[] canonicalBytes = null;
+      if (hasCanonical) {
+         try {
+            canonicalBytes = Files.readAllBytes(canonicalPath);
+         } catch (IOException e) {
+            throw new UncheckedIOException("cannot archive canonical cases", e);
+         }
+      }
+      String attemptId = oldBinding != null ? oldBinding.attemptId()
+         : canonicalBytes != null
+            ? "attempt-" + Sha256.a(canonicalBytes).substring(0, 16)
+            : "attempt-orphan-" + UUID.randomUUID();
+      Path attemptDir = uniqueDirectory(workspace.resolve(DESIGN_ATTEMPTS), attemptId);
+
+      Map<String, Object> manifest = new LinkedHashMap<>();
+      manifest.put("schema", "karate-test-flow-design-attempt/v1");
+      manifest.put("attemptId", attemptId);
+      if (oldBinding != null) {
+         manifest.put("requirementsApprovalId", oldBinding.requirementsApprovalId());
+         manifest.put("requirementsDigest", oldBinding.requirementsDigest());
+      }
+      if (canonicalBytes != null) {
+         manifest.put("canonicalSha256", Sha256.a(canonicalBytes));
+         try {
+            manifest.put("canonicalDefinitionDigest",
+               CaseRevisionService.definitionDigest(MAPPER.readTree(canonicalBytes)));
+         } catch (RuntimeException e) {
+            throw new IllegalStateException("cannot archive an unreadable canonical document", e);
+         }
+      }
+      Object oldExport = flow.data().get("designExport");
+      if (oldExport != null) {
+         manifest.put("designExport", oldExport);
+      }
+      moveIfPresent(bindingPath, attemptDir);
+      moveIfPresent(canonicalPath, attemptDir);
+      moveIfPresent(auditPath, attemptDir);
+      moveIfPresent(auditMarkdown, attemptDir);
+      writeObject(attemptDir.resolve("attempt.json"), manifest);
+      if (hasReports) {
+         Path history = uniqueDirectory(workspace.resolve(REPORT_HISTORY), attemptId);
+         moveDirectory(reports, history);
+      }
+      clearDesignData(store);
+   }
+
+   private void clearDesignData(FlowStore store) {
+      TestFlowSnapshot flow = store.load();
+      if (!flow.data().containsKey("designBinding")
+         && !flow.data().containsKey("designAudit")
+         && !flow.data().containsKey("designExport")) {
+         return;
+      }
+      Map<String, Object> clear = new LinkedHashMap<>();
+      clear.put("designBinding", null);
+      clear.put("designAudit", null);
+      clear.put("designExport", null);
+      updateData(store, clear);
+   }
+
+   /**
+    * Before a pre-design resume, archive any design artifacts that no longer belong to a current
+    * R approval. This handles an R invalidation observed by a read-only status call without
+    * leaving a current-looking summary behind.
+    */
+   private void archiveInvalidCurrentDesign(Workspace workspace, FlowStore store) {
+      boolean hasDesign = DesignBinding.exists(workspace)
+         || Files.exists(workspace.resolve(CANONICAL_CASES),
+            java.nio.file.LinkOption.NOFOLLOW_LINKS)
+         || Files.exists(workspace.resolve(CASE_AUDIT),
+            java.nio.file.LinkOption.NOFOLLOW_LINKS)
+         || Files.exists(workspace.resolve(DESIGN_REPORTS),
+            java.nio.file.LinkOption.NOFOLLOW_LINKS);
+      if (!hasDesign) {
+         clearDesignData(store);
+         return;
+      }
+      ApprovalRecord approval = approvals.requirementsApproval(workspace.flowId());
+      if (approval == null || !approvals.isCurrent(approval)) {
+         archiveCurrentDesign(workspace, store);
+      }
+   }
+
+   private static void moveIfPresent(Path source, Path targetDirectory) {
+      if (!Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+         return;
+      }
+      try {
+         Files.move(source, targetDirectory.resolve(source.getFileName()),
+            StandardCopyOption.ATOMIC_MOVE);
+      } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+         try {
+            Files.move(source, targetDirectory.resolve(source.getFileName()));
+         } catch (IOException nested) {
+            throw new UncheckedIOException("cannot archive design artifact: " + source, nested);
+         }
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot archive design artifact: " + source, e);
+      }
+   }
+
+   private static void moveDirectory(Path source, Path target) {
+      try {
+         Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+      } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+         try {
+            Files.move(source, target);
+         } catch (IOException nested) {
+            throw new UncheckedIOException("cannot archive design reports: " + source, nested);
+         }
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot archive design reports: " + source, e);
+      }
+   }
+
+   private static Path uniqueDirectory(Path parent, String name) {
+      try {
+         Files.createDirectories(parent);
+         Path candidate = parent.resolve(name);
+         int suffix = 1;
+         while (Files.exists(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            candidate = parent.resolve(name + "-" + suffix++);
+         }
+         Files.createDirectory(candidate);
+         return candidate;
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot create design attempt history", e);
+      }
+   }
+
+   private static void writeObject(Path path, Map<String, Object> value) {
+      try {
+         Files.writeString(path, Json.of(value).toStringPretty() + "\n",
+            StandardCharsets.UTF_8);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot write design attempt manifest: " + path, e);
+      }
+   }
+
+   private static byte[] readRegular(Path path, ArtifactLimits limits) {
+      try {
+         if (Files.isSymbolicLink(path)
+            || !Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("expected a regular design artifact: " + path);
+         }
+         long size = Files.size(path);
+         if (size <= 0 || size > limits.maxStageOutputBytes()) {
+            throw new IllegalStateException(
+               "design artifact is outside the accepted size range: " + size);
+         }
+         return Files.readAllBytes(path);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read design artifact: " + path, e);
+      }
+   }
+
+   private static ArtifactLimits limits() {
+      return ArtifactLimits.defaults();
+   }
+
+   private static tools.jackson.databind.JsonNode parseTree(byte[] bytes) {
+      try {
+         return MAPPER.readTree(bytes);
+      } catch (RuntimeException e) {
+         throw new IllegalStateException("design artifact is not valid JSON", e);
+      }
+   }
+
+   private static String summarize(List<ValidationIssue> issues) {
+      List<String> parts = new ArrayList<>();
+      for (ValidationIssue issue : issues) {
+         parts.add(issue.code() + ": " + issue.message());
+      }
+      return String.join("; ", parts);
+   }
+
+   private static Map<String, Object> stringMap(Map<?, ?> map) {
+      Map<String, Object> values = new LinkedHashMap<>();
+      map.forEach((key, value) -> values.put(String.valueOf(key), value));
+      return values;
    }
 
    private void invalidateStaleCasesIfNeeded(Workspace workspace, FlowStore store)
