@@ -55,9 +55,20 @@ public final class MindMapExporter {
 
    /** Write all three views to a directory, or only an explicitly named .xmind/.mm/.html file. */
    public List<ArtifactRef> write(GroupedCases groupedCases, Path target) {
+      return write(groupedCases, target, Map.of());
+   }
+
+   /**
+    * Write the same views with formal-result/Bug sidecar overlays for {@code actual_result},
+    * {@code bug_id} and {@code owner}. Only an explicit overlay map supplied from saved formal
+    * result/Bug sidecars may change those fields; authoring or browser display state never does.
+    */
+   public List<ArtifactRef> write(GroupedCases groupedCases, Path target,
+                                  Map<String, Overlay> overlays) {
       Objects.requireNonNull(groupedCases, "groupedCases");
       Objects.requireNonNull(target, "target");
-      XmindOutlineExporter.Outline outline = XmindOutlineExporter.outlineOf(groupedCases);
+      XmindOutlineExporter.Outline outline = withOverlays(
+         XmindOutlineExporter.outlineOf(groupedCases), overlays == null ? Map.of() : overlays);
 
       if (XmindOutlineExporter.isDirectoryTarget(target)) {
          byte[] xmind = xmind(outline);
@@ -84,6 +95,55 @@ public final class MindMapExporter {
             "mind-map target must be a directory or a .xmind/.mm/.html file: " + target);
       }
       return List.of(XmindOutlineExporter.writeAtomic(absolute, bytes, limits));
+   }
+
+   private static XmindOutlineExporter.Outline withOverlays(
+      XmindOutlineExporter.Outline outline, Map<String, Overlay> overlays) {
+      if (overlays.isEmpty()) {
+         return outline;
+      }
+      List<XmindOutlineExporter.ModuleNode> modules = new ArrayList<>();
+      for (XmindOutlineExporter.ModuleNode module : outline.modules()) {
+         List<XmindOutlineExporter.GroupNode> groups = new ArrayList<>();
+         for (XmindOutlineExporter.GroupNode group : module.groups()) {
+            List<XmindOutlineExporter.CaseNode> cases = new ArrayList<>();
+            for (XmindOutlineExporter.CaseNode value : group.cases()) {
+               Overlay overlay = overlays.get(value.value().caseId());
+               if (overlay == null) {
+                  cases.add(value);
+                  continue;
+               }
+               List<XmindOutlineExporter.Detail> details = new ArrayList<>(value.details());
+               add(details, "实际结果", overlay.actualResult());
+               add(details, "Bug", overlay.bugId());
+               add(details, "负责人", overlay.owner());
+               cases.add(new XmindOutlineExporter.CaseNode(value.value(), value.heading(),
+                  List.copyOf(details)));
+            }
+            groups.add(new XmindOutlineExporter.GroupNode(group.title(), List.copyOf(cases)));
+         }
+         modules.add(new XmindOutlineExporter.ModuleNode(module.title(), List.copyOf(groups)));
+      }
+      return new XmindOutlineExporter.Outline(outline.rootTitle(), List.copyOf(modules));
+   }
+
+   private static void add(List<XmindOutlineExporter.Detail> details, String label,
+                           String value) {
+      if (value != null && !value.isBlank()) {
+         details.add(new XmindOutlineExporter.Detail(label, value));
+      }
+   }
+
+   /**
+    * Formal-result/Bug sidecar overlay. An empty value is omitted rather than inferred from source
+    * text, authoring state or a browser display projection.
+    */
+   public record Overlay(String actualResult, String bugId, String owner) {
+      public Overlay {
+         actualResult = actualResult == null ? "" : actualResult;
+         bugId = bugId == null ? "" : bugId;
+         owner = owner == null ? "" : owner;
+      }
    }
 
    // ---- .xmind ----

@@ -44,6 +44,9 @@ import io.karatelabs.ext.testflow.intake.PrototypeImageToolkit;
 import io.karatelabs.ext.testflow.intake.SourceIntakeService;
 import io.karatelabs.ext.testflow.intake.SourceManifest;
 import io.karatelabs.ext.testflow.requirements.RequirementDraftService;
+import io.karatelabs.ext.testflow.report.ExecutionReportService;
+import io.karatelabs.ext.testflow.report.ReportRequest;
+import io.karatelabs.ext.testflow.report.TestReport;
 import io.karatelabs.ext.testflow.stage.StageContext;
 import io.karatelabs.ext.testflow.stage.StageResult;
 import io.karatelabs.ext.testflow.stage.TestFlowStageExecutor;
@@ -127,6 +130,26 @@ public final class TestFlowService {
 
    public Path projectRoot() {
       return projectRoot;
+   }
+
+   /**
+    * Re-exports saved formal evidence into the complete offline report set. It never starts a
+    * test/run, writes a canonical definition, adds a human approval or contacts a tracker/network;
+    * every output stays inside the flow workspace.
+    */
+   public ExportResult export(String flowId, String outputDir) {
+      validateFlowId(flowId);
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      ExecutionReportService reportService = new ExecutionReportService();
+      ReportRequest request = reportService.load(workspace, outputDir);
+      ExecutionReportService.Exported exported = reportService.exportWithReport(request);
+      TestReport report = exported.report();
+      return new ExportResult(flowId, request.outputDir(), report.testVerdict(),
+         report.integrityIssues(), exported.artifacts());
+   }
+
+   public ExportResult export(String flowId) {
+      return export(flowId, null);
    }
 
    /**
@@ -1585,6 +1608,20 @@ public final class TestFlowService {
       public Status {
          blockers = List.copyOf(blockers == null ? List.of() : blockers);
          pendingInput = List.copyOf(pendingInput == null ? List.of() : pendingInput);
+      }
+   }
+
+   /** Result of a read-only saved-evidence report export. */
+   public record ExportResult(
+      String flowId,
+      String outputDir,
+      String testVerdict,
+      List<String> integrityIssues,
+      List<ArtifactRef> artifacts
+   ) {
+      public ExportResult {
+         integrityIssues = List.copyOf(integrityIssues == null ? List.of() : integrityIssues);
+         artifacts = List.copyOf(artifacts == null ? List.of() : artifacts);
       }
    }
 

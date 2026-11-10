@@ -171,6 +171,21 @@ public class TestFlowCommandTest {
    }
 
    @Test
+   public void exportReachesTheReadOnlyServiceAndFailsClosedWithoutAnApprovedSelection()
+      throws Exception {
+      ApprovalFixtures.install(root);
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "export";
+      command.flowId = "flow-1";
+      command.outputDir = "reports";
+
+      assertEquals(TestFlowCommand.EXIT_ERROR, command.run());
+      assertEquals("ERROR", json(err).get("code"));
+      assertFalse(Files.exists(Workspace.open(root, "flow-1")
+         .resolve("reports/test-report.json")));
+   }
+
+   @Test
    public void approveWithoutExplicitExternalAuthorityIsAUsageError() throws Exception {
       ApprovalFixtures.install(root);
       TestFlowCommand command = command(TestFlowService.at(root));

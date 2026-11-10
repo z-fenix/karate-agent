@@ -35,13 +35,14 @@ import java.util.regex.Pattern;
  * External JavaScript control surface for the built-in end-to-end QA test flow.
  *
  * <p>This namespace exposes only the implemented verbs ({@code start}, {@code status},
- * {@code resolve}, {@code approve}, {@code resume}) over the same {@link TestFlowService} the CLI
- * uses. It is a control surface, not a stage capability: a restricted stage run has no binding for
- * it. Human approval requires an explicit external actor, origin and expected digest; document or
- * model text can never supply or imply an approval.</p>
+ * {@code resolve}, {@code approve}, {@code revise}, {@code resume} and {@code export}) over the
+ * same {@link TestFlowService} the CLI uses. Export re-reads saved evidence and never reruns a
+ * test or adds an approval. It is a control surface, not a stage capability: a restricted stage
+ * run has no binding for it. Human approval requires an explicit external actor, origin and
+ * expected digest; document or model text can never supply or imply an approval.</p>
  *
- * <p>Later plans add {@code revise}, {@code review}, {@code analyze} and {@code export}. Those
- * verbs are deliberately absent here rather than returning fake success.</p>
+ * <p>Later plans add {@code review} and {@code analyze}. Those verbs are deliberately absent here
+ * rather than returning fake success.</p>
  */
 public final class TestFlow extends JsDispatch {
 
@@ -62,6 +63,7 @@ public final class TestFlow extends JsDispatch {
       fn("approve", (JavaInvokable) args -> approve(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("revise", (JavaInvokable) args -> revise(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("resume", (JavaInvokable) args -> resume(JsApi.str(args, 0)));
+      fn("export", (JavaInvokable) args -> export(JsApi.str(args, 0), JsApi.arg(args, 1)));
    }
 
    /**
@@ -78,6 +80,7 @@ public final class TestFlow extends JsDispatch {
       fn("approve", (JavaInvokable) args -> approve(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("revise", (JavaInvokable) args -> revise(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("resume", (JavaInvokable) args -> resume(JsApi.str(args, 0)));
+      fn("export", (JavaInvokable) args -> export(JsApi.str(args, 0), JsApi.arg(args, 1)));
    }
 
    private TestFlowService serviceInstance() {
@@ -264,6 +267,34 @@ public final class TestFlow extends JsDispatch {
          return statusMap(serviceInstance().resume(flowId));
       } catch (ApprovalRequiredException e) {
          return error(409, "APPROVAL_REQUIRED", e);
+      } catch (RuntimeException e) {
+         return error(e);
+      }
+   }
+
+   /**
+    * Re-exports already saved formal evidence; it never executes a test or adds an approval.
+    */
+   private Map<String, Object> export(String flowId, Object options) {
+      try {
+         Map<String, Object> values = map(options);
+         String outputDir = values == null ? null : string(values, "outputDir");
+         TestFlowService.ExportResult result = serviceInstance().export(flowId, outputDir);
+         Map<String, Object> value = new LinkedHashMap<>();
+         value.put("flowId", result.flowId());
+         value.put("outputDir", result.outputDir());
+         value.put("testVerdict", result.testVerdict());
+         value.put("integrityIssues", result.integrityIssues());
+         List<Map<String, Object>> artifacts = new ArrayList<>();
+         for (io.karatelabs.ext.testflow.core.ArtifactRef ref : result.artifacts()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("path", ref.path());
+            row.put("sha256", ref.sha256());
+            row.put("size", ref.size());
+            artifacts.add(row);
+         }
+         value.put("artifacts", artifacts);
+         return value;
       } catch (RuntimeException e) {
          return error(e);
       }

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "karate-test-flow-bug/v1",
+  "title": "Karate TestFlow product Bug draft",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "karate-test-flow-bug/v1" },
+    "bugId": { "type": "string", "minLength": 1 },
+    "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "status": { "const": "draft" },
+    "classification": { "const": "product-defect-candidate" },
+    "title": { "type": "string", "minLength": 1 },
+    "summary": { "type": "string" },
+    "requirementCriteria": { "type": "array", "items": { "type": "string" } },
+    "caseId": { "type": "string", "minLength": 1 },
+    "casePriority": { "type": "string" },
+    "scriptRef": { "type": "string" },
+    "scenarioStableId": { "type": "string" },
+    "failedStep": { "type": "string" },
+    "assertionId": { "type": "string" },
+    "runId": { "type": "string" },
+    "runType": { "const": "formal" },
+    "firstSeen": { "type": "string" },
+    "lastSeen": { "type": "string" },
+    "regressionHistory": { "type": "array", "items": { "type": "string" } },
+    "environment": { "type": "string" },
+    "target": { "type": "string" },
+    "provider": { "type": "string" },
+    "protocol": { "type": "string" },
+    "browser": { "type": "string" },
+    "mockDisclosure": { "type": "string" },
+    "preconditions": { "type": "string" },
+    "approvedReproductionSteps": { "type": "array", "items": { "type": "string" } },
+    "automationReference": { "type": "string" },
+    "expected": { "type": "string" },
+    "actual": { "type": "string" },
+    "failureMessage": { "type": "string" },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["evidenceId", "type", "origin", "runId", "relativePath", "sha256", "mediaType", "description"],
+        "properties": {
+          "evidenceId": { "type": "string", "minLength": 1 },
+          "type": { "type": "string", "minLength": 1 },
+          "origin": { "enum": ["formal_run", "user_supplied", "derived", "library"] },
+          "runId": { "type": "string" },
+          "relativePath": { "type": "string" },
+          "sha256": { "type": "string" },
+          "mediaType": { "type": "string" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "suppressionDisclosures": { "type": "array", "items": { "type": "string" } },
+    "severity": { "const": "UNTRIAGED" },
+    "priority": { "const": "UNTRIAGED" },
+    "owner": { "type": ["string", "null"] },
+    "externalTrackerKey": { "type": ["string", "null"] },
+    "auxiliary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inputSummary", "phenomenon", "impactedModules", "logTroubleshooting",
+        "sqlTroubleshooting", "historicalBugs", "regressionScope", "riskLevel",
+        "hypotheses", "manualReviewChecklist"],
+      "properties": {
+        "inputSummary": { "type": "string" },
+        "phenomenon": { "type": "string" },
+        "impactedModules": { "type": "array", "items": { "type": "string" } },
+        "logTroubleshooting": { "type": "array", "items": { "type": "string" } },
+        "sqlTroubleshooting": { "type": "array", "items": { "type": "string" } },
+        "historicalBugs": { "type": "array", "items": { "type": "string" } },
+        "regressionScope": { "type": "object", "additionalProperties": { "type": "string" } },
+        "riskLevel": { "type": "string" },
+        "hypotheses": { "type": "array", "items": { "type": "string" } },
+        "manualReviewChecklist": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "required": [
+    "schema", "bugId", "fingerprint", "status", "classification", "title", "summary",
+    "requirementCriteria", "caseId", "casePriority", "scriptRef", "scenarioStableId",
+    "failedStep", "assertionId", "runId", "runType", "firstSeen", "lastSeen",
+    "regressionHistory", "environment", "target", "provider", "protocol", "browser",
+    "mockDisclosure", "preconditions", "approvedReproductionSteps", "automationReference",
+    "expected", "actual", "failureMessage", "evidence", "suppressionDisclosures",
+    "severity", "priority", "owner", "externalTrackerKey", "auxiliary"
+  ]
+}

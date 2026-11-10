@@ -85,9 +85,9 @@ public class TestFlowTest {
       assertEquals(service.status("flow-1").requirementsDigest(),
          result.get("requirementsDigest"));
       assertEquals("the JSAPI must expose exactly the implemented verbs",
-         Set.of("start", "status", "resolve", "approve", "revise", "resume"),
+         Set.of("start", "status", "resolve", "approve", "revise", "resume", "export"),
          new LinkedHashSet<>(api.jsKeys()));
-      for (String later : List.of("review", "analyze", "export")) {
+      for (String later : List.of("review", "analyze")) {
          assertNull("later verb must be absent rather than a fake success: " + later,
             api.jsGet(later));
       }

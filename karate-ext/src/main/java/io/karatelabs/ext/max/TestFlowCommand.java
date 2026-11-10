@@ -37,16 +37,17 @@ import picocli.CommandLine.Parameters;
  * {@code karate test-flow} — the shared CLI control surface for the built-in QA test flow.
  *
  * <p>The command exposes only the implemented operations ({@code start}, {@code status},
- * {@code resolve}, {@code approve}, {@code resume}) over the same {@link TestFlowService} the
- * JavaScript namespace uses. Approval binds explicit external values into the approval service;
- * nothing is inferred from model or document text. Later plans add {@code revise}, {@code review},
- * {@code analyze} and {@code export}.</p>
+ * {@code resolve}, {@code approve}, {@code resume}, {@code revise} and {@code export}) over the
+ * same {@link TestFlowService} the JavaScript namespace uses. Approval binds explicit external
+ * values into the approval service; nothing is inferred from model or document text. Export
+ * re-reads saved evidence and never reruns a test or adds an approval. Later plans add
+ * {@code review} and {@code analyze}.</p>
  */
 @Command(
    name = "test-flow",
    mixinStandardHelpOptions = true,
    description = {"Drive the built-in end-to-end QA test flow: "
-      + "start|status|resolve|approve|revise|resume"}
+      + "start|status|resolve|approve|revise|resume|export"}
 )
 public class TestFlowCommand implements Callable<Integer> {
 
@@ -59,7 +60,7 @@ public class TestFlowCommand implements Callable<Integer> {
    @Parameters(
       index = "0",
       arity = "1",
-      description = {"operation: start, status, resolve, approve or resume"}
+      description = {"operation: start, status, resolve, approve, revise, resume or export"}
    )
    String operation;
 
@@ -164,6 +165,10 @@ public class TestFlowCommand implements Callable<Integer> {
       description = {"Path to the explicit revision JSON (old->new case mappings)"})
    String revisionFile;
 
+   @Option(names = {"--output-dir"},
+      description = {"Report output directory inside the flow workspace (default: reports)"})
+   String outputDir;
+
    @Option(names = {"--reason"}, description = {"Human reason for an authorized revision"})
    String reason;
 
@@ -215,8 +220,9 @@ public class TestFlowCommand implements Callable<Integer> {
             case "approve" -> approve(service);
             case "revise" -> revise(service);
             case "resume" -> resume(service);
+            case "export" -> export(service);
             default -> usage("unknown test-flow operation '" + operation
-               + "'; expected start, status, resolve, approve, revise or resume");
+               + "'; expected start, status, resolve, approve, revise, resume or export");
          };
       } catch (ApprovalRequiredException e) {
          return failure(EXIT_APPROVAL_REQUIRED, 409, "APPROVAL_REQUIRED", e);
@@ -315,6 +321,27 @@ public class TestFlowCommand implements Callable<Integer> {
    private int resume(TestFlowService service) throws ApprovalRequiredException {
       requireFlowId("resume");
       return emit(service.resume(flowId));
+   }
+
+   private int export(TestFlowService service) {
+      requireFlowId("export");
+      TestFlowService.ExportResult result = service.export(flowId, outputDir);
+      Map<String, Object> value = new LinkedHashMap<>();
+      value.put("flowId", result.flowId());
+      value.put("outputDir", result.outputDir());
+      value.put("testVerdict", result.testVerdict());
+      value.put("integrityIssues", result.integrityIssues());
+      List<Map<String, Object>> artifacts = new ArrayList<>();
+      for (io.karatelabs.ext.testflow.core.ArtifactRef ref : result.artifacts()) {
+         Map<String, Object> row = new LinkedHashMap<>();
+         row.put("path", ref.path());
+         row.put("sha256", ref.sha256());
+         row.put("size", ref.size());
+         artifacts.add(row);
+      }
+      value.put("artifacts", artifacts);
+      print(value);
+      return EXIT_OK;
    }
 
    private int emit(TestFlowService.Status status) {
