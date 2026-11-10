@@ -23,6 +23,12 @@ import java.util.Objects;
  */
 public final class ResolutionService {
 
+   /**
+    * Audit actor recorded for raw answers imported from a workbook. This is provenance only: it is
+    * never a confirmation actor and cannot close a P0.
+    */
+   public static final String XLSX_IMPORT_ACTOR = "xlsx-import";
+
    private final Workspace workspace;
    private ClarificationReport report;
 
@@ -60,6 +66,102 @@ public final class ResolutionService {
       report = nextReport;
       persist(logLines);
       return report;
+   }
+
+   /**
+    * Import raw product answers read from a filled workbook.
+    *
+    * <p>Every imported value is recorded as {@code answered} with the import actor as provenance.
+    * It can never confirm a question, because the workbook has no trusted basis/confirmation actor
+    * and a P0 closes only through the explicit control-surface confirmation path. Unknown,
+    * duplicate or already-confirmed-and-different answers fail closed, and a failed batch does not
+    * advance the in-memory report.</p>
+    */
+   public ClarificationReport importAnswers(ResolutionBatch batch) {
+      Objects.requireNonNull(batch, "batch");
+      if (batch.isEmpty()) {
+         return report;
+      }
+      Map<String, Object> value = report.value();
+      List<Map<String, Object>> logLines = new ArrayList<>();
+      ClarificationReport nextReport = report;
+      for (ResolutionBatch.Answer answer : batch.answers()) {
+         List<Map<String, Object>> questions = questions(value);
+         Map<String, Object> question = find(questions, answer.questionId());
+         if (question == null) {
+            throw new IllegalArgumentException(
+               "unknown question id: " + answer.questionId());
+         }
+         if (!importAnswer(question, answer)) {
+            continue;
+         }
+         recomputeAdmission(value);
+         nextReport = ClarificationReport.from(value);
+         logLines.add(importLogLine(answer, nextReport.digest()));
+         value = nextReport.value();
+      }
+      report = nextReport;
+      if (!logLines.isEmpty()) {
+         persist(logLines);
+      }
+      return report;
+   }
+
+   /**
+    * Applies one imported answer. A blank workbook answer is not input. A raw answer that is
+    * already recorded is immutable: a different value requires an explicit follow-up question.
+    */
+   private boolean importAnswer(Map<String, Object> question,
+                                ResolutionBatch.Answer answer) {
+      String incoming = answer.productAnswer();
+      if (incoming.isBlank()) {
+         return false;
+      }
+      Map<String, Object> resolution = resolution(question);
+      String status = string(resolution.get("status"));
+      String existing = string(question.get("product_answer"));
+      if (nonBlank(existing) && !existing.equals(incoming)) {
+         throw new IllegalArgumentException(
+            "raw product answer must be preserved; use a follow-up question instead of rewriting it");
+      }
+      boolean changed = false;
+      if (!incoming.equals(existing)) {
+         question.put("product_answer", incoming);
+         changed = true;
+      }
+      if (nonBlank(answer.note()) && !answer.note().equals(string(question.get("note")))) {
+         question.put("note", answer.note());
+         changed = true;
+      }
+      if (!"confirmed".equals(status)) {
+         if (!"answered".equals(status)) {
+            resolution.put("status", "answered");
+            changed = true;
+         }
+         if (!nonBlank(string(resolution.get("actor")))) {
+            resolution.put("actor", XLSX_IMPORT_ACTOR);
+            changed = true;
+         }
+         question.put("resolution", resolution);
+         question.put("blocking_status",
+            blockingFor(string(question.get("priority")), false));
+      }
+      return changed;
+   }
+
+   private static Map<String, Object> importLogLine(ResolutionBatch.Answer answer,
+                                                    String digest) {
+      Map<String, Object> line = new LinkedHashMap<>();
+      line.put("action", "answer");
+      line.put("question_id", answer.questionId());
+      line.put("product_answer", answer.productAnswer());
+      if (nonBlank(answer.note())) {
+         line.put("note", answer.note());
+      }
+      line.put("actor", XLSX_IMPORT_ACTOR);
+      line.put("source", "xlsx");
+      line.put("report_digest", digest);
+      return line;
    }
 
    private String apply(Map<String, Object> value, ResolutionRequest request) {

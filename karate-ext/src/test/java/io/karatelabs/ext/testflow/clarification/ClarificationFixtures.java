@@ -1,5 +1,12 @@
 package io.karatelabs.ext.testflow.clarification;
 
+import io.karatelabs.ext.testflow.core.ArtifactLimits;
+import io.karatelabs.ext.testflow.export.ClarificationXlsxExporter;
+import io.karatelabs.ext.testflow.export.XlsxSupport;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,6 +31,47 @@ public final class ClarificationFixtures {
       report.put("excluded_items", new ArrayList<>());
       report.put("questions", new ArrayList<>());
       return report;
+   }
+
+   /** Zero-question report: a valid clarification result with no product rows. */
+   public static ClarificationReport zeroQuestions() {
+      return ClarificationReport.from(baseReport());
+   }
+
+   /**
+    * A product-filled workbook for {@code Q001}. The answer is only raw data; importing it must
+    * never upgrade the question to {@code confirmed}.
+    */
+   public static Path filledAnswerWorkbook() {
+      List<XlsxSupport.Row> questionRows = new ArrayList<>();
+      questionRows.add(XlsxSupport.row(XlsxSupport.STYLE_TITLE, "产品核对问题表"));
+      questionRows.add(XlsxSupport.row(XlsxSupport.STYLE_SUBTITLE, "需求：订单管理"));
+      questionRows.add(XlsxSupport.row(XlsxSupport.STYLE_SUBTITLE, "填写说明"));
+      questionRows.add(XlsxSupport.row(XlsxSupport.STYLE_HEADER,
+         ClarificationXlsxExporter.QUESTION_COLUMNS.toArray(String[]::new)));
+      questionRows.add(XlsxSupport.row(XlsxSupport.STYLE_WRAP,
+         "Q001", "主流程", "删除订单是否只有主管可以操作？", "订单管理", "P0",
+         "⛔ BLOCKING", "raw product answer", ""));
+      List<XlsxSupport.Sheet> sheets = List.of(
+         new XlsxSupport.Sheet("产品核对问题表", 4, questionRows,
+            List.of(12.0, 12.0, 50.0, 18.0, 10.0, 14.0, 40.0, 30.0),
+            "A4:H5", List.of()),
+         new XlsxSupport.Sheet("需求澄清摘要", 4, List.of(
+            XlsxSupport.row(XlsxSupport.STYLE_TITLE, "需求澄清摘要"),
+            XlsxSupport.row(XlsxSupport.STYLE_SUBTITLE, "需求：订单管理"),
+            XlsxSupport.row(XlsxSupport.STYLE_SUBTITLE, "摘要"),
+            XlsxSupport.row(XlsxSupport.STYLE_HEADER, "项目", "内容"),
+            XlsxSupport.row(XlsxSupport.STYLE_WRAP, "开测准入", "不建议开测")),
+            List.of(24.0, 60.0), "A4:B5", List.of()));
+      try {
+         Path file = Files.createTempFile("clarification-filled-", ".xlsx");
+         XlsxSupport.writeAtomic(file, XlsxSupport.write(new XlsxSupport.Workbook(sheets)),
+            ArtifactLimits.defaults());
+         file.toFile().deleteOnExit();
+         return file;
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot create filled answer workbook", e);
+      }
    }
 
    /**
