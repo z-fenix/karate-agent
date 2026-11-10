@@ -52,7 +52,9 @@ public final class ApiAuthoringExtension implements AgentExtension {
          + "business code and body assertions (never a presence-only #notnull check), keep stable "
          + "scenario/assertion ids, and call Api.validateCandidate before Api.saveCandidate. "
          + "Only exact @scenario=, @assertion= and leaf @req= tags are allowed; unknown or control "
-         + "tags and unsupported executable steps fail closed. The built-in technical review binds "
+         + "tags and unsupported executable steps fail closed. Never use print/logging steps, and "
+         + "never place a recognized raw secret in comments, names, tags or request text; only an "
+         + "approved response-assertion literal is exempt. The built-in technical review binds "
          + "to the exact final bytes and leaves the manifest not-validated for Task 4. Do not use "
          + "ApiToolkit, live sessions, shell or network tools.";
    }

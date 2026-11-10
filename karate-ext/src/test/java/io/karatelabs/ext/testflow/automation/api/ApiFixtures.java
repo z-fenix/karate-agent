@@ -51,6 +51,7 @@ public final class ApiFixtures {
    public static final String APPROVAL_ID = "approval-1";
    public static final String APPROVAL_DIGEST = "a".repeat(64);
    public static final String FEATURE_ASSET = "feature";
+   public static final String RAW_SECRET = "AIzaSyD-1234567890abcdef";
 
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
@@ -101,7 +102,7 @@ public final class ApiFixtures {
       automation.put("evidence_ref", "");
       metadata.put("automation", automation);
       return new CanonicalCase(CASE_ID, "用户", "按用户 ID 查询", "已登录用户",
-         "1. 发送 " + METHOD_PATH + "\n2. 请求体 " + REQUEST_BODY,
+         METHOD_PATH + "\nrequest body " + REQUEST_BODY,
          expectedResult, "P0", "未执行", CanonicalCase.FORMAL, null, metadata);
    }
 
@@ -132,7 +133,7 @@ public final class ApiFixtures {
       String body = "{\"filter\":{\"name\":\"alice smith\"}}";
       return withTexts(approvedCase(),
          "1. 响应状态 200\n2. 业务码 0\n3. 响应体 id 等于 USR-001\n4. 响应体 name 等于 alice",
-         "1. 发送 GET /api/users/USR-001\n2. 请求体 " + body,
+         METHOD_PATH + "\nrequest body " + body,
          List.of(METHOD_PATH, "request body " + body, "status 200", "business.code 0",
             "body.id USR-001", "body.name alice", CRITERION_1, CRITERION_2));
    }
@@ -142,7 +143,7 @@ public final class ApiFixtures {
       return withTexts(approvedCase(),
          "1. 响应状态 200\n2. 业务码 0\n3. 响应体 id 等于 USR-001\n"
             + "4. 不应返回响应状态 500",
-         "1. 发送 " + METHOD_PATH + "\n2. 请求体 " + REQUEST_BODY,
+         METHOD_PATH + "\nrequest body " + REQUEST_BODY,
          List.of(METHOD_PATH, "request body " + REQUEST_BODY, "status 200",
             "business.code 0", "body.id USR-001", "should not return status 500",
             CRITERION_1, CRITERION_2));
@@ -151,7 +152,7 @@ public final class ApiFixtures {
    /** Chinese negative expectedResult (不要...) must not become an approved positive status. */
    public static CanonicalCase caseWithChineseNegativeExpectedResult() {
       return withTexts(approvedCase(), "不要返回响应状态 500",
-         "1. 发送 " + METHOD_PATH + "\n2. 请求体 " + REQUEST_BODY,
+         METHOD_PATH + "\nrequest body " + REQUEST_BODY,
          List.of(METHOD_PATH, "request body " + REQUEST_BODY, "business.code 0",
             "body.id USR-001", "body.name alice", CRITERION_1, CRITERION_2));
    }
@@ -160,8 +161,9 @@ public final class ApiFixtures {
    public static CanonicalCase caseWithNegativeStepsAction() {
       return withTexts(approvedCase(),
          "1. 响应状态 200\n2. 业务码 0\n3. 响应体 id 等于 USR-001\n4. 响应体 name 等于 alice",
-         "1. 不应调用 GET /api/admin/delete",
-         List.of("status 200", "business.code 0", "body.id USR-001", "body.name alice",
+         "不应调用 GET /api/admin/delete",
+         List.of(METHOD_PATH, "request body " + REQUEST_BODY, "status 200",
+            "business.code 0", "body.id USR-001", "body.name alice",
             CRITERION_1, CRITERION_2));
    }
 
@@ -183,6 +185,54 @@ public final class ApiFixtures {
             "body.url https://cdn.example.test/avatar.png",
             "body.template ${user-id}",
             "body.token AIzaSyD-1234567890abcdef",
+            CRITERION_1, CRITERION_2));
+   }
+
+   /** Approved request body is pinned only in steps; it must be rendered and required. */
+   public static CanonicalCase caseWithStepsOnlyRequestBody() {
+      return withTexts(approvedCase(),
+         "1. 响应状态 200\n2. 业务码 0\n3. 响应体 id 等于 USR-001\n4. 响应体 name 等于 alice",
+         METHOD_PATH + "\nrequest body " + REQUEST_BODY,
+         List.of(METHOD_PATH, "status 200", "business.code 0", "body.id USR-001",
+            "body.name alice", CRITERION_1, CRITERION_2));
+   }
+
+   /** Combined body clauses must yield separate oracles, never one combined literal. */
+   public static CanonicalCase caseWithCombinedBodyClauses() {
+      return withTexts(approvedCase(),
+         "1. 响应状态 200\n2. 业务码 0",
+         METHOD_PATH + "\nrequest body " + REQUEST_BODY,
+         List.of(METHOD_PATH, "request body " + REQUEST_BODY, "status 200",
+            "business.code 0", "body.id USR-001 且 name 等于 alice",
+            CRITERION_1, CRITERION_2));
+   }
+
+   /** A negative body comparison must never be captured as a literal value. */
+   public static CanonicalCase caseWithNegativeComparisonBody() {
+      return withTexts(approvedCase(), approvedCase().expectedResult(),
+         approvedCase().steps(),
+         List.of(METHOD_PATH, "request body " + REQUEST_BODY, "status 200",
+            "business.code 0", "body.id not equals WRONG",
+            CRITERION_1, CRITERION_2));
+   }
+
+   /** Unambiguous response.code/response.status/响应状态码 aliases are positive clauses. */
+   public static CanonicalCase caseWithResponseAliases() {
+      return withTexts(approvedCase(),
+         "1. 响应状态码 200\n2. 业务码 0\n3. 响应体 id 等于 USR-001\n4. 响应体 name 等于 alice",
+         approvedCase().steps(),
+         List.of(METHOD_PATH, "request body " + REQUEST_BODY, "response.status 200",
+            "response.code 0", "body.id USR-001", "body.name alice",
+            CRITERION_1, CRITERION_2));
+   }
+
+   /** Action only in expectedResult: recognized but intentionally rejected for clarification. */
+   public static CanonicalCase caseWithExpectedResultOnlyAction() {
+      return withTexts(approvedCase(),
+         "1. 响应状态 200\n2. 业务码 0\n3. 响应体 id 等于 USR-001\n"
+            + "4. 响应体 name 等于 alice\n5. GET /api/users/USR-001",
+         "",
+         List.of("status 200", "business.code 0", "body.id USR-001", "body.name alice",
             CRITERION_1, CRITERION_2));
    }
 
@@ -385,6 +435,33 @@ public final class ApiFixtures {
       return FeatureSource.of(base + "\n" + tags + scenario);
    }
 
+   public static FeatureSource featureWithPrintSecret() {
+      return FeatureSource.of(approvedFeature().text().replace("    * status 200\n",
+         "    * print '" + RAW_SECRET + "'\n    * status 200\n"));
+   }
+
+   public static FeatureSource featureWithCommentSecret() {
+      return FeatureSource.of(approvedFeature().text().replace("    * method get\n",
+         "    # " + RAW_SECRET + "\n    * method get\n"));
+   }
+
+   public static FeatureSource featureWithFeatureTitleSecret() {
+      return FeatureSource.of(approvedFeature().text().replace(
+         "Feature: USR-001 approved REST scenario",
+         "Feature: " + RAW_SECRET + " approved REST scenario"));
+   }
+
+   public static FeatureSource featureWithScenarioNameSecret() {
+      return FeatureSource.of(approvedFeature().text().replace(
+         "Scenario: approved user lookup",
+         "Scenario: " + RAW_SECRET + " approved user lookup"));
+   }
+
+   public static FeatureSource featureWithScenarioTagSecret() {
+      return FeatureSource.of(approvedFeature().text().replace(
+         "@scenario=USR-001-main", "@scenario=" + RAW_SECRET));
+   }
+
    /** Adds an executable step that is outside the restricted supported set. */
    public static FeatureSource featureWithUnsupportedExecutableStep(String step) {
       return FeatureSource.of(approvedFeature().text().replace("    * status 200\n",
@@ -416,10 +493,13 @@ public final class ApiFixtures {
    // ---- workspace and authorization fixture ----
 
    public static Fixture installAuthoringWorkspace(Path root) {
-      return installAuthoringWorkspace(root, approvedCase(),
-         new CaseApprovalRequest.ExecutionPolicy("staging", List.of("api.example.test"),
-            List.of("rest"), List.of(), List.of("qa"), List.of("secret://qa/user"),
-            List.of(), List.of(), "none", 0, 2));
+      return installAuthoringWorkspace(root, approvedCase(), defaultPolicy());
+   }
+
+   public static CaseApprovalRequest.ExecutionPolicy defaultPolicy() {
+      return new CaseApprovalRequest.ExecutionPolicy("staging", List.of("api.example.test"),
+         List.of("rest"), List.of(), List.of("qa"), List.of("secret://qa/user"),
+         List.of(), List.of(), "none", 0, 2);
    }
 
    public static Fixture installAuthoringWorkspace(Path root, CanonicalCase approvedCase,

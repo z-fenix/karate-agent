@@ -24,8 +24,9 @@ If a candidate source asserts something that is not in the approved `expectedRes
 
 Author through the stage-specific `ApiAuthoringExtension` around the non-interactive `ApiTest`
 project/source model. Do **not** use the interactive `ApiToolkit`, live sessions, interactive
-send, shell, network or any execution verb. The extension exposes inspection, candidate validation
-and a confined save only. Interactive sends and shell execution are not available.
+send, shell, network or any execution verb. `print`/logging steps are rejected entirely. The
+extension exposes inspection, candidate validation and a confined save only. Interactive sends
+and shell execution are not available.
 
 ## Pin request evidence and strong assertions
 
@@ -70,4 +71,6 @@ Write only into the approved test directory (`automation/features/<caseId>.featu
 review artifact under `automation/reviews/`). Reject path traversal and symbolic-link escapes,
 publish atomically, and verify the read-back bytes. Do not touch approvals, flow state, source,
 journal or any execution projection. Secrets stay explicit `secret://` references; never write or
-echo a raw credential value.
+echo a raw credential value. Comments, feature/scenario names, tags and every other non-response
+region are scanned for recognized raw secrets; only an explicitly approved response-assertion
+literal value is exempt from that source scan.

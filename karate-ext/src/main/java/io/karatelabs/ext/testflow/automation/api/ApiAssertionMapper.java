@@ -44,13 +44,19 @@ public final class ApiAssertionMapper {
    private static final Pattern EXACT_REQUEST_BODY = Pattern.compile(
       "(?is)^(?:request\\s+body|请求体)\\s*[:=]?\\s*([\\{\\[].*)$");
    private static final Pattern EXACT_STATUS = Pattern.compile(
-      "(?i)^(?:status|状态码|响应状态|http status)\\s*[:=]?\\s*([1-5]\\d{2})$");
+      "(?i)^(?:status|状态码|响应状态|响应状态码|response\\.status|http status)"
+         + "\\s*[:=]?\\s*([1-5]\\d{2})$");
    private static final Pattern EXACT_BUSINESS = Pattern.compile(
-      "(?i)^(?:business[._-]?code|biz[._-]?code|业务码|业务代码|返回码|响应码)"
-         + "\\s*[:=]?\\s*(-?\\d+)$");
-   private static final Pattern EXACT_BODY_CLAUSE = Pattern.compile(
+      "(?i)^(?:business[._-]?code|biz[._-]?code|业务码|业务代码|返回码|响应码|"
+         + "response\\.code)\\s*[:=]?\\s*(-?\\d+)$");
+   private static final Pattern BODY_PREFIX = Pattern.compile(
       "(?i)^(?:body|response|响应体)[\\s.:]*([A-Za-z_][A-Za-z0-9_.]*)"
-         + "\\s*(?:==|=|等于|为|是)?\\s*(.+)$");
+         + "\\s*(.*)$");
+   private static final Pattern BODY_SUBSEQUENT = Pattern.compile(
+      "(?i)^([A-Za-z_][A-Za-z0-9_]*)\\s*(?:==|=|等于|为|是)\\s*(.+)$");
+   private static final Pattern NEGATIVE_COMPARISON = Pattern.compile(
+      "(?i)^\\s*(!=|<>|不等于|不为|不是|not\\s+equals?\\b|does\\s+not\\b|"
+         + "should\\s+not\\b)");
    private static final Pattern STEP_METHOD = Pattern.compile("(?i)^method\\s+(\\S+)\\s*$");
    private static final Pattern STEP_PATH = Pattern.compile("(?i)^(?:url|path)\\s+(.+)$");
    private static final Pattern STEP_REQUEST = Pattern.compile("(?i)^request\\b(.*)$");
@@ -180,6 +186,9 @@ public final class ApiAssertionMapper {
       for (String raw : testCase.metadataStrings("assertionPlan")) {
          parsePlanClause(raw, methodPaths, requestBodies, statuses, businessCodes, bodyValues);
       }
+      for (String raw : lines(testCase.steps())) {
+         parsePlanClause(raw, methodPaths, requestBodies, statuses, businessCodes, bodyValues);
+      }
       for (String raw : lines(testCase.expectedResult())) {
          parseResultClause(raw, methodPaths, statuses, businessCodes, bodyValues);
       }
@@ -259,9 +268,9 @@ public final class ApiAssertionMapper {
          businessCodes.add(bigInteger(business.group(1)));
          return;
       }
-      Matcher body = EXACT_BODY_CLAUSE.matcher(line);
+      Matcher body = BODY_PREFIX.matcher(line);
       if (body.matches()) {
-         addBodyValue(body.group(1), body.group(2), bodyValues);
+         parseBodyClauses(body.group(1), body.group(2), bodyValues);
          return;
       }
       if (isRequirementCriterion(line)) {
@@ -288,9 +297,9 @@ public final class ApiAssertionMapper {
          businessCodes.add(bigInteger(business.group(1)));
          return;
       }
-      Matcher body = EXACT_BODY_CLAUSE.matcher(line);
+      Matcher body = BODY_PREFIX.matcher(line);
       if (body.matches()) {
-         addBodyValue(body.group(1), body.group(2), bodyValues);
+         parseBodyClauses(body.group(1), body.group(2), bodyValues);
          return;
       }
       Matcher methodPath = EXACT_METHOD_PATH.matcher(line);
@@ -300,6 +309,116 @@ public final class ApiAssertionMapper {
       }
       throw new IllegalArgumentException(
          "unrecognized approved expectedResult clause: " + line);
+   }
+
+   /** Structural body clause parser: connectors split clauses; operators cannot be swallowed. */
+   private static void parseBodyClauses(String field, String remainder,
+                                        Map<String, Literal> bodyValues) {
+      String raw = remainder == null ? "" : remainder.trim();
+      if (raw.isEmpty()) {
+         throw new IllegalArgumentException(
+            "approved body clause has no value for field " + field);
+      }
+      List<String> clauses = splitBodyClauses(raw);
+      for (int index = 0; index < clauses.size(); index++) {
+         String clause = clauses.get(index).trim();
+         if (clause.isEmpty()) {
+            throw new IllegalArgumentException("approved body clause is empty");
+         }
+         if (index == 0) {
+            String value = stripBodyOperator(clause);
+            if (NEGATIVE_COMPARISON.matcher(value).find()) {
+               throw new IllegalArgumentException(
+                  "approved body clause uses a negative comparison: " + field + " " + clause);
+            }
+            addBodyValue(field, value, bodyValues);
+            continue;
+         }
+         Matcher nested = BODY_PREFIX.matcher(clause);
+         if (nested.matches()) {
+            parseBodyClauses(nested.group(1), nested.group(2), bodyValues);
+            continue;
+         }
+         Matcher subsequent = BODY_SUBSEQUENT.matcher(clause);
+         if (subsequent.matches()) {
+            String value = subsequent.group(2).trim();
+            if (NEGATIVE_COMPARISON.matcher(value).find()) {
+               throw new IllegalArgumentException(
+                  "approved body clause uses a negative comparison: " + clause);
+            }
+            addBodyValue(subsequent.group(1), value, bodyValues);
+            continue;
+         }
+         throw new IllegalArgumentException(
+            "unrecognized approved body sub-clause: " + clause);
+      }
+   }
+
+   private static String stripBodyOperator(String clause) {
+      String value = clause.trim();
+      for (String operator : List.of("==", "=", "等于", "为", "是")) {
+         if (value.startsWith(operator)) {
+            return value.substring(operator.length()).trim();
+         }
+      }
+      return value;
+   }
+
+   /** Splits on explicit connectors outside quotes/JSON so literals are never truncated. */
+   private static List<String> splitBodyClauses(String text) {
+      List<String> clauses = new ArrayList<>();
+      StringBuilder current = new StringBuilder();
+      char quote = 0;
+      boolean escape = false;
+      int depth = 0;
+      for (int index = 0; index < text.length(); index++) {
+         char value = text.charAt(index);
+         if (quote != 0) {
+            current.append(value);
+            if (escape) {
+               escape = false;
+            } else if (value == '\\') {
+               escape = true;
+            } else if (value == quote) {
+               quote = 0;
+            }
+            continue;
+         }
+         if (value == '\'' || value == '"') {
+            quote = value;
+            current.append(value);
+            continue;
+         }
+         if (value == '{' || value == '[') {
+            depth++;
+            current.append(value);
+            continue;
+         }
+         if (value == '}' || value == ']') {
+            depth = Math.max(0, depth - 1);
+            current.append(value);
+            continue;
+         }
+         if (depth == 0 && (value == ';' || value == '；')) {
+            clauses.add(current.toString());
+            current.setLength(0);
+            continue;
+         }
+         if (depth == 0 && text.startsWith("并且", index)) {
+            clauses.add(current.toString());
+            current.setLength(0);
+            index++;
+            continue;
+         }
+         if (depth == 0 && value == '且') {
+            clauses.add(current.toString());
+            current.setLength(0);
+            continue;
+         }
+         current.append(value);
+      }
+      clauses.add(current.toString());
+      return clauses;
    }
 
    private static void addBodyValue(String field, String rawValue,
@@ -476,7 +595,12 @@ public final class ApiAssertionMapper {
          String bodyText = step.getText() == null ? "" : step.getText();
          String text = (keyword + " " + bodyText).trim()
             .replaceFirst("(?i)^(Given|When|Then|And|But)\\s+", "");
-         if (text.isEmpty() || text.startsWith("print ")) {
+         if (text.isEmpty()) {
+            continue;
+         }
+         if (text.equals("print") || text.startsWith("print ")) {
+            issues.add(ValidationIssue.of("step.unsupported",
+               "print/logging steps are not allowed in restricted REST source: " + text));
             continue;
          }
          Matcher method = STEP_METHOD.matcher(text);

@@ -368,7 +368,7 @@ public class ApiAssertionMapperTest {
    @Test
    public void expectedResultOnlyActionIsRejectedAsDocumentedFailClosedLimitation() {
       io.karatelabs.ext.testflow.design.CanonicalCase testCase =
-         ApiFixtures.caseWithUnparseableRequestEvidence();
+         ApiFixtures.caseWithExpectedResultOnlyAction();
       TechnicalReviewResult result = new ApiTechnicalReviewGate()
          .review(testCase, ApiFixtures.approvedFeature());
       assertFalse(result.passed());
@@ -385,6 +385,78 @@ public class ApiAssertionMapperTest {
          ApiFixtures.approvedCase().metadataStrings("assertionPlan"));
       TechnicalReviewResult result = new ApiTechnicalReviewGate()
          .review(testCase, ApiFixtures.approvedFeature());
+      assertFalse(result.passed());
+      assertTrue(codes(result.issues()).toString(),
+         codes(result.issues()).contains("approved.expectation.unparseable"));
+   }
+
+   @Test
+   public void printStepsAreRejectedEntirely() {
+      for (String print : List.of("print 'value'", "print read('secret.txt')",
+         "print foo()")) {
+         TechnicalReviewResult result = new ApiTechnicalReviewGate().review(
+            ApiFixtures.approvedCase(),
+            ApiFixtures.featureWithUnsupportedExecutableStep(print));
+         assertFalse("print must be rejected: " + print, result.passed());
+         assertTrue(result.issues().toString(),
+            codes(result.issues()).contains("step.unsupported"));
+      }
+   }
+
+   @Test
+   public void stepsApprovedRequestBodyMustBeRenderedAndRequired() {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+         ApiFixtures.caseWithStepsOnlyRequestBody();
+      String generated = new ApiAssertionMapper().renderFeature(testCase);
+      assertTrue(generated, generated.contains("request {\"name\":\"alice\"}"));
+      assertTrue(new ApiTechnicalReviewGate().review(testCase, FeatureSource.of(generated))
+         .passed());
+
+      String omitted = generated.replace("    * request {\"name\":\"alice\"}\n", "");
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(testCase, FeatureSource.of(omitted));
+      assertFalse(result.passed());
+      assertTrue(codes(result.issues()).toString(),
+         codes(result.issues()).contains("request.body.required"));
+   }
+
+   @Test
+   public void combinedBodyClausesProduceSeparateOracles() {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+         ApiFixtures.caseWithCombinedBodyClauses();
+      String generated = new ApiAssertionMapper().renderFeature(testCase);
+
+      assertTrue(generated, generated.contains("match response.id == \"USR-001\""));
+      assertTrue(generated, generated.contains("match response.name == \"alice\""));
+      assertFalse(generated, generated.contains("USR-001 且 name"));
+      assertTrue(new ApiTechnicalReviewGate().review(testCase, FeatureSource.of(generated))
+         .passed());
+   }
+
+   @Test
+   public void negativeBodyComparisonCannotBeCapturedAsLiteral() {
+      TechnicalReviewResult result = new ApiTechnicalReviewGate().review(
+         ApiFixtures.caseWithNegativeComparisonBody(), ApiFixtures.approvedFeature());
+      assertFalse(result.passed());
+      assertTrue(codes(result.issues()).toString(),
+         codes(result.issues()).contains("approved.expectation.unparseable"));
+   }
+
+   @Test
+   public void responseCodeAndStatusAliasesArePositiveClauses() {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+         ApiFixtures.caseWithResponseAliases();
+      String generated = new ApiAssertionMapper().renderFeature(testCase);
+      assertTrue(new ApiTechnicalReviewGate().review(testCase, FeatureSource.of(generated))
+         .passed());
+      assertTrue(generated, generated.contains("status 200"));
+      assertTrue(generated, generated.contains("match response.code == 0"));
+   }
+
+   @Test
+   public void negativeStepsAlongsideAValidAssertionPlanStillFail() {
+      TechnicalReviewResult result = new ApiTechnicalReviewGate().review(
+         ApiFixtures.caseWithNegativeStepsAction(), ApiFixtures.approvedFeature());
       assertFalse(result.passed());
       assertTrue(codes(result.issues()).toString(),
          codes(result.issues()).contains("approved.expectation.unparseable"));

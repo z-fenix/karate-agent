@@ -402,6 +402,39 @@ public class RestApiChannelTest {
          fixture.workspace().root().resolve("automation/features")));
    }
 
+   @Test
+   public void rawSecretsOutsideResponseLiteralsAreRejectedAndNeverPersisted() throws Exception {
+      List<FeatureSource> sources = List.of(
+         ApiFixtures.featureWithPrintSecret(),
+         ApiFixtures.featureWithCommentSecret(),
+         ApiFixtures.featureWithFeatureTitleSecret(),
+         ApiFixtures.featureWithScenarioNameSecret(),
+         ApiFixtures.featureWithScenarioTagSecret());
+      for (FeatureSource source : sources) {
+         List<io.karatelabs.ext.testflow.core.ValidationIssue> issues =
+            RestApiChannel.candidatePolicyIssues(ApiFixtures.approvedCase(),
+               ApiFixtures.channelContext(), ApiFixtures.defaultPolicy(), source.text());
+         assertTrue(source.text(), issues.toString().contains("source.rawSecret"));
+      }
+
+      ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+         temp.newFolder("comment-secret").toPath());
+      assertThrows(SecurityException.class, () -> new RestApiChannel().author(
+         withFeatureAsset(fixture.context(), ApiFixtures.featureWithCommentSecret().text())));
+      assertEquals(List.of(), ApiFixtures.fileNames(
+         fixture.workspace().root().resolve("automation/features")));
+   }
+
+   @Test
+   public void printSecretSourceIsNeverSaved() throws Exception {
+      ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+         temp.newFolder("print-secret").toPath());
+      assertThrows(SecurityException.class, () -> new RestApiChannel().author(
+         withFeatureAsset(fixture.context(), ApiFixtures.featureWithPrintSecret().text())));
+      assertEquals(List.of(), ApiFixtures.fileNames(
+         fixture.workspace().root().resolve("automation/features")));
+   }
+
    private AuthoringContext withFeatureAsset(AuthoringContext context, String feature) {
       Map<String, Object> assets = new LinkedHashMap<>(context.channelContext().protocolAssets());
       assets.put(ApiFixtures.FEATURE_ASSET, feature);

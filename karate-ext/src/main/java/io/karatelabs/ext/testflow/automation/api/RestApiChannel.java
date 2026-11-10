@@ -64,6 +64,9 @@ public final class RestApiChannel implements AutomationChannel {
    private static final Pattern APPROVAL_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
    private static final Pattern ABSOLUTE_URL =
       Pattern.compile("(?i)https?://([^/\\s'\"?#]+)");
+   private static final Pattern RESPONSE_ASSERTION_PREFIX = Pattern.compile(
+      "(?i)^(\\s*(?:\\*|Given|When|Then|And|But)\\s+match\\s+response(?:\\.body)?"
+         + "\\.[A-Za-z_][A-Za-z0-9_]*\\s*==\\s*).*$");
    private static final Set<String> MOBILE_PROTOCOLS = Set.of("mobile", "appium");
    private static final Set<String> MOBILE_SURFACES = Set.of(
       "mobile", "native", "native-mobile", "appium", "ios", "android");
@@ -401,6 +404,11 @@ public final class RestApiChannel implements AutomationChannel {
                                                       CaseApprovalRequest.ExecutionPolicy policy,
                                                       String source) {
       List<ValidationIssue> issues = new ArrayList<>();
+      if (containsNonResponseRawSecret(source)) {
+         issues.add(ValidationIssue.of("source.rawSecret",
+            "the candidate source contains a recognized raw secret outside approved response "
+               + "assertion literals; use a secret:// reference"));
+      }
       ApiAssertionMapper.Inspection inspection = new ApiAssertionMapper().inspect(testCase,
          FeatureSource.of(source));
       for (ApiAssertionMapper.ScenarioFacts facts : inspection.scenarios()) {
@@ -448,6 +456,21 @@ public final class RestApiChannel implements AutomationChannel {
             "a relative approved path needs explicit approved target evidence"));
       }
       return issues;
+   }
+
+   /**
+    * Scans all source regions except the literal value of a parsed response-assertion step.
+    * Comments, feature/scenario names, tags, request steps and other text are never masked.
+    */
+   private static boolean containsNonResponseRawSecret(String source) {
+      for (String line : source.split("\\R", -1)) {
+         Matcher response = RESPONSE_ASSERTION_PREFIX.matcher(line);
+         String scanned = response.matches() ? response.group(1) : line;
+         if (ChannelContext.containsRawSecret(scanned)) {
+            return true;
+         }
+      }
+      return false;
    }
 
    private static boolean approvedTargetKnown(CanonicalCase testCase,
