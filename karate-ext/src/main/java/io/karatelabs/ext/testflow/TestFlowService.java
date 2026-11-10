@@ -137,18 +137,28 @@ public final class TestFlowService {
     * test/run, writes a canonical definition, adds a human approval or contacts a tracker/network;
     * every output stays inside the flow workspace.
     */
-   public ExportResult export(String flowId, String outputDir) {
+   public ExportResult export(String flowId, String outputDir) throws ApprovalRequiredException {
       validateFlowId(flowId);
       Workspace workspace = Workspace.open(projectRoot, flowId);
       ExecutionReportService reportService = new ExecutionReportService();
-      ReportRequest request = reportService.load(workspace, outputDir);
-      ExecutionReportService.Exported exported = reportService.exportWithReport(request);
-      TestReport report = exported.report();
-      return new ExportResult(flowId, request.outputDir(), report.testVerdict(),
-         report.integrityIssues(), exported.artifacts());
+      try {
+         return new FlowStore(workspace).withLock(() -> {
+            ReportRequest request = reportService.load(workspace, outputDir);
+            ExecutionReportService.Exported exported = reportService.exportWithReport(request);
+            TestReport report = exported.report();
+            return new ExportResult(flowId, request.outputDir(), report.testVerdict(),
+               report.integrityIssues(), exported.artifacts());
+         });
+      } catch (ApprovalRequiredException e) {
+         throw e;
+      } catch (RuntimeException e) {
+         throw e;
+      } catch (Exception e) {
+         throw new IllegalStateException("report export failed", e);
+      }
    }
 
-   public ExportResult export(String flowId) {
+   public ExportResult export(String flowId) throws ApprovalRequiredException {
       return export(flowId, null);
    }
 

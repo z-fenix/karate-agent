@@ -21,6 +21,8 @@
     "assertionId": { "type": "string" },
     "runId": { "type": "string" },
     "runType": { "const": "formal" },
+    "sourceDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "approvedCaseDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "firstSeen": { "type": "string" },
     "lastSeen": { "type": "string" },
     "regressionHistory": { "type": "array", "items": { "type": "string" } },
@@ -82,7 +84,8 @@
   "required": [
     "schema", "bugId", "fingerprint", "status", "classification", "title", "summary",
     "requirementCriteria", "caseId", "casePriority", "scriptRef", "scenarioStableId",
-    "failedStep", "assertionId", "runId", "runType", "firstSeen", "lastSeen",
+    "failedStep", "assertionId", "runId", "runType", "sourceDigest", "approvedCaseDigest",
+    "firstSeen", "lastSeen",
     "regressionHistory", "environment", "target", "provider", "protocol", "browser",
     "mockDisclosure", "preconditions", "approvedReproductionSteps", "automationReference",
     "expected", "actual", "failureMessage", "evidence", "suppressionDisclosures",

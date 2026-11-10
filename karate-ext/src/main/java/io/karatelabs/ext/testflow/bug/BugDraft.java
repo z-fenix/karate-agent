@@ -31,6 +31,8 @@ public record BugDraft(
    String assertionId,
    String runId,
    String runType,
+   String sourceDigest,
+   String approvedCaseDigest,
    String firstSeen,
    String lastSeen,
    List<String> regressionHistory,
@@ -65,11 +67,21 @@ public record BugDraft(
          throw new IllegalArgumentException("bug schema must be " + SCHEMA);
       }
       bugId = required("bugId", bugId);
+      if (!bugId.matches("BUG-[0-9A-F]{12,64}")) {
+         throw new IllegalArgumentException("bugId must be BUG- followed by uppercase hex");
+      }
       fingerprint = required("fingerprint", fingerprint);
+      if (!fingerprint.matches("[0-9a-f]{64}")) {
+         throw new IllegalArgumentException("fingerprint must be 64 lowercase hexadecimal");
+      }
       if (!STATUS_DRAFT.equals(status)) {
          throw new IllegalArgumentException("a Bug draft must have status=draft");
       }
       classification = required("classification", classification);
+      if (!"product-defect-candidate".equals(classification)) {
+         throw new IllegalArgumentException(
+            "a Bug draft classification must be product-defect-candidate");
+      }
       title = required("title", title);
       summary = text(summary);
       requirementCriteria = copy("requirementCriteria", requirementCriteria);
@@ -80,7 +92,11 @@ public record BugDraft(
       failedStep = text(failedStep);
       assertionId = text(assertionId);
       runId = text(runId);
-      runType = text(runType);
+      if (!"formal".equals(runType)) {
+         throw new IllegalArgumentException("a Bug draft must bind runType=formal");
+      }
+      sourceDigest = digest("sourceDigest", sourceDigest);
+      approvedCaseDigest = digest("approvedCaseDigest", approvedCaseDigest);
       firstSeen = text(firstSeen);
       lastSeen = text(lastSeen);
       regressionHistory = copy("regressionHistory", regressionHistory);
@@ -156,6 +172,7 @@ public record BugDraft(
          string(value.get("scriptRef")), string(value.get("scenarioStableId")),
          string(value.get("failedStep")), string(value.get("assertionId")),
          string(value.get("runId")), string(value.get("runType")),
+         string(value.get("sourceDigest")), string(value.get("approvedCaseDigest")),
          string(value.get("firstSeen")), string(value.get("lastSeen")),
          strings(value.get("regressionHistory")), string(value.get("environment")),
          string(value.get("target")), string(value.get("provider")),
@@ -188,6 +205,8 @@ public record BugDraft(
       value.put("assertionId", assertionId);
       value.put("runId", runId);
       value.put("runType", runType);
+      value.put("sourceDigest", sourceDigest);
+      value.put("approvedCaseDigest", approvedCaseDigest);
       value.put("firstSeen", firstSeen);
       value.put("lastSeen", lastSeen);
       value.put("regressionHistory", regressionHistory);
@@ -239,6 +258,8 @@ public record BugDraft(
       field(out, "失败步骤", failedStep);
       field(out, "断言", assertionId);
       field(out, "运行", runId + "（runType=" + runType + "）");
+      field(out, "批准用例摘要", approvedCaseDigest);
+      field(out, "最终源摘要", sourceDigest);
       field(out, "首次/最近出现", firstSeen + " → " + lastSeen);
       field(out, "回归历史", String.join("；", regressionHistory));
       field(out, "环境", environment);
@@ -353,6 +374,14 @@ public record BugDraft(
          throw new IllegalArgumentException(name + " must not be blank");
       }
       return value;
+   }
+
+   private static String digest(String name, String value) {
+      String text = text(value);
+      if (!text.matches("[0-9a-f]{64}")) {
+         throw new IllegalArgumentException(name + " must be 64 lowercase hexadecimal");
+      }
+      return text;
    }
 
    private static String string(Object value) {

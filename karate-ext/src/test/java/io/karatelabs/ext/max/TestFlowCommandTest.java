@@ -179,8 +179,8 @@ public class TestFlowCommandTest {
       command.flowId = "flow-1";
       command.outputDir = "reports";
 
-      assertEquals(TestFlowCommand.EXIT_ERROR, command.run());
-      assertEquals("ERROR", json(err).get("code"));
+      assertEquals(TestFlowCommand.EXIT_APPROVAL_REQUIRED, command.run());
+      assertEquals("APPROVAL_REQUIRED", json(err).get("code"));
       assertFalse(Files.exists(Workspace.open(root, "flow-1")
          .resolve("reports/test-report.json")));
    }

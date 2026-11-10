@@ -156,15 +156,22 @@ public final class ReportFixtures {
             Sha256.a(evidence), evidence.length);
          ArtifactRef secondRef = new ArtifactRef("runs/run-green-2/evidence.json",
             Sha256.a(evidence), evidence.length);
+         byte[] nativeBytes = "{\"events\":[]}\n".getBytes(StandardCharsets.UTF_8);
+         ArtifactRef nativeOne = new ArtifactRef("runs/run-green-1/karate-json/karate-events.jsonl",
+            Sha256.a(nativeBytes), nativeBytes.length);
+         ArtifactRef nativeTwo = new ArtifactRef("runs/run-green-2/karate-json/karate-events.jsonl",
+            Sha256.a(nativeBytes), nativeBytes.length);
+         workspace.replaceAtomic(nativeOne.path(), nativeBytes);
+         workspace.replaceAtomic(nativeTwo.path(), nativeBytes);
          ReportRequest.CaseInput one = new ReportRequest.CaseInput(green,
             result(green.caseId(), CaseExecutionResult.PASS, "passed", "run-green-1", 1, 2, 2),
             "automation/features/USR-001.feature", List.of("USR-001-main"),
-            List.of("USR-001-A1", "USR-001-A2"), List.of(first), "implemented",
+            List.of("USR-001-A1", "USR-001-A2"), List.of(first, nativeOne), "implemented",
             "verified-green", false, false, false, "", List.of());
          ReportRequest.CaseInput two = new ReportRequest.CaseInput(second,
             result(second.caseId(), CaseExecutionResult.PASS, "passed", "run-green-2", 1, 2, 1),
             "automation/features/USR-002.feature", List.of("USR-002-main"),
-            List.of("USR-002-A1"), List.of(secondRef), "implemented", "verified-green",
+            List.of("USR-002-A1"), List.of(secondRef, nativeTwo), "implemented", "verified-green",
             false, false, false, "", List.of());
          ReportRequest.FlowSummary summary = ReportRequest.FlowSummary.empty()
             .withInputs(List.of(new ReportRequest.InputRecord("source/prd.md",

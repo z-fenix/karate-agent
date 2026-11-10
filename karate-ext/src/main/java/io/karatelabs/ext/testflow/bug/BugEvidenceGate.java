@@ -182,6 +182,23 @@ public final class BugEvidenceGate {
          add(issues, "diagnosis.case-mismatch",
             "the diagnosis belongs to another approved case");
       }
+      if (!evidence.manifest().approvedCaseDigest().equals(diagnosis.approvedCaseDigest())
+         || !evidence.manifest().approvedCaseDigest().equals(
+            evidence.formalRun().approvedCaseDigest())) {
+         add(issues, "diagnosis.approved-case-digest",
+            "the diagnosis is not bound to the exact approved case digest");
+      }
+      if (!evidence.manifest().sourceDigest().equals(diagnosis.sourceDigest())
+         || !evidence.manifest().sourceDigest().equals(evidence.formalRun().sourceDigest())) {
+         add(issues, "diagnosis.source-digest",
+            "the diagnosis is not bound to the exact final source digest");
+      }
+      if (diagnosis.evidenceRefs().isEmpty()
+         || diagnosis.evidenceRefs().stream().noneMatch(ref ->
+            ref.contains(evidence.formalRun().runId()))) {
+         add(issues, "diagnosis.evidence-refs",
+            "the diagnosis does not reference the exact run artifact");
+      }
       if (!diagnosis.missingEvidence().isEmpty()) {
          add(issues, "diagnosis.missing-evidence",
             "the diagnosis still has unresolved missing evidence: "
@@ -271,6 +288,13 @@ public final class BugEvidenceGate {
          if (!evidence.formalRun().runId().equals(value.runId())) {
             add(issues, "evidence.run:" + type,
                "required " + type + " evidence is not bound to the exact formal run");
+         }
+         if (value.relativePath().isBlank()) {
+            add(issues, "evidence.path.required:" + type,
+               "required " + type + " evidence needs an original run artifact path");
+         } else if (!value.sha256().matches("[0-9a-f]{64}")) {
+            add(issues, "evidence.digest.required:" + type,
+               "required " + type + " evidence needs its exact SHA-256");
          }
       }
       if (!relatedArtifact) {

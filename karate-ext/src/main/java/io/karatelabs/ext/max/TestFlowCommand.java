@@ -323,7 +323,7 @@ public class TestFlowCommand implements Callable<Integer> {
       return emit(service.resume(flowId));
    }
 
-   private int export(TestFlowService service) {
+   private int export(TestFlowService service) throws ApprovalRequiredException {
       requireFlowId("export");
       TestFlowService.ExportResult result = service.export(flowId, outputDir);
       Map<String, Object> value = new LinkedHashMap<>();
@@ -341,7 +341,11 @@ public class TestFlowCommand implements Callable<Integer> {
       }
       value.put("artifacts", artifacts);
       print(value);
-      return EXIT_OK;
+      return switch (result.testVerdict()) {
+         case "PASS" -> EXIT_OK;
+         case "FAIL" -> EXIT_ERROR;
+         default -> EXIT_BLOCKED;
+      };
    }
 
    private int emit(TestFlowService.Status status) {

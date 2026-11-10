@@ -124,6 +124,37 @@ public final class BugFixtures {
          manifest().scriptRef());
    }
 
+   public static BugEvidence blankMandatoryEvidencePaths() {
+      List<BugEvidence.Evidence> evidence = List.of(
+         new BugEvidence.Evidence("EV-EXPECTED", "approved-expectation", "formal_run",
+            FORMAL_RUN_ID, "", "", "application/json", "blank expected"),
+         new BugEvidence.Evidence("EV-ACTUAL", "real-actual", "formal_run", FORMAL_RUN_ID,
+            "", "", "application/json", "blank actual"),
+         new BugEvidence.Evidence("EV-ASSERTION", "failed-assertion", "formal_run",
+            FORMAL_RUN_ID, "", "", "application/json", "blank assertion"),
+         new BugEvidence.Evidence("EV-RUN", "terminal-run", "formal_run", FORMAL_RUN_ID,
+            "", "", "application/json", "blank run"),
+         new BugEvidence.Evidence("EV-LOG", "log", "user_supplied", FORMAL_RUN_ID,
+            "analyses/log-analysis/run.log", ARTIFACT_SHA, "text/plain", "supplementary"));
+      return new BugEvidence(BugEvidence.SCHEMA, approvedCase(), manifest(), formalRun(),
+         productDefectDiagnosis(), evidence, auxiliaryView(), "2026-11-10T00:00:00Z",
+         "2026-11-10T00:00:00Z", List.of(), List.of(), manifest().scriptRef());
+   }
+
+   public static BugEvidence wrongDigestDiagnosis() {
+      FailureAnalysis diagnosis = new FailureAnalysis(FailureAnalysis.SCHEMA, CASE_ID,
+         FORMAL_RUN_ID, "formal", FailureClassification.PRODUCT_DEFECT_CANDIDATE,
+         "diagnosis bound to another source/case", "expected-0", "actual-0", ASSERTION_ID,
+         "f".repeat(64), "f".repeat(64), "formal",
+         List.of("approved-assertion.failed", "approved-expected-vs-real-actual",
+            "target-provider.provenance"), List.of(),
+         List.of(evidencePath(FORMAL_RUN_ID)));
+      return new BugEvidence(BugEvidence.SCHEMA, approvedCase(), manifest(), formalRun(),
+         diagnosis, completeEvidence(FORMAL_RUN_ID, "formal_run"), auxiliaryView(),
+         "2026-11-10T00:00:00Z", "2026-11-10T00:00:00Z", List.of(), List.of(),
+         manifest().scriptRef());
+   }
+
    public static List<BugEvidence.Evidence> completeEvidence(String runId, String requiredOrigin) {
       return List.of(
          new BugEvidence.Evidence("EV-EXPECTED", "approved-expectation", requiredOrigin, runId,

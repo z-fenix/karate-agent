@@ -130,9 +130,9 @@ public record ReportRequest(
             throw new IllegalArgumentException("input path must not be blank");
          }
          sha256 = text(sha256);
-         if (!sha256.isEmpty() && !sha256.matches("[0-9a-f]{64}")) {
+         if (!sha256.matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException(
-               "input sha256 must be 64 lowercase hexadecimal characters");
+               "required report inputs must carry a 64-hex SHA-256");
          }
          if (size < 0) {
             throw new IllegalArgumentException("input size must not be negative");

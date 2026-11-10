@@ -295,6 +295,8 @@ public final class TestFlow extends JsDispatch {
          }
          value.put("artifacts", artifacts);
          return value;
+      } catch (ApprovalRequiredException e) {
+         return error(409, "APPROVAL_REQUIRED", e);
       } catch (RuntimeException e) {
          return error(e);
       }

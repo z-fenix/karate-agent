@@ -4,6 +4,7 @@ import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.design.DesignFixtures;
 import io.karatelabs.ext.testflow.design.GroupedCases;
 import io.karatelabs.ext.testflow.export.MindMapExporter;
@@ -162,7 +163,8 @@ public class ExecutionReportServiceTest {
             "reports/test-report.html",
             "reports/test-report.xlsx",
             "reports/karate/junit.xml",
-            "reports/karate/karate-summary.json",
+            "reports/karate/flow-summary.json",
+            "reports/karate/native/run-green-1/karate-events.jsonl",
             "reports/coverage/coverage.json",
             "reports/traceability/traceability.json",
             "reports/traceability/traceability.csv")) {
@@ -307,6 +309,42 @@ public class ExecutionReportServiceTest {
       String plainContent = new String(zip(Path.of(plainRefs.get(0).path()))
          .get("content.json"), StandardCharsets.UTF_8);
       assertFalse(plainContent.contains("BUG-ABC123"));
+   }
+
+   @Test
+   public void junitIsWellFormedForQuoteBearingValuesAndCsvXlsxAreFormulaHardened()
+      throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("project-formula").toPath(),
+         "flow-report-formula");
+      ReportRequest base = ReportFixtures.exportable(workspace);
+      ReportRequest.CaseInput original = base.cases().get(0);
+      CanonicalCase approved = original.approvedCase();
+      CanonicalCase untrusted = new CanonicalCase(approved.caseId(), "module \"quoted\"",
+         "=1+1", approved.preconditions(), approved.steps(), approved.expectedResult(),
+         approved.priority(), approved.executionResult(), approved.caseSet(), approved.gap(),
+         approved.metadata());
+      ReportRequest.CaseInput changed = new ReportRequest.CaseInput(untrusted,
+         original.execution(), "=SUM(1,1)", original.scenarioIds(), original.assertionIds(),
+         original.evidenceRefs(), original.automationStatus(), original.technicalValidation(),
+         original.blocked(), original.unimplemented(), original.mockModelOracleTechnicalGreen(),
+         original.bugId(), original.disclosures());
+      List<ReportRequest.CaseInput> cases = new ArrayList<>(base.cases());
+      cases.set(0, changed);
+      ReportRequest request = new ReportRequest(base.flowId(), workspace, base.outputDir(), cases,
+         base.bugs(), base.notCreatedBugs(), base.summary(), base.repairs(), base.analyses(),
+         base.integrityIssues());
+      reports.export(request);
+
+      javax.xml.parsers.DocumentBuilderFactory factory =
+         javax.xml.parsers.DocumentBuilderFactory.newInstance();
+      factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+      factory.newDocumentBuilder().parse(workspace.resolve("reports/karate/junit.xml").toFile());
+      String csv = Files.readString(workspace.resolve("reports/traceability/traceability.csv"));
+      assertTrue(csv, csv.contains("'=SUM(1,1)"));
+      Map<String, byte[]> xlsx = zip(workspace.resolve("reports/test-report.xlsx"));
+      String sheet = new String(xlsx.get("xl/worksheets/sheet2.xml"), StandardCharsets.UTF_8);
+      assertTrue(sheet, sheet.contains("=1+1"));
+      assertFalse("formula cells must remain inline strings", sheet.contains("<f>"));
    }
 
    private static Map<String, byte[]> zip(Path file) throws Exception {

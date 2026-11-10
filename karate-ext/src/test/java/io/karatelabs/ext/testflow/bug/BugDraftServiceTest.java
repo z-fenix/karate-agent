@@ -26,7 +26,8 @@ public class BugDraftServiceTest {
    private static final List<String> REQUIRED_SCHEMA_FIELDS = List.of(
       "schema", "bugId", "fingerprint", "status", "classification", "title", "summary",
       "requirementCriteria", "caseId", "casePriority", "scriptRef", "scenarioStableId",
-      "failedStep", "assertionId", "runId", "runType", "firstSeen", "lastSeen",
+      "failedStep", "assertionId", "runId", "runType", "sourceDigest", "approvedCaseDigest",
+      "firstSeen", "lastSeen",
       "regressionHistory", "environment", "target", "provider", "protocol", "browser",
       "mockDisclosure", "preconditions", "approvedReproductionSteps", "automationReference",
       "expected", "actual", "failureMessage", "evidence", "suppressionDisclosures",
@@ -153,32 +154,39 @@ public class BugDraftServiceTest {
    }
 
    @Test
-   public void saveWritesOnlyRedactedLocalJsonAndMarkdownDrafts() throws Exception {
+   public void mandatoryEvidenceNeedsItsOwnArtifactPathAndDigest() {
+      List<String> codes = BugEvidenceGate.codes(
+         new BugEvidenceGate().validate(BugFixtures.blankMandatoryEvidencePaths()));
+      for (String type : List.of("approved-expectation", "real-actual", "failed-assertion",
+            "terminal-run")) {
+         assertTrue(codes.toString(), codes.contains("evidence.path.required:" + type));
+      }
+   }
+
+   @Test
+   public void diagnosisMustBindTheExactApprovedCaseAndSourceDigests() {
+      List<String> codes = BugEvidenceGate.codes(
+         new BugEvidenceGate().validate(BugFixtures.wrongDigestDiagnosis()));
+      assertTrue(codes.toString(), codes.contains("diagnosis.approved-case-digest"));
+      assertTrue(codes.toString(), codes.contains("diagnosis.source-digest"));
+   }
+
+   @Test
+   public void trustedCreationRequiresCurrentApprovalAndWorkspaceEvidence() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("project-trusted").toPath(),
+         "flow-bug-trusted");
+      org.junit.Assert.assertThrows(
+         io.karatelabs.ext.testflow.core.ApprovalRequiredException.class,
+         () -> bugs.createTrusted(workspace, BugFixtures.completeRealProviderFormalRed()));
+   }
+
+   @Test
+   public void directSaveWithoutTrustedWorkspaceEvidenceIsRejected() throws Exception {
       Workspace workspace = Workspace.create(temp.newFolder("project").toPath(), "flow-bug");
       BugDraft bug = bugs.create(BugFixtures.completeRealProviderFormalRed()).orElseThrow();
-      List<ArtifactRef> written = bugs.save(workspace, bug);
-
-      assertEquals(2, written.size());
-      Path bugsJson = workspace.resolve("bugs/bugs.json");
-      Path markdown = workspace.resolve("bugs/" + bug.bugId() + ".md");
-      assertTrue(Files.isRegularFile(bugsJson));
-      assertTrue(Files.isRegularFile(markdown));
-      String json = Files.readString(bugsJson, StandardCharsets.UTF_8);
-      String md = Files.readString(markdown, StandardCharsets.UTF_8);
-      assertFalse(json.contains(BugFixtures.SECRET_VALUE));
-      assertFalse(md.contains(BugFixtures.SECRET_VALUE));
-      assertTrue(json.contains(BugFixtures.SECRET_REFERENCE));
-      assertTrue(md.contains("status=draft"));
-      assertTrue(md.contains("severity=UNTRIAGED"));
-      assertTrue(md.contains("priority=UNTRIAGED"));
-      Map<?, ?> parsed = (Map<?, ?>) Json.parseStrict(json);
-      assertTrue(parsed.containsKey("bugs"));
-      Map<?, ?> first = (Map<?, ?>) ((List<?>) parsed.get("bugs")).get(0);
-      assertEquals("draft", first.get("status"));
-      assertEquals("UNTRIAGED", first.get("severity"));
-      assertEquals("UNTRIAGED", first.get("priority"));
-      assertNull(first.get("owner"));
-      assertNull(first.get("externalTrackerKey"));
+      org.junit.Assert.assertThrows(IllegalStateException.class,
+         () -> bugs.save(workspace, bug));
+      assertFalse(Files.exists(workspace.resolve(BugDraftService.BUGS_FILE)));
    }
 
    @Test
