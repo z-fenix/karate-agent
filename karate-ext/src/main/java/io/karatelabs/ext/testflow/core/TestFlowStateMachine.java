@@ -20,7 +20,7 @@ public final class TestFlowStateMachine {
    private static final Map<TestFlowState, Set<TestFlowState>> MAIN = mainTransitions();
    private static final Map<TestFlowState, Set<TestFlowState>> ANALYSIS = analysisTransitions();
    private static final Set<TestFlowState> ANALYSIS_RESUME_TARGETS =
-      Set.of(TestFlowState.ANALYZING_AUX, TestFlowState.REPORTING);
+      Set.of(TestFlowState.NEW, TestFlowState.ANALYZING_AUX, TestFlowState.REPORTING);
 
    public TestFlowSnapshot transition(TestFlowSnapshot flow, TestFlowState target) {
       Objects.requireNonNull(flow, "flow");
@@ -54,7 +54,7 @@ public final class TestFlowStateMachine {
          if (!(resume instanceof String resumeState) || !target.name().equals(resumeState)) {
             return false;
          }
-         if (target.isTerminal() || target == TestFlowState.BLOCKED || target == TestFlowState.NEW) {
+         if (target.isTerminal() || target == TestFlowState.BLOCKED) {
             return false;
          }
          if (flow.mode() == TestFlowMode.ANALYSIS) {
@@ -97,21 +97,22 @@ public final class TestFlowStateMachine {
          Set.of(TestFlowState.VALIDATING_AUTHORING, TestFlowState.AWAITING_CASE_APPROVAL,
             TestFlowState.CLARIFYING, TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.VALIDATING_AUTHORING,
-         Set.of(TestFlowState.STATIC_VERIFYING, TestFlowState.REPAIRING, TestFlowState.BLOCKED,
-            TestFlowState.FAILED));
+         Set.of(TestFlowState.STATIC_VERIFYING, TestFlowState.REPAIRING, TestFlowState.CLARIFYING,
+            TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.STATIC_VERIFYING,
          Set.of(TestFlowState.EXECUTING, TestFlowState.PROMPT_TESTING, TestFlowState.REPAIRING,
-            TestFlowState.BLOCKED, TestFlowState.FAILED));
+            TestFlowState.CLARIFYING, TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.PROMPT_TESTING,
          Set.of(TestFlowState.EXECUTING, TestFlowState.REPORTING, TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.EXECUTING,
-         Set.of(TestFlowState.DIAGNOSING, TestFlowState.REPORTING, TestFlowState.BLOCKED, TestFlowState.FAILED));
+         Set.of(TestFlowState.DIAGNOSING, TestFlowState.REPORTING, TestFlowState.CLARIFYING,
+            TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.DIAGNOSING,
          Set.of(TestFlowState.REPAIRING, TestFlowState.PROMPT_TESTING, TestFlowState.REPORTING,
-            TestFlowState.BLOCKED, TestFlowState.FAILED));
+            TestFlowState.CLARIFYING, TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.REPAIRING,
-         Set.of(TestFlowState.EXECUTING, TestFlowState.AWAITING_CASE_APPROVAL, TestFlowState.BLOCKED,
-            TestFlowState.FAILED));
+         Set.of(TestFlowState.EXECUTING, TestFlowState.AWAITING_CASE_APPROVAL, TestFlowState.CLARIFYING,
+            TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.REPORTING,
          Set.of(TestFlowState.COMPLETED, TestFlowState.BLOCKED, TestFlowState.FAILED));
       map.put(TestFlowState.COMPLETED, Set.of());

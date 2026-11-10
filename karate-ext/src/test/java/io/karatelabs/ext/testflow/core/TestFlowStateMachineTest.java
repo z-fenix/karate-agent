@@ -204,6 +204,41 @@ public class TestFlowStateMachineTest {
    }
 
    @Test
+   public void mainFlowBlockedFromNewCanReturnToNew() {
+      TestFlowSnapshot blocked = machine.transition(FlowFixtures.newMainFlow(), TestFlowState.BLOCKED);
+      assertEquals(TestFlowState.BLOCKED, blocked.state());
+      assertEquals("NEW", blocked.data().get("resumeState"));
+
+      TestFlowSnapshot resumed = machine.transition(blocked, TestFlowState.NEW);
+      assertEquals(TestFlowState.NEW, resumed.state());
+      assertFalse(resumed.data().containsKey("resumeState"));
+   }
+
+   @Test
+   public void analysisFlowBlockedFromNewCanReturnToNew() {
+      TestFlowSnapshot blocked = machine.transition(FlowFixtures.newAnalysisFlow(), TestFlowState.BLOCKED);
+      assertEquals(TestFlowState.BLOCKED, blocked.state());
+      assertEquals("NEW", blocked.data().get("resumeState"));
+
+      TestFlowSnapshot resumed = machine.transition(blocked, TestFlowState.NEW);
+      assertEquals(TestFlowState.NEW, resumed.state());
+      assertFalse(resumed.data().containsKey("resumeState"));
+   }
+
+   @Test
+   public void postAuthoringStatesCanReturnToClarifyingWhenRequirementsChange() {
+      for (TestFlowState state : List.of(
+         TestFlowState.VALIDATING_AUTHORING,
+         TestFlowState.STATIC_VERIFYING,
+         TestFlowState.EXECUTING,
+         TestFlowState.DIAGNOSING,
+         TestFlowState.REPAIRING)) {
+         TestFlowSnapshot next = machine.transition(FlowFixtures.mainAt(state), TestFlowState.CLARIFYING);
+         assertEquals(TestFlowState.CLARIFYING, next.state());
+      }
+   }
+
+   @Test
    public void terminalStatesAndNoOpTransitionsAreRejected() {
       for (TestFlowState terminal : List.of(TestFlowState.COMPLETED, TestFlowState.FAILED)) {
          TestFlowSnapshot flow = FlowFixtures.mainAt(terminal);
