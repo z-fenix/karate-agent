@@ -516,6 +516,77 @@ public final class ApprovalService {
          request.origin(), approvedAt, definition.digest(), snapshotRef);
    }
 
+   /**
+    * Recomputes the complete current T definition projection for a read-only export comparison.
+    * The requirements-approval identity is the persisted one (R semantics are compared separately
+    * against the approved snapshot); every other component is the production projection used by
+    * {@link #buildTDefinition}. No digest is redefined here: callers compare this map with the
+    * definition components in the approved snapshot.
+    */
+   public Map<String, Object> currentTDefinitionProjection(Workspace workspace,
+                                                           ApprovalRecord approval)
+      throws ApprovalRequiredException {
+      Objects.requireNonNull(workspace, "workspace");
+      Objects.requireNonNull(approval, "approval");
+      Path recordPath = workspace.resolve("approvals/cases-" + approval.approvalId() + ".json");
+      Map<String, Object> record;
+      try {
+         record = parseObject(Files.readAllBytes(recordPath), recordPath);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read the current T approval record", e);
+      } catch (RuntimeException e) {
+         throw new ApprovalRequiredException(
+            "the current T approval record is unreadable", e);
+      }
+      List<String> selected = strings(record.get("selectedCaseIds"));
+      CaseApprovalRequest.ExecutionPolicy policy =
+         policyFromMap(asMap(record.get("executionPolicy")));
+      ApprovalRecord requirements = requirementsApproval(workspace.flowId());
+      if (requirements == null) {
+         throw new ApprovalRequiredException(
+            "the current requirements approval is missing");
+      }
+      Map<String, Object> canonical = readCanonicalDocument(workspace);
+      List<CanonicalCase> cases;
+      try {
+         cases = new CanonicalCaseValidator().read(MAPPER.valueToTree(canonical));
+      } catch (IllegalArgumentException e) {
+         throw new ApprovalRequiredException(
+            "canonical cases are not readable for the T projection: " + e.getMessage(), e);
+      }
+      CaseAudit audit = freshAudit(workspace);
+      List<Map<String, Object>> formalCases = new ArrayList<>();
+      List<Map<String, Object>> candidateCases = new ArrayList<>();
+      for (CanonicalCase value : sortedCases(cases)) {
+         if (value.formal()) {
+            formalCases.add(caseDefinition(value));
+         } else if (value.candidate()) {
+            candidateCases.add(caseDefinition(value));
+         }
+      }
+      Map<String, Object> auditDefinition = new LinkedHashMap<>();
+      auditDefinition.put("digest", audit.digest());
+      auditDefinition.put("admission", audit.admission());
+      auditDefinition.put("acceptedFindingIds",
+         List.copyOf(new TreeSet<>(audit.nonBlockingFindingIds())));
+      auditDefinition.put("unresolvedItems",
+         List.copyOf(new TreeSet<>(audit.unresolvedItems())));
+      Map<String, Object> requirementsApproval = new LinkedHashMap<>();
+      requirementsApproval.put("approvalId", requirements.approvalId());
+      requirementsApproval.put("digest", requirements.digest());
+      Map<String, Object> definition = new LinkedHashMap<>();
+      definition.put("schema", T_DEFINITION_SCHEMA);
+      definition.put("flowId", workspace.flowId());
+      definition.put("requirementsApproval", requirementsApproval);
+      definition.put("formalCases", formalCases);
+      definition.put("candidateCases", candidateCases);
+      definition.put("audit", auditDefinition);
+      definition.put("caseRevisions", caseRevisionsDefinition(workspace));
+      definition.put("selectedCaseIds", List.copyOf(new TreeSet<>(selected)));
+      definition.put("executionPolicy", policyMap(policy));
+      return definition;
+   }
+
    private TDefinition buildTDefinition(Workspace workspace, List<String> selectedCaseIds,
                                         CaseApprovalRequest.ExecutionPolicy policy)
       throws ApprovalRequiredException {
@@ -931,7 +1002,8 @@ public final class ApprovalService {
       return sorted;
    }
 
-   private static Map<String, Object> caseDefinition(CanonicalCase value) {
+   /** The exact definition projection persisted in the T approval snapshot. */
+   public static Map<String, Object> caseDefinition(CanonicalCase value) {
       Map<String, Object> definition = new LinkedHashMap<>();
       definition.put("caseId", value.caseId());
       definition.put("module", value.module());
@@ -952,7 +1024,7 @@ public final class ApprovalService {
     * Execution results and the independent automation execution projection are not definition
     * content: normal execution write-back must not invalidate T.
     */
-   private static Map<String, Object> metadataDefinition(Map<String, Object> metadata) {
+   public static Map<String, Object> metadataDefinition(Map<String, Object> metadata) {
       Map<String, Object> copy = new LinkedHashMap<>(metadata);
       Object automation = copy.get("automation");
       if (automation instanceof Map<?, ?> map) {

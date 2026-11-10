@@ -1,6 +1,7 @@
 package io.karatelabs.ext.testflow.execution;
 
 import io.karatelabs.common.Json;
+import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
@@ -84,6 +85,7 @@ public final class ApprovedEvidenceIndex {
       String sourceDigest,
       List<String> scenarioStableIds,
       List<String> assertionIds,
+      Map<String, List<String>> scenarioAssertions,
       String technicalValidation
    ) {
       public UnitExpectation {
@@ -92,7 +94,30 @@ public final class ApprovedEvidenceIndex {
          scenarioStableIds = List.copyOf(scenarioStableIds == null ? List.of()
             : scenarioStableIds);
          assertionIds = List.copyOf(assertionIds == null ? List.of() : assertionIds);
+         Map<String, List<String>> copy = new LinkedHashMap<>();
+         if (scenarioAssertions != null) {
+            scenarioAssertions.forEach((key, value) -> copy.put(key, List.copyOf(value)));
+         }
+         scenarioAssertions = Map.copyOf(copy);
          technicalValidation = text(technicalValidation);
+      }
+
+      /**
+       * True only for the exact approved assertion/scenario pair. When the approved source declares
+       * an explicit tag mapping, that mapping is authoritative; a unit with a single scenario is
+       * unambiguous. A multi-scenario unit without a parsed approved mapping fails closed.
+       */
+      public boolean approvesPair(String scenarioStableId, String assertionId) {
+         if (scenarioStableId == null || assertionId == null
+            || !scenarioStableIds.contains(scenarioStableId)
+            || !assertionIds.contains(assertionId)) {
+            return false;
+         }
+         if (!scenarioAssertions.isEmpty()) {
+            List<String> assertions = scenarioAssertions.get(scenarioStableId);
+            return assertions != null && assertions.contains(assertionId);
+         }
+         return scenarioStableIds.size() == 1;
       }
    }
 
@@ -211,7 +236,7 @@ public final class ApprovedEvidenceIndex {
          units.computeIfAbsent(caseId, key -> new ArrayList<>())
             .add(new UnitExpectation(manifest.scriptRef(), manifest.sourceDigest(),
                manifest.scenarioStableIds(), manifest.assertionIds(),
-               manifest.technicalValidation()));
+               sourceAssertionMapping(workspace, manifest), manifest.technicalValidation()));
       }
       for (String caseId : selected) {
          List<UnitExpectation> caseUnits = units.getOrDefault(caseId, List.of());
@@ -291,6 +316,7 @@ public final class ApprovedEvidenceIndex {
                if (evidence != null) {
                   List<String> scenarios = new ArrayList<>();
                   List<String> assertions = new ArrayList<>();
+                  Map<String, List<String>> mapping = new LinkedHashMap<>();
                   for (RunEvidence.Unit value : evidence.selectedUnits()) {
                      if (!value.selected()) {
                         continue;
@@ -306,13 +332,20 @@ public final class ApprovedEvidenceIndex {
                         if (!assertions.contains(assertionId)) {
                            assertions.add(assertionId);
                         }
+                        if (!value.scenarioStableId().isBlank()) {
+                           List<String> mapped = mapping.computeIfAbsent(
+                              value.scenarioStableId(), key -> new ArrayList<>());
+                           if (!mapped.contains(assertionId)) {
+                              mapped.add(assertionId);
+                           }
+                        }
                      }
                   }
                   if (scenarios.isEmpty() || assertions.isEmpty()) {
                      gaps.add("approved-dry-run.mapping-missing");
                   } else {
                      units.add(new UnitExpectation(scriptRef, sourceDigest, scenarios, assertions,
-                        technicalStatus));
+                        mapping, technicalStatus));
                   }
                }
             }
@@ -358,8 +391,22 @@ public final class ApprovedEvidenceIndex {
          scenarios.addAll(unit.scenarioStableIds());
          LinkedHashSet<String> assertions = new LinkedHashSet<>(existing.assertionIds());
          assertions.addAll(unit.assertionIds());
+         Map<String, List<String>> mapping = new LinkedHashMap<>();
+         for (Map<String, List<String>> source : List.of(existing.scenarioAssertions(),
+               unit.scenarioAssertions())) {
+            source.forEach((scenario, values) -> {
+               List<String> mapped = mapping.computeIfAbsent(scenario,
+                  scenarioKey -> new ArrayList<>());
+               for (String assertion : values) {
+                  if (!mapped.contains(assertion)) {
+                     mapped.add(assertion);
+                  }
+               }
+            });
+         }
          merged.put(key, new UnitExpectation(unit.scriptRef(), unit.sourceDigest(),
-            List.copyOf(scenarios), List.copyOf(assertions), unit.technicalValidation()));
+            List.copyOf(scenarios), List.copyOf(assertions), mapping,
+            unit.technicalValidation()));
       }
       return List.copyOf(merged.values());
    }
@@ -407,6 +454,30 @@ public final class ApprovedEvidenceIndex {
          technicalValidation, string(map.get("evidenceRef")),
          strings(map.get("authoringRunIds")), strings(map.get("limitations")),
          AutomationManifest.RunProjection.empty());
+   }
+
+   /**
+    * Parses the approved assertion-to-scenario mapping from the exact approved source bytes. The
+    * bytes are only accepted when they still match the manifest's approved digest; a failed parse
+    * yields an empty mapping (an unambiguous single-scenario unit may still use its declared pair,
+    * and a multi-scenario unit without a mapping fails closed).
+    */
+   private static Map<String, List<String>> sourceAssertionMapping(
+      Workspace workspace, AutomationManifest manifest) {
+      try {
+         Path path = workspace.resolve(manifest.scriptRef());
+         if (!safeRegular(path)) {
+            return Map.of();
+         }
+         byte[] bytes = Files.readAllBytes(path);
+         if (manifest.sourceDigest().isBlank()
+            || !Sha256.a(bytes).equals(manifest.sourceDigest())) {
+            return Map.of();
+         }
+         return SourceBinding.scenarioAssertions(bytes, manifest.scriptRef());
+      } catch (IOException | RuntimeException e) {
+         return Map.of();
+      }
    }
 
    private static boolean safeRegular(Path path) {

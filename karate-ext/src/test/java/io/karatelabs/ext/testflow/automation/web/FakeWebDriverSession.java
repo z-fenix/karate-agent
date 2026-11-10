@@ -251,6 +251,17 @@ class FakeWebDriverSession implements WebDriverSession {
    }
 
    @Override
+   public Map<String, Object> capabilities() {
+      Map<String, Object> values = new LinkedHashMap<>();
+      values.put("browser", "chrome");
+      values.put("browserVersion", "120.0.0.0");
+      values.put("platform", "Linux");
+      values.put("userAgent",
+         "Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0.0.0 Safari/537.36");
+      return values;
+   }
+
+   @Override
    public String url() {
       return currentUrl;
    }

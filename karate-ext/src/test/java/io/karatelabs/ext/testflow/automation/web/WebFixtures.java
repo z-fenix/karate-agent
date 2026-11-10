@@ -273,6 +273,20 @@ public final class WebFixtures {
    /** Full post-T flux with an explicit T execution policy for formal-execution wiring tests. */
    public static Fixture installAuthoringWorkspace(Path root, List<CanonicalCase> webCases,
                                                    CaseApprovalRequest.ExecutionPolicy policy) {
+      return installAuthoringWorkspace(root, webCases, policy, false);
+   }
+
+   /**
+    * A post-T flux whose selection contains only the supplied Web cases, so a complete Web formal
+    * report can be exported without unrelated unexecuted API cases.
+    */
+   public static Fixture installWebOnlyAuthoringWorkspace(Path root) {
+      return installAuthoringWorkspace(root, List.of(approvedCase()), defaultPolicy(), true);
+   }
+
+   private static Fixture installAuthoringWorkspace(Path root, List<CanonicalCase> webCases,
+                                                    CaseApprovalRequest.ExecutionPolicy policy,
+                                                    boolean webOnlySelection) {
       Path projectRoot = root.toAbsolutePath().normalize();
       DesignFixtures.installCaseReview(projectRoot);
       Workspace workspace = DesignFixtures.workspace();
@@ -290,9 +304,15 @@ public final class WebFixtures {
       refreshDesignExport(workspace, approvals, binding, audit);
       List<String> selected = new ArrayList<>();
       List<String> candidates = new ArrayList<>();
+      java.util.Set<String> webCaseIds = new java.util.LinkedHashSet<>();
+      for (CanonicalCase value : webCases) {
+         webCaseIds.add(value.caseId());
+      }
       for (CanonicalCase value : cases) {
          if (value.formal()) {
-            selected.add(value.caseId());
+            if (!webOnlySelection || webCaseIds.contains(value.caseId())) {
+               selected.add(value.caseId());
+            }
          } else if (value.candidate()) {
             candidates.add(value.caseId());
          }

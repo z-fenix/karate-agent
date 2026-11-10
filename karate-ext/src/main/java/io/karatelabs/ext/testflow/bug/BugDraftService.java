@@ -268,12 +268,12 @@ public final class BugDraftService {
       ApprovedEvidenceIndex index = ApprovedEvidenceIndex.load(workspace, canonical,
          new LinkedHashSet<>(selected));
       ApprovedEvidenceIndex.CaseExpectation expectation = index.forCase(draft.caseId());
+      ApprovedEvidenceIndex.UnitExpectation unit = null;
       if (expectation == null || !expectation.available()) {
          issues.add(ValidationIssue.of("bug.approved-expectation",
             "no complete persisted approved manifest/static expectation is available"));
       } else {
-         ApprovedEvidenceIndex.UnitExpectation unit =
-            expectation.unitFor(draft.scriptRef(), draft.sourceDigest());
+         unit = expectation.unitFor(draft.scriptRef(), draft.sourceDigest());
          if (unit == null) {
             issues.add(ValidationIssue.of("bug.script.not-approved",
                "the Bug script/source is not an approved automation unit"));
@@ -300,7 +300,7 @@ public final class BugDraftService {
             }
          }
       }
-      RunEvidence evidence = persistedRun(workspace, draft.runId(), issues);
+      RunEvidence evidence = verifiedReceipt(workspace, draft, expectedCaseDigest, unit, issues);
       if (evidence != null) {
          if (!RunEvidence.ORIGIN_FORMAL.equals(evidence.origin())
             || !RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus())
@@ -438,30 +438,141 @@ public final class BugDraftService {
       }
    }
 
-   private static RunEvidence persistedRun(Workspace workspace, String runId,
-                                           List<ValidationIssue> issues) {
+   /**
+    * Authenticates the exact saved run evidence through the formal link receipt before any Bug
+    * mandatory artifact may use its inventory. The link schema, exact run/case identity, current
+    * approved case/source digests, evidence-ref ownership and the link's recorded evidence digest
+    * must all match the actual evidence bytes. A locally edited RunEvidence file therefore cannot
+    * add a fake artifact, and an untrusted/missing receipt rejects the Bug with explicit issues.
+    */
+   private static RunEvidence verifiedReceipt(Workspace workspace, BugDraft draft,
+                                              String expectedCaseDigest,
+                                              ApprovedEvidenceIndex.UnitExpectation unit,
+                                              List<ValidationIssue> issues) {
+      String runId = draft.runId();
       if (runId == null || !runId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
-         issues.add(ValidationIssue.of("bug.run.id", "the Bug has no safe exact run id"));
+         issues.add(ValidationIssue.of("bug.receipt.run-id",
+            "the Bug has no safe exact run id for a formal receipt"));
          return null;
       }
-      Path path = workspace.resolve("runs/" + runId + "/testflow-run-evidence.json");
-      if (!safeRegular(path)) {
-         issues.add(ValidationIssue.of("bug.run.evidence",
-            "the exact saved run artifact is missing or not a regular file"));
+      String evidencePath = "runs/" + runId + "/testflow-run-evidence.json";
+      Path linkPath = workspace.resolve("execution/formal/" + runId + ".json");
+      if (!safeRegular(linkPath)) {
+         issues.add(ValidationIssue.of("bug.receipt.missing",
+            "the exact formal link receipt is missing or unreadable"));
          return null;
       }
+      Map<String, Object> link;
       try {
-         RunEvidence evidence = MAPPER.readValue(Files.readAllBytes(path), RunEvidence.class);
-         if (!runId.equals(evidence.runId())) {
-            issues.add(ValidationIssue.of("bug.run.identity",
-               "the persisted run evidence belongs to another run id"));
+         Object parsed = Json.parseStrict(Files.readString(linkPath, StandardCharsets.UTF_8));
+         if (!(parsed instanceof Map<?, ?> map)) {
+            issues.add(ValidationIssue.of("bug.receipt.schema",
+               "the formal link receipt is not a JSON object"));
             return null;
          }
-         return evidence;
+         link = new LinkedHashMap<>();
+         map.forEach((key, value) -> link.put(String.valueOf(key), value));
       } catch (IOException | RuntimeException e) {
-         issues.add(ValidationIssue.of("bug.run.evidence", "the saved run evidence is unreadable"));
+         issues.add(ValidationIssue.of("bug.receipt.unreadable",
+            "the formal link receipt is unreadable"));
          return null;
       }
+      boolean trusted = true;
+      if (!io.karatelabs.ext.testflow.execution.ExecutionEvidenceLinker.SCHEMA
+         .equals(string(link.get("schema")))) {
+         issues.add(ValidationIssue.of("bug.receipt.schema",
+            "the formal link receipt schema is not trusted"));
+         trusted = false;
+      }
+      if (!draft.caseId().equals(string(link.get("caseId")))
+         || !runId.equals(string(link.get("runId")))) {
+         issues.add(ValidationIssue.of("bug.receipt.identity",
+            "the formal link receipt does not name this exact case/run"));
+         trusted = false;
+      }
+      if (!draft.sourceDigest().equals(string(link.get("sourceDigest")))
+         || !expectedCaseDigest.equals(string(link.get("approvedCaseDigest")))) {
+         issues.add(ValidationIssue.of("bug.receipt.current-digests",
+            "the formal link receipt does not bind the current approved case/source"));
+         trusted = false;
+      }
+      String evidenceRef = string(link.get("evidenceRef"));
+      if (!evidencePath.equals(evidenceRef)) {
+         issues.add(ValidationIssue.of("bug.receipt.evidence-ref",
+            "the formal link receipt does not name the exact run-owned evidence artifact"));
+         trusted = false;
+      }
+      String recordedSha = "";
+      long recordedSize = -1L;
+      if (link.get("artifacts") instanceof List<?> artifacts) {
+         for (Object element : artifacts) {
+            if (element instanceof Map<?, ?> artifact
+               && evidencePath.equals(string(artifact.get("path")))) {
+               recordedSha = string(artifact.get("sha256"));
+               recordedSize = artifact.get("size") instanceof Number size
+                  ? size.longValue() : -1L;
+               break;
+            }
+         }
+      }
+      if (recordedSha.isBlank() || recordedSize < 0) {
+         issues.add(ValidationIssue.of("bug.receipt.inventory",
+            "the formal receipt inventory does not contain the run evidence digest"));
+         trusted = false;
+      }
+      Path evidenceFile = workspace.resolve(evidencePath);
+      if (!safeRegular(evidenceFile)) {
+         issues.add(ValidationIssue.of("bug.receipt.evidence-missing",
+            "the exact saved run evidence is missing or not a regular file"));
+         return null;
+      }
+      RunEvidence evidence;
+      try {
+         byte[] bytes = Files.readAllBytes(evidenceFile);
+         if (!Sha256.a(bytes).equals(recordedSha) || bytes.length != recordedSize) {
+            issues.add(ValidationIssue.of("bug.receipt.digest",
+               "the saved run evidence bytes do not match the formal receipt digest"));
+            return null;
+         }
+         evidence = MAPPER.readValue(bytes, RunEvidence.class);
+      } catch (IOException | RuntimeException e) {
+         issues.add(ValidationIssue.of("bug.receipt.evidence-unreadable",
+            "the saved run evidence is unreadable"));
+         return null;
+      }
+      if (!runId.equals(evidence.runId())
+         || !draft.sourceDigest().equals(evidence.sourceDigest())
+         || !expectedCaseDigest.equals(evidence.approvedCaseDigest())) {
+         issues.add(ValidationIssue.of("bug.receipt.evidence-binding",
+            "the saved run evidence does not bind this exact case/source/run"));
+         trusted = false;
+      }
+      boolean unitMatches = false;
+      for (RunEvidence.Unit selected : evidence.selectedUnits()) {
+         if (!selected.caseId().isBlank() && !selected.caseId().equals(draft.caseId())) {
+            trusted = false;
+         }
+         if (draft.scenarioStableId().equals(selected.scenarioStableId())
+            && selected.assertionIds().contains(draft.assertionId())) {
+            unitMatches = true;
+         }
+      }
+      for (RunEvidence.Unit executed : evidence.executedUnits()) {
+         if (!executed.caseId().isBlank() && !executed.caseId().equals(draft.caseId())) {
+            trusted = false;
+         }
+      }
+      if (!unitMatches) {
+         issues.add(ValidationIssue.of("bug.receipt.case-unit",
+            "the receipt's selected unit identity is not the Bug's approved case/unit"));
+         trusted = false;
+      }
+      if (unit != null && !unit.scriptRef().equals(draft.scriptRef())) {
+         issues.add(ValidationIssue.of("bug.receipt.case-unit",
+            "the Bug unit is not the approved exact unit"));
+         trusted = false;
+      }
+      return trusted ? evidence : null;
    }
 
    private static RunEvidence.AssertionOutcome failedOutcome(RunEvidence evidence,

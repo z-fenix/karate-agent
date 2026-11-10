@@ -1,5 +1,6 @@
 package io.karatelabs.ext.testflow.execution;
 
+import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.max.apitest.FeatureSource;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
@@ -56,6 +57,9 @@ import tools.jackson.databind.json.JsonMapper;
 final class ProductionFormalRunner {
 
    private static final String WEB_SCRIPT_SUFFIX = ".js";
+   private static final String RUN_META_SCHEMA = "karate-test-flow-run-meta/v1";
+   private static final Pattern BROWSER_VERSION =
+      Pattern.compile("(?:Chrome|Chromium|Firefox|Version)/([0-9]+(?:\\.[0-9]+)*)");
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
    private static final Set<String> WRITE_METHODS = Set.of("POST", "PUT", "PATCH");
    private static final Set<String> METHODS = Set.of(
@@ -180,14 +184,26 @@ final class ProductionFormalRunner {
       // reuses the replay-carried check artifact and never re-reads the saved source; any residual
       // record problem becomes an issue on the returned Pending instead of releasing the key.
       List<String> issues = new ArrayList<>();
+      byte[] checkBytes = null;
+      try {
+         checkBytes = Files.readAllBytes(workspace.resolve(manifest.scriptRef()));
+      } catch (IOException | RuntimeException e) {
+         issues.add("evidence.check.missing:" + manifest.scriptRef());
+      }
+      ArtifactRef check = checkBytes == null ? null
+         : new ArtifactRef("runs/" + runId + "/check.js", Sha256.a(checkBytes),
+            checkBytes.length);
+      WebMeta meta = webMeta(runId, approvedCase, policy, configVersion, session, evidence,
+         check, checkBytes, issues);
+      RunEvidence configured = withWebConfiguration(evidence, meta);
       RunRecord record;
       try {
          record = webRecord(runId, approvedCase, manifest, policy, configVersion, session,
-            evidence, issues);
+            configured, meta, issues);
       } catch (RuntimeException e) {
          issues.add("web.record:" + message(e));
          record = webRunRecord(runId, approvedCase, manifest, policy, configVersion, session,
-            evidence, List.of());
+            configured, meta, List.of());
       }
       try {
          webProvider.close(projectRoot, runId, session);
@@ -196,13 +212,26 @@ final class ProductionFormalRunner {
       }
       String scriptRef = manifest.scriptRef();
       RunRecord settledRecord = record;
-      return new Pending(settledRecord, evidence, List.copyOf(issues),
-         () -> completeWeb(workspace, settledRecord, evidence, scriptRef));
+      RunEvidence finalEvidence = configured;
+      return new Pending(settledRecord, finalEvidence, List.copyOf(issues),
+         () -> completeWeb(workspace, settledRecord, finalEvidence, scriptRef, meta));
    }
 
    private static Completed completeWeb(Workspace workspace, RunRecord record,
-                                        RunEvidence evidence, String scriptRef) {
+                                        RunEvidence evidence, String scriptRef, WebMeta meta) {
       List<String> issues = new ArrayList<>();
+      try {
+         workspace.replaceAtomic("runs/" + record.runId() + "/meta.json", meta.bytes());
+      } catch (RuntimeException e) {
+         issues.add("evidence.meta:" + message(e));
+      }
+      if (meta.check() != null && meta.checkBytes() != null) {
+         try {
+            workspace.replaceAtomic(meta.check().path(), meta.checkBytes());
+         } catch (RuntimeException e) {
+            issues.add("evidence.check.persist:" + message(e));
+         }
+      }
       try {
          persistWorkspaceEvidence(workspace, record, evidence);
       } catch (RuntimeException e) {
@@ -223,21 +252,28 @@ final class ProductionFormalRunner {
                                       AutomationManifest manifest,
                                       CaseApprovalRequest.ExecutionPolicy policy,
                                       String configVersion, WebDriverSession session,
-                                      RunEvidence evidence, List<String> issues) {
+                                      RunEvidence evidence, WebMeta meta, List<String> issues) {
       List<ArtifactRef> artifacts = new ArrayList<>();
-      ArtifactRef check = replayCheckArtifact(manifest, evidence);
-      if (check == null) {
-         issues.add("evidence.check.missing:" + manifest.scriptRef());
+      if (meta.check() == null) {
+         // The saved source disappeared after replay. The replay-carried artifact is still the
+         // exact evidence this run observed; the run already carries a check-missing issue.
+         ArtifactRef replayCheck = replayCheckArtifact(manifest, evidence);
+         if (replayCheck == null) {
+            issues.add("evidence.check.missing:" + manifest.scriptRef());
+         } else {
+            artifacts.add(replayCheck);
+         }
       } else {
-         artifacts.add(check);
+         artifacts.add(meta.check());
       }
+      artifacts.add(meta.artifact());
       ArtifactRef evidenceRef = evidenceArtifact("runs/" + runId
          + "/testflow-run-evidence.json", evidence, issues);
       if (evidenceRef != null) {
          artifacts.add(evidenceRef);
       }
       return webRunRecord(runId, approvedCase, manifest, policy, configVersion, session, evidence,
-         artifacts);
+         meta, artifacts);
    }
 
    private static ArtifactRef replayCheckArtifact(AutomationManifest manifest,
@@ -265,7 +301,8 @@ final class ProductionFormalRunner {
                                          AutomationManifest manifest,
                                          CaseApprovalRequest.ExecutionPolicy policy,
                                          String configVersion, WebDriverSession session,
-                                         RunEvidence evidence, List<ArtifactRef> artifacts) {
+                                         RunEvidence evidence, WebMeta meta,
+                                         List<ArtifactRef> artifacts) {
       boolean passed = RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus());
       boolean failed = RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus());
       Map<String, Object> attributes = new LinkedHashMap<>();
@@ -274,9 +311,112 @@ final class ProductionFormalRunner {
       attributes.put("formalReplay", true);
       return new RunRecord(runId, RunRecord.TYPE_SUITE, SuiteRequest.ORIGIN_FORMAL,
          SuiteRequest.MODE_FORMAL, approvedCase.metadataText("target"), session.provider(),
-         policy.targetEnvironment(), configVersion, policy.mockPolicy(), first(policy.browsers()),
-         "web", manifest.sourceDigest(), evidence.settled(), evidence.terminalStatus(), false,
-         passed ? 1 : 0, failed ? 1 : 0, evidence.settled() ? 1 : 0, artifacts, attributes);
+         policy.targetEnvironment(), configVersion, policy.mockPolicy(), meta.browser(),
+         meta.protocol(), manifest.sourceDigest(), evidence.settled(), evidence.terminalStatus(),
+         false, passed ? 1 : 0, failed ? 1 : 0, evidence.settled() ? 1 : 0, artifacts,
+         attributes);
+   }
+
+   /** Authenticated configuration for a Web formal replay, persisted beside the run evidence. */
+   private record WebMeta(ArtifactRef artifact, byte[] bytes, ArtifactRef check,
+                          byte[] checkBytes, String browser, String browserVersion,
+                          String protocol, String configVersion) {
+   }
+
+   private static WebMeta webMeta(String runId, CanonicalCase approvedCase,
+                                  CaseApprovalRequest.ExecutionPolicy policy,
+                                  String configVersion, WebDriverSession session,
+                                  RunEvidence evidence, ArtifactRef check, byte[] checkBytes,
+                                  List<String> issues) {
+      Map<String, Object> capabilities = new LinkedHashMap<>();
+      try {
+         capabilities.putAll(session.capabilities());
+      } catch (RuntimeException e) {
+         issues.add("web.capabilities:" + message(e));
+      }
+      String browser = text(capabilities.get("browser"));
+      String browserVersion = text(capabilities.get("browserVersion"));
+      String userAgent = text(capabilities.get("userAgent"));
+      if (browser.isBlank()) {
+         String lower = userAgent.toLowerCase(Locale.ROOT);
+         if (lower.contains("chrome") || lower.contains("chromium")) {
+            browser = "chrome";
+         } else if (lower.contains("firefox")) {
+            browser = "firefox";
+         } else if (lower.contains("safari")) {
+            browser = "safari";
+         } else {
+            browser = session.provider();
+         }
+      }
+      if (browserVersion.isBlank()) {
+         Matcher matcher = BROWSER_VERSION.matcher(userAgent);
+         if (matcher.find()) {
+            browserVersion = matcher.group(1);
+         }
+      }
+      String protocol = approvedCase.metadataText("protocol").trim();
+      if (protocol.isBlank()) {
+         protocol = scheme(evidence.target().url());
+      }
+      if (protocol.isBlank()) {
+         protocol = "web";
+      }
+      Map<String, Object> configuration = new LinkedHashMap<>();
+      configuration.put("environment", policy.targetEnvironment());
+      configuration.put("target", evidence.target().url());
+      configuration.put("provider", evidence.target().provider());
+      configuration.put("protocol", protocol);
+      configuration.put("browser", browser);
+      configuration.put("browserVersion", browserVersion);
+      configuration.put("configVersion", configVersion);
+      configuration.put("capabilities", capabilities);
+      Map<String, Object> document = new LinkedHashMap<>();
+      document.put("schema", RUN_META_SCHEMA);
+      document.put("runId", runId);
+      document.put("configuration", configuration);
+      byte[] bytes = Json.of(document).toStringPretty().concat("\n")
+         .getBytes(StandardCharsets.UTF_8);
+      ArtifactRef artifact = new ArtifactRef("runs/" + runId + "/meta.json", Sha256.a(bytes),
+         bytes.length);
+      return new WebMeta(artifact, bytes, check, checkBytes, browser, browserVersion, protocol,
+         configVersion);
+   }
+
+   private static RunEvidence withWebConfiguration(RunEvidence evidence, WebMeta meta) {
+      Map<String, Object> attributes = new LinkedHashMap<>(evidence.attributes());
+      attributes.put("channel", WebBrowserChannel.CHANNEL_ID);
+      attributes.put("browser", meta.browser());
+      attributes.put("browserVersion", meta.browserVersion());
+      attributes.put("protocol", meta.protocol());
+      attributes.put("configVersion", meta.configVersion());
+      attributes.put("environment", evidence.target().environment());
+      attributes.put("provider", evidence.target().provider());
+      attributes.put("target", evidence.target().url());
+      List<ArtifactRef> artifacts = new ArrayList<>(evidence.artifacts());
+      artifacts.add(meta.artifact());
+      if (meta.check() != null) {
+         artifacts.add(meta.check());
+      }
+      return new RunEvidence(evidence.schema(), evidence.runId(), evidence.origin(),
+         evidence.mode(), evidence.terminalStatus(), evidence.settled(), evidence.dryRun(),
+         evidence.modelInvoked(), evidence.cleanReset(), evidence.simulated(),
+         evidence.sourceDigest(), evidence.approvedCaseDigest(), evidence.target(),
+         evidence.selectedUnits(), evidence.executedUnits(), evidence.assertions(),
+         List.copyOf(artifacts), attributes);
+   }
+
+   private static String scheme(String url) {
+      try {
+         String value = URI.create(url).getScheme();
+         return value == null ? "" : value.toLowerCase(Locale.ROOT);
+      } catch (RuntimeException e) {
+         return "";
+      }
+   }
+
+   private static String text(Object value) {
+      return value instanceof String text ? text : "";
    }
 
    /**

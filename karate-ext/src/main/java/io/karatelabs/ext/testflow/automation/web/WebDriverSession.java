@@ -48,6 +48,15 @@ public interface WebDriverSession extends SimpleObject {
    /** True only after the driver's reset returned successfully. */
    boolean resetCalled();
 
+   /**
+    * Values observed from the real driver session (browser name/version, platform, user agent,
+    * capabilities). A session that cannot report them returns an empty map; callers must never
+    * substitute caller-authored configuration for these observed values.
+    */
+   default Map<String, Object> capabilities() {
+      return Map.of();
+   }
+
    /** The reset failure message, or an empty string when the last reset succeeded. */
    default String resetFailure() {
       return "";

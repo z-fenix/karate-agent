@@ -252,10 +252,17 @@ public final class KarateRunGateway implements RunGateway {
          ? new RunEvidence.TargetEvidence(observation.environment(), observation.target(),
             observation.provider(), observation.navigationReached(), observation.reachedUrl(), "")
          : RunEvidence.TargetEvidence.none();
-      return new RunEvidence(RunEvidence.SCHEMA, runId, observation.origin(), observation.mode(),
+      // A dry run is inventory, never observation: its evidence identity is the requested
+      // dry-run origin and exact approved-case binding, not an unsupported live observation.
+      String evidenceOrigin = request.dryRun() ? SuiteRequest.ORIGIN_DRY_RUN
+         : observation.origin();
+      String evidenceMode = request.dryRun() ? request.mode() : observation.mode();
+      String approvedCaseDigest = request.dryRun() ? request.approvedCaseDigest()
+         : observation.approvedCaseDigest();
+      return new RunEvidence(RunEvidence.SCHEMA, runId, evidenceOrigin, evidenceMode,
          terminalStatus, true, request.dryRun(), false,
          observation.observed() && observation.cleanReset(), false, source.digest(),
-         observation.approvedCaseDigest(), target, events.selected(), events.executed(),
+         approvedCaseDigest, target, events.selected(), events.executed(),
          events.assertions(), artifacts(runId), attributes);
    }
 
@@ -274,30 +281,11 @@ public final class KarateRunGateway implements RunGateway {
       if (header.scenarioId().isBlank() || header.assertionIds().isEmpty()) {
          return events;
       }
-      List<RunEvidence.Unit> selected = new ArrayList<>(events.selected());
-      boolean merged = false;
-      for (int index = 0; index < selected.size(); index++) {
-         RunEvidence.Unit unit = selected.get(index);
-         if (!unit.scenarioStableId().equals(header.scenarioId())) {
-            continue;
-         }
-         List<String> assertionIds = new ArrayList<>(unit.assertionIds());
-         for (String assertionId : header.assertionIds()) {
-            if (!assertionIds.contains(assertionId)) {
-               assertionIds.add(assertionId);
-            }
-         }
-         if (!assertionIds.equals(unit.assertionIds())) {
-            selected.set(index, new RunEvidence.Unit(unit.caseId(), unit.scenarioStableId(),
-               unit.selected(), unit.executed(), assertionIds, unit.status()));
-         }
-         merged = true;
-         break;
-      }
-      if (!merged) {
-         selected.add(new RunEvidence.Unit(caseId, header.scenarioId(), true, false,
-            header.assertionIds(), RunEvidence.STATUS_STOPPED));
-      }
+      // The JS runner sees one synthetic scenario; the approved check header is the only
+      // selection identity. It supplies dry-run inventory, never executed/passed evidence.
+      List<RunEvidence.Unit> selected = new ArrayList<>();
+      selected.add(new RunEvidence.Unit(caseId, header.scenarioId(), true, false,
+         header.assertionIds(), RunEvidence.STATUS_STOPPED));
       return new Events(selected, events.executed(), events.assertions());
    }
 

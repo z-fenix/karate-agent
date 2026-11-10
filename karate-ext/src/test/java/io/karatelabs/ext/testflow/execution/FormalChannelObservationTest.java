@@ -469,6 +469,102 @@ public class FormalChannelObservationTest {
    }
 
    @Test
+   public void webFormalRunExportsCompleteReportWithAuthenticatedConfiguration() throws Exception {
+      WebReportFacts facts = installWebFormalReport();
+      assertEquals(1, facts.batch().executed());
+      Map<String, Object> meta = readJson(facts.workspace()
+         .resolve("runs/" + facts.runId() + "/meta.json"));
+      assertEquals(facts.runId(), meta.get("runId"));
+      @SuppressWarnings("unchecked")
+      Map<String, Object> configuration = (Map<String, Object>) meta.get("configuration");
+      assertEquals("chrome", configuration.get("browser"));
+      assertEquals("120.0.0.0", configuration.get("browserVersion"));
+      assertEquals("https", configuration.get("protocol"));
+      assertEquals("cfg-web", configuration.get("configVersion"));
+      assertEquals("staging", configuration.get("environment"));
+      assertEquals(WebFixtures.PAGE_URL, configuration.get("target"));
+      assertTrue(String.valueOf(configuration.get("capabilities")).contains("cdp")
+         || configuration.get("capabilities") instanceof Map);
+
+      io.karatelabs.ext.testflow.TestFlowService.ExportResult result =
+         new io.karatelabs.ext.testflow.TestFlowService(facts.project())
+            .export(WebFixtures.FLOW_ID, "reports");
+      tools.jackson.databind.JsonNode report = new tools.jackson.databind.json.JsonMapper()
+         .readTree(facts.workspace().resolve("reports/test-report.json"));
+      assertEquals(result.integrityIssues().toString(), "PASS", result.testVerdict());
+      String issues = result.integrityIssues().toString();
+      assertFalse(issues, issues.contains("native.karate.artifact.missing"));
+      assertFalse(issues, issues.contains("integrity.run-config"));
+      assertFalse(issues, issues.contains("integrity.run-meta"));
+      tools.jackson.databind.JsonNode environment =
+         report.get("sections").get("8-environment");
+      assertEquals("chrome", environment.get("browser").asText());
+      assertEquals("https", environment.get("protocol").asText());
+      assertEquals("cfg-web", environment.get("configVersion").asText());
+      String junit = Files.readString(facts.workspace().resolve("reports/karate/junit.xml"));
+      assertTrue(junit, junit.contains("tests=\"1\""));
+      assertTrue(junit.contains(WebFixtures.CASE_ID));
+   }
+
+   @Test
+   public void webFormalRunWithoutItsMetaIsIncompleteNotKarateNativeMissing() throws Exception {
+      WebReportFacts facts = installWebFormalReport();
+      Files.delete(facts.workspace().resolve("runs/" + facts.runId() + "/meta.json"));
+      io.karatelabs.ext.testflow.TestFlowService.ExportResult result =
+         new io.karatelabs.ext.testflow.TestFlowService(facts.project())
+            .export(WebFixtures.FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", result.testVerdict());
+      String issues = result.integrityIssues().toString();
+      assertTrue(issues, issues.contains("integrity.run-meta.missing:" + facts.runId()));
+      assertFalse(issues, issues.contains("native.karate.artifact.missing"));
+   }
+
+   @Test
+   public void tamperedWebMetaCannotAlterReportConfiguration() throws Exception {
+      WebReportFacts facts = installWebFormalReport();
+      Path meta = facts.workspace().resolve("runs/" + facts.runId() + "/meta.json");
+      Map<String, Object> document = readJson(meta);
+      @SuppressWarnings("unchecked")
+      Map<String, Object> configuration = (Map<String, Object>) document.get("configuration");
+      configuration.put("browser", "evil-browser");
+      facts.workspace().replaceAtomic("runs/" + facts.runId() + "/meta.json",
+         (Json.of(document).toStringPretty() + "\n").getBytes(StandardCharsets.UTF_8));
+      io.karatelabs.ext.testflow.TestFlowService.ExportResult result =
+         new io.karatelabs.ext.testflow.TestFlowService(facts.project())
+            .export(WebFixtures.FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", result.testVerdict());
+      assertTrue(result.integrityIssues().toString()
+         .contains("integrity.run-meta.digest:" + facts.runId()));
+      String report = Files.readString(facts.workspace().resolve("reports/test-report.json"));
+      assertFalse(report.contains("evil-browser"));
+   }
+
+   private WebReportFacts installWebFormalReport() throws Exception {
+      Path project = temporary.newFolder("web-report-" + java.util.UUID.randomUUID()).toPath();
+      WebFixtures.Fixture fixture = WebFixtures.installWebOnlyAuthoringWorkspace(project);
+      Workspace workspace = fixture.workspace();
+      AutomationManifest manifest = RunFixtures.webJsManifest();
+      RunFixtures.installWebCheck(workspace, manifest);
+      RunFixtures.writeEvidence(workspace, manifest.evidenceRef(), WebFixtures.executedGreenRun());
+      FormalRunBatch batch = FormalExecutionService.at(project, WebFixtures.formalProvider())
+         .execute(ExecutionRequest.builder().workspace(workspace)
+            .manifests(List.of(manifest)).configVersion("cfg-web").build());
+      String runId = batch.runs().isEmpty() ? "" : batch.runs().get(0).record().runId();
+      return new WebReportFacts(project, workspace, batch, runId);
+   }
+
+   private record WebReportFacts(Path project, Workspace workspace, FormalRunBatch batch,
+                                 String runId) {
+   }
+
+   private static Map<String, Object> readJson(Path path) throws Exception {
+      Object parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
+      Map<String, Object> values = new LinkedHashMap<>();
+      ((Map<?, ?>) parsed).forEach((key, value) -> values.put(String.valueOf(key), value));
+      return values;
+   }
+
+   @Test
    public void webReadOnlyCaseRunsDespiteUnrelatedWriteAndCleanupAuthorizations() throws Exception {
       Path project = temporary.newFolder("web-readonly-policy").toPath();
       CaseApprovalRequest.ExecutionPolicy policy = webPolicy(List.of("cdp"),

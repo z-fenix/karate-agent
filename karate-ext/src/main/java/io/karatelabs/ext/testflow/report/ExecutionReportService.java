@@ -5,6 +5,7 @@ import io.karatelabs.ext.common.MaxPaths;
 import io.karatelabs.ext.common.ReportHtmlBuilder;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.requirements.jsapi.Requirement;
+import io.karatelabs.ext.testflow.automation.web.WebBrowserChannel;
 import io.karatelabs.ext.testflow.bug.BugDraft;
 import io.karatelabs.ext.testflow.bug.BugDraftService;
 import io.karatelabs.ext.testflow.bug.BugEvidence;
@@ -402,8 +403,11 @@ public final class ExecutionReportService {
             throw new ApprovalRequiredException(
                "the T approval is stale; return to AUDITING before exporting a report", e);
          }
-         if (!tDefinitionCoreUnchanged(workspace, approval, snapshot, currentCanonical,
-            approvals)) {
+         if (currentCanonical.isEmpty()) {
+            throw new ApprovalRequiredException(
+               "the current canonical definition has no cases");
+         }
+         if (!tDefinitionCoreUnchanged(workspace, approval, snapshot, approvals)) {
             throw new ApprovalRequiredException(
                "the T approval is stale; return to AUDITING before exporting a report");
          }
@@ -466,7 +470,7 @@ public final class ExecutionReportService {
          }
          String durableClassification = link == null ? ""
             : exactRunClassification(durableClassifications, workspace, caseId, link.runId(),
-               approvedIndex.forCase(caseId), link, issues);
+               approvedIndex.forCase(caseId), link, run, issues);
          ReportRequest.CaseInput input = caseInput(approved, link, run, bugList,
             eligibility.get(caseId), durableClassification, approvedIndex.forCase(caseId),
             invalidSources, issues, rejections);
@@ -832,9 +836,18 @@ public final class ExecutionReportService {
             Integer::sum);
       }
       Set<String> recordedRuns = new LinkedHashSet<>();
+      Map<String, String> runEvidenceDigests = new LinkedHashMap<>();
       for (ReportRequest.CaseInput value : cases) {
-         if (!value.execution().runId().isBlank()) {
-            recordedRuns.add(value.execution().runId());
+         String runId = value.execution().runId();
+         if (runId.isBlank()) {
+            continue;
+         }
+         recordedRuns.add(runId);
+         String evidencePath = "runs/" + runId + "/testflow-run-evidence.json";
+         for (ArtifactRef ref : value.evidenceRefs()) {
+            if (ref.path().equals(evidencePath)) {
+               runEvidenceDigests.put(runId, ref.sha256());
+            }
          }
       }
       int mock = 0;
@@ -888,7 +901,8 @@ public final class ExecutionReportService {
       List<String> regressionScope = strings(regression.get("scope"));
       Map<String, String> unselectedReasons = stringMap(regression.get("unselectedReasons"));
       List<String> ruleCoverage = strings(regression.get("ruleCoverage"));
-      String readiness = readReadiness(workspace, recordedRuns, issues, disclosures);
+      String readiness = readReadiness(workspace, recordedRuns, runEvidenceDigests, approval,
+         requirements, issues, disclosures);
       if (browser.isBlank()) {
          disclosures.add("report.gap.browser");
       }
@@ -965,95 +979,130 @@ public final class ExecutionReportService {
       return value;
    }
 
+   private static final String COVERAGE_OWNERSHIP_SCHEMA =
+      "karate-test-flow-coverage-ownership/v1";
+
    /**
-    * Readiness must come from a coverage projection owned by this flow and grounded in the exact
-    * runs this report accounts for. A project-global or stale projection is never imported as
-    * READY; it is disclosed as unverified and keeps the report INCOMPLETE.
+    * Readiness must come from an authenticated flow-owned coverage projection: the publisher
+    * bytes must match a digest in the ownership artifact, that artifact must name this flow and
+    * the exact current T/R approvals, and it must record exactly the complete set of report run
+    * identities and their verified evidence digests. A project-global, subset, superset, stale or
+    * tampered projection is never imported as READY; it is disclosed as unverified and keeps the
+    * report INCOMPLETE. There is no unproduced readiness-file fallback.
     */
    private static String readReadiness(Workspace workspace, Set<String> recordedRunIds,
+                                       Map<String, String> runEvidenceDigests,
+                                       ApprovalRecord approval, ApprovalRecord requirements,
                                        List<String> issues, List<String> disclosures) {
       Path path = workspace.resolve("reports/ext/coverage/coverage-data.json");
-      if (Files.isSymbolicLink(path)) {
+      Path ownershipPath = workspace.resolve("reports/ext/coverage/coverage-ownership.json");
+      if (Files.isSymbolicLink(path) || Files.isSymbolicLink(ownershipPath)) {
          issues.add("integrity.coverage.symlink");
          disclosures.add("report.gap.readiness.unverified");
          return "NOT_EVALUATED";
       }
-      if (safeRegular(path)) {
-         try {
-            Map<String, Object> coverage = readObject(path);
-            String declaredFlow = string(coverage.get("flowId"));
-            if (!declaredFlow.isBlank() && !workspace.flowId().equals(declaredFlow)) {
-               issues.add("integrity.coverage.flow-mismatch");
-               disclosures.add("report.gap.readiness.unverified");
-               return "NOT_EVALUATED";
-            }
-            if (!coverageBelongsToReport(coverage, recordedRunIds)) {
-               issues.add("integrity.coverage.unverified");
-               disclosures.add("report.gap.readiness.unverified");
-               return "NOT_EVALUATED";
-            }
-            Object readiness = Requirement.readinessData(coverage).get("verdict");
-            String verdict = string(readiness);
-            if (!verdict.isBlank()) {
-               return verdict;
-            }
+      if (!safeRegular(path)) {
+         disclosures.add("report.gap.readiness.not-evaluated");
+         return "";
+      }
+      try {
+         byte[] bytes = Files.readAllBytes(path);
+         Map<String, Object> coverage = readObjectBytes(bytes);
+         if (!safeRegular(ownershipPath)) {
+            issues.add("integrity.coverage.ownership-missing");
+            disclosures.add("report.gap.readiness.unverified");
+            return "NOT_EVALUATED";
+         }
+         Map<String, Object> ownership = readObject(ownershipPath);
+         if (!COVERAGE_OWNERSHIP_SCHEMA.equals(string(ownership.get("schema")))) {
+            issues.add("integrity.coverage.ownership-schema");
+            disclosures.add("report.gap.readiness.unverified");
+            return "NOT_EVALUATED";
+         }
+         if (!workspace.flowId().equals(string(ownership.get("flowId")))) {
+            issues.add("integrity.coverage.flow-mismatch");
+            disclosures.add("report.gap.readiness.unverified");
+            return "NOT_EVALUATED";
+         }
+         if (approval == null
+            || !approval.approvalId().equals(string(ownership.get("approvalId")))
+            || !approval.digest().equals(string(ownership.get("approvalDigest")))
+            || requirements == null
+            || !requirements.approvalId().equals(
+               string(ownership.get("requirementsApprovalId")))
+            || !requirements.digest().equals(string(ownership.get("requirementsDigest")))) {
+            issues.add("integrity.coverage.approval-mismatch");
+            disclosures.add("report.gap.readiness.unverified");
+            return "NOT_EVALUATED";
+         }
+         if (!Sha256.a(bytes).equals(string(ownership.get("coverageSha256")))
+            || !(ownership.get("coverageSize") instanceof Number size)
+            || size.longValue() != bytes.length) {
             issues.add("integrity.coverage.unverified");
             disclosures.add("report.gap.readiness.unverified");
             return "NOT_EVALUATED";
-         } catch (RuntimeException e) {
-            issues.add("integrity.coverage.unreadable");
+         }
+         if (!coverageRunsMatch(coverage, ownership, recordedRunIds, runEvidenceDigests)) {
+            issues.add("integrity.coverage.unverified");
             disclosures.add("report.gap.readiness.unverified");
             return "NOT_EVALUATED";
          }
-      }
-      for (String relative : List.of("requirements/readiness.json",
-            "reports/requirements/readiness.json")) {
-         Path fallback = workspace.resolve(relative);
-         if (safeRegular(fallback)) {
-            try {
-               Map<String, Object> value = readObject(fallback);
-               String declaredFlow = string(value.get("flowId"));
-               if (!declaredFlow.isBlank() && !workspace.flowId().equals(declaredFlow)) {
-                  issues.add("integrity.readiness.flow-mismatch:" + relative);
-                  disclosures.add("report.gap.readiness.unverified");
-                  return "NOT_EVALUATED";
-               }
-               String readiness = string(value.get("readiness"));
-               if (readiness.isBlank()) {
-                  readiness = string(value.get("verdict"));
-               }
-               if (!readiness.isBlank() && !"not_called_before_execution".equals(readiness)) {
-                  return readiness;
-               }
-            } catch (RuntimeException ignored) {
-               // Explicit gap below.
-            }
+         Object readiness = Requirement.readinessData(coverage).get("verdict");
+         String verdict = string(readiness);
+         if (!verdict.isBlank()) {
+            return verdict;
          }
+         issues.add("integrity.coverage.unverified");
+         disclosures.add("report.gap.readiness.unverified");
+         return "NOT_EVALUATED";
+      } catch (IOException | RuntimeException e) {
+         issues.add("integrity.coverage.unreadable");
+         disclosures.add("report.gap.readiness.unverified");
+         return "NOT_EVALUATED";
       }
-      disclosures.add("report.gap.readiness.not-evaluated");
-      return "";
    }
 
    /**
-    * A coverage projection is current only when its recorded executions are all runs this report
-    * accounts for. An empty or missing execution projection cannot establish ownership and is not
-    * imported as readiness evidence.
+    * The ownership artifact and the projection itself must both name exactly the complete set of
+    * recorded report runs, with each run's evidence digest equal to the verified link inventory.
     */
-   private static boolean coverageBelongsToReport(Map<String, Object> coverage,
-                                                  Set<String> recordedRunIds) {
-      if (!(coverage.get("executions") instanceof List<?> executions) || executions.isEmpty()) {
+   private static boolean coverageRunsMatch(Map<String, Object> coverage,
+                                            Map<String, Object> ownership,
+                                            Set<String> recordedRunIds,
+                                            Map<String, String> runEvidenceDigests) {
+      if (recordedRunIds.isEmpty()) {
          return false;
       }
-      for (Object element : executions) {
-         if (!(element instanceof Map<?, ?> execution)) {
-            return false;
-         }
-         String runId = string(execution.get("runId"));
-         if (runId.isBlank() || !recordedRunIds.contains(runId)) {
-            return false;
+      Set<String> projectionRuns = new LinkedHashSet<>();
+      if (coverage.get("executions") instanceof List<?> executions) {
+         for (Object element : executions) {
+            if (!(element instanceof Map<?, ?> execution)) {
+               return false;
+            }
+            String runId = string(execution.get("runId"));
+            if (runId.isBlank() || !projectionRuns.add(runId)) {
+               return false;
+            }
          }
       }
-      return true;
+      if (!projectionRuns.equals(recordedRunIds)) {
+         return false;
+      }
+      Map<String, String> owned = new LinkedHashMap<>();
+      if (ownership.get("runs") instanceof List<?> runs) {
+         for (Object element : runs) {
+            if (!(element instanceof Map<?, ?> run)) {
+               return false;
+            }
+            String runId = string(run.get("runId"));
+            String digest = string(run.get("evidenceSha256"));
+            if (runId.isBlank() || !digest.matches("[0-9a-f]{64}")) {
+               return false;
+            }
+            owned.put(runId, digest);
+         }
+      }
+      return owned.equals(runEvidenceDigests);
    }
 
    private static List<CanonicalCase> readCanonical(Workspace workspace) {
@@ -1348,6 +1397,10 @@ public final class ExecutionReportService {
       if (evidenceRef.isBlank()) {
          evidenceRef = "runs/" + runId + "/testflow-run-evidence.json";
       }
+      boolean evidenceRefOwned = runOwnedPath(evidenceRef, runId);
+      if (!evidenceRefOwned) {
+         issues.add("integrity.link.evidence-ref:" + runId);
+      }
       List<ArtifactRef> artifacts = new ArrayList<>();
       boolean allRunOwned = true;
       if (map.get("artifacts") instanceof List<?> list) {
@@ -1370,18 +1423,23 @@ public final class ExecutionReportService {
       RunEvidence evidence = null;
       ArtifactRef evidenceArtifact = null;
       try {
-         Path path = workspace.resolve(evidenceRef);
-         if (!safeRegular(path)) {
-            issues.add("integrity.missing:" + evidenceRef);
-         } else {
-            byte[] bytes = Files.readAllBytes(path);
-            evidence = MAPPER.readValue(bytes, RunEvidence.class);
-            evidenceArtifact = new ArtifactRef(evidenceRef, Sha256.a(bytes), bytes.length);
-            if (!runId.equals(evidence.runId())
-               || !string(map.get("sourceDigest")).equals(evidence.sourceDigest())
-               || !string(map.get("approvedCaseDigest")).equals(evidence.approvedCaseDigest())) {
-               issues.add("integrity.digest:" + evidenceRef);
-               evidence = null;
+         if (evidenceRefOwned) {
+            Path path = workspace.resolve(evidenceRef);
+            if (!safeRegular(path)) {
+               issues.add("integrity.missing:" + evidenceRef);
+            } else {
+               byte[] bytes = Files.readAllBytes(path);
+               evidence = MAPPER.readValue(bytes, RunEvidence.class);
+               evidenceArtifact = new ArtifactRef(evidenceRef, Sha256.a(bytes), bytes.length);
+               if (!runId.equals(evidence.runId())
+                  || !string(map.get("sourceDigest")).equals(evidence.sourceDigest())
+                  || !string(map.get("approvedCaseDigest")).equals(evidence.approvedCaseDigest())) {
+                  issues.add("integrity.digest:" + evidenceRef);
+                  evidence = null;
+               } else if (!caseUnitMatches(caseId, evidence)) {
+                  issues.add("integrity.link.case-unit:" + runId);
+                  evidence = null;
+               }
             }
          }
       } catch (IOException | RuntimeException e) {
@@ -1486,14 +1544,15 @@ public final class ExecutionReportService {
    }
 
    /**
-    * True only when the approved snapshot still describes the current canonical cases and the
-    * current requirements approval. When auxiliary evidence (the case audit, source manifests)
-    * is damaged this stays true so the export can render an INCOMPLETE integrity report; a real
-    * canonical or requirements revision makes it false and the export stays APPROVAL_REQUIRED.
+    * True only when the approved snapshot still describes the complete current T definition
+    * (cases, audit disposition, case revisions, selected cases, execution policy and requirements
+    * approval identity) and the current R semantic definition (requirements Markdown/criteria and
+    * clarification content). Damage limited to the auxiliary source/evidence manifests is allowed
+    * so the export can render an INCOMPLETE integrity report; any genuine definition drift makes
+    * this false and the export stays APPROVAL_REQUIRED.
     */
    private static boolean tDefinitionCoreUnchanged(Workspace workspace, ApprovalRecord approval,
                                                    Map<String, Object> snapshot,
-                                                   List<CanonicalCase> canonical,
                                                    ApprovalService approvals) {
       try {
          ApprovalRecord persisted = approvals.casesApproval(workspace.flowId());
@@ -1504,127 +1563,74 @@ public final class ExecutionReportService {
          if (requirements == null) {
             return false;
          }
-         Map<String, Object> requirementsSnapshot;
-         try {
-            requirementsSnapshot = verifiedSnapshot(workspace, requirements);
-         } catch (ApprovalRequiredException e) {
+         Map<String, Object> requirementsSnapshot = verifiedSnapshot(workspace, requirements);
+         if (!requirementsSemanticsUnchanged(workspace, requirementsSnapshot)) {
             return false;
          }
-         try {
-            boolean currentRequirements = requirements.digest().equals(
-               io.karatelabs.ext.testflow.core.ApprovalDigest.requirements(workspace).digest());
-            if (!currentRequirements
-               && !auxiliaryRequirementsDamage(workspace, requirementsSnapshot)) {
-               return false;
-            }
-         } catch (RuntimeException e) {
-            // Missing/tampered source or evidence manifests make the R digest unrecomputable.
-            // When those auxiliary bytes are the only difference from the approved R snapshot,
-            // the report may proceed as INCOMPLETE; any other drift is a genuine stale approval.
-            if (!auxiliaryRequirementsDamage(workspace, requirementsSnapshot)) {
+         Map<String, Object> current = approvals.currentTDefinitionProjection(workspace,
+            approval);
+         for (String key : List.of("flowId", "requirementsApproval", "formalCases",
+               "candidateCases", "audit", "caseRevisions", "selectedCaseIds",
+               "executionPolicy")) {
+            if (!Objects.equals(snapshot.get(key), current.get(key))) {
                return false;
             }
          }
-         return caseDefinitionMap(canonical, CanonicalCase.FORMAL)
-               .equals(snapshotDefinitionMap(snapshot.get("formalCases")))
-            && caseDefinitionMap(canonical, CanonicalCase.CANDIDATE)
-               .equals(snapshotDefinitionMap(snapshot.get("candidateCases")));
-      } catch (RuntimeException e) {
+         return true;
+      } catch (RuntimeException | ApprovalRequiredException e) {
          return false;
       }
    }
 
    /**
-    * True only when the current source/evidence manifests differ from the approved R snapshot
-    * because they are missing, unreadable or modified auxiliary evidence. A genuine revision of
-    * the clarification or requirements definition is not auxiliary damage.
+    * Compares only the semantic R components a human approved: the requirements Markdown bytes and
+    * normalized requirements snapshot, and the clarification report definition (excluding its
+    * generation timestamp). Source and evidence manifest changes are auxiliary damage, not a
+    * requirement revision, and are deliberately excluded here.
     */
-   private static boolean auxiliaryRequirementsDamage(Workspace workspace,
-                                                      Map<String, Object> requirementsSnapshot) {
-      Path source = workspace.resolve("source/source-manifest.json");
-      Path evidence = workspace.resolve("source/evidence-manifest.json");
-      if (!safeRegular(source) || !safeRegular(evidence)) {
-         return true;
-      }
+   private static boolean requirementsSemanticsUnchanged(Workspace workspace,
+                                                          Map<String, Object> requirementsSnapshot) {
       try {
-         Map<String, Object> currentSource = readObject(source);
-         Map<String, Object> currentEvidence = readObject(evidence);
-         Map<String, Object> approvedSource = mapFrom(requirementsSnapshot.get("sourceManifest"));
-         Map<String, Object> approvedEvidence = mapFrom(
-            requirementsSnapshot.get("evidenceManifest"));
-         return !currentSource.equals(approvedSource)
-            || !currentEvidence.equals(approvedEvidence);
-      } catch (RuntimeException e) {
-         return true;
-      }
-   }
-
-   private static Map<String, Map<String, Object>> caseDefinitionMap(
-      List<CanonicalCase> canonical, String caseSet) {
-      Map<String, Map<String, Object>> values = new LinkedHashMap<>();
-      for (CanonicalCase value : canonical) {
-         if (caseSet.equals(value.caseSet())) {
-            values.put(value.caseId(), caseDefinition(value));
+         Map<String, Object> requirements = mapFrom(requirementsSnapshot.get("requirements"));
+         String markdownPath = string(requirements.get("markdownPath"));
+         String markdownSha = string(requirements.get("markdownSha256"));
+         Object markdownSize = requirements.get("markdownSize");
+         if (markdownPath.isBlank() || markdownSha.isBlank() || !(markdownSize instanceof Number)) {
+            return false;
          }
-      }
-      return values;
-   }
-
-   private static Map<String, Map<String, Object>> snapshotDefinitionMap(Object raw) {
-      Map<String, Map<String, Object>> values = new LinkedHashMap<>();
-      if (raw instanceof List<?> list) {
-         for (Object element : list) {
-            if (element instanceof Map<?, ?> map) {
-               String caseId = string(map.get("caseId"));
-               if (!caseId.isBlank()) {
-                  Map<String, Object> value = new LinkedHashMap<>();
-                  map.forEach((key, item) -> value.put(String.valueOf(key), item));
-                  values.put(caseId, value);
-               }
-            }
+         Path ledger = workspace.resolve(markdownPath);
+         if (!safeRegular(ledger)) {
+            return false;
          }
-      }
-      return values;
-   }
-
-   /**
-    * The exact definition projection persisted in the T approval snapshot. Kept in lock-step with
-    * {@code ApprovalService.caseDefinition} so a canonical revision is never mistaken for damaged
-    * auxiliary evidence.
-    */
-   private static Map<String, Object> caseDefinition(CanonicalCase value) {
-      Map<String, Object> definition = new LinkedHashMap<>();
-      definition.put("caseId", value.caseId());
-      definition.put("module", value.module());
-      definition.put("title", value.title());
-      definition.put("preconditions", value.preconditions());
-      definition.put("steps", value.steps());
-      definition.put("expectedResult", value.expectedResult());
-      definition.put("priority", value.priority());
-      definition.put("caseSet", value.caseSet());
-      if (value.gap() != null) {
-         definition.put("gap", value.gap());
-      }
-      Map<String, Object> metadata = new LinkedHashMap<>(value.metadata());
-      Object automation = metadata.get("automation");
-      if (automation instanceof Map<?, ?> map) {
-         Map<String, Object> projection = new LinkedHashMap<>();
-         Object candidate = map.get("candidate");
-         Object layer = map.get("layer");
-         Object reason = map.get("reason");
-         if (candidate != null) {
-            projection.put("candidate", candidate);
+         byte[] ledgerBytes = Files.readAllBytes(ledger);
+         if (!markdownSha.equals(Sha256.a(ledgerBytes))
+            || ((Number) markdownSize).longValue() != ledgerBytes.length) {
+            return false;
          }
-         if (layer != null) {
-            projection.put("layer", layer);
+         Map<String, Object> approvedRequirements = mapFrom(requirements.get("snapshot"));
+         Path requirementsPath = workspace.resolve("requirements/requirements-snapshot.json");
+         if (!safeRegular(requirementsPath)
+            || !readObject(requirementsPath).equals(approvedRequirements)) {
+            return false;
          }
-         if (reason != null) {
-            projection.put("reason", reason);
+         Map<String, Object> approvedClarification =
+            mapFrom(requirementsSnapshot.get("clarification"));
+         Path clarificationPath = workspace.resolve("clarification/clarification-report.json");
+         if (!safeRegular(clarificationPath)) {
+            return false;
          }
-         metadata.put("automation", projection);
+         Map<String, Object> currentClarification = readObject(clarificationPath);
+         Object meta = currentClarification.get("report_meta");
+         if (meta instanceof Map<?, ?> rawMeta) {
+            Map<String, Object> copy = new LinkedHashMap<>();
+            rawMeta.forEach((key, value) -> copy.put(String.valueOf(key), value));
+            copy.remove("generated_at");
+            currentClarification.put("report_meta", copy);
+         }
+         return currentClarification.equals(approvedClarification);
+      } catch (IOException | RuntimeException e) {
+         return false;
       }
-      definition.put("metadata", metadata);
-      return definition;
    }
 
    private static void readSourceInputs(Workspace workspace, List<ReportRequest.InputRecord> inputs,
@@ -1914,10 +1920,8 @@ public final class ExecutionReportService {
                if (caseId.isBlank() || runId.isBlank() || classification.isBlank()) {
                   continue;
                }
-               FailureClassification parsed;
-               try {
-                  parsed = FailureClassification.fromWire(classification);
-               } catch (RuntimeException e) {
+               FailureClassification parsed = canonicalClassification(classification);
+               if (parsed == null) {
                   issues.add("diagnosis.invalid:" + runId);
                   continue;
                }
@@ -1988,7 +1992,7 @@ public final class ExecutionReportService {
    private static String exactRunClassification(
       Map<String, List<DurableClassification>> values, Workspace workspace, String caseId,
       String runId, ApprovedEvidenceIndex.CaseExpectation expectation, LinkInfo link,
-      List<String> issues) {
+      Map<String, Object> run, List<String> issues) {
       List<DurableClassification> classifications = values.get(caseId + "\n" + runId);
       if (classifications == null || classifications.isEmpty()) {
          return "";
@@ -1997,6 +2001,14 @@ public final class ExecutionReportService {
       for (DurableClassification value : classifications) {
          if (expectation == null || !expectation.available()) {
             issues.add("diagnosis.binding.unavailable:" + runId);
+            continue;
+         }
+         String scriptRef = run == null ? "" : string(run.get("scriptRef"));
+         String evidenceSource = link.evidence() == null ? "" : link.evidence().sourceDigest();
+         ApprovedEvidenceIndex.UnitExpectation unit =
+            expectation.unitFor(scriptRef, evidenceSource);
+         if (unit == null) {
+            issues.add("diagnosis.binding.unit:" + runId);
             continue;
          }
          if (value.sourceDigest().isBlank() || value.approvedCaseDigest().isBlank()) {
@@ -2011,7 +2023,7 @@ public final class ExecutionReportService {
             issues.add("diagnosis.stale-source:" + runId);
             continue;
          }
-         if (!outcomeBound(workspace, value, link, expectation)) {
+         if (!outcomeBound(workspace, value, link, expectation, unit)) {
             issues.add("diagnosis.outcome.binding:" + runId);
             continue;
          }
@@ -2039,9 +2051,11 @@ public final class ExecutionReportService {
     */
    private static boolean outcomeBound(Workspace workspace, DurableClassification value,
                                        LinkInfo link,
-                                       ApprovedEvidenceIndex.CaseExpectation expectation) {
+                                       ApprovedEvidenceIndex.CaseExpectation expectation,
+                                       ApprovedEvidenceIndex.UnitExpectation unit) {
       RunEvidence evidence = link.evidence();
       if (evidence == null || expectation == null || !expectation.available()
+         || unit == null || !link.inventoryTrusted()
          || value.failedAssertionId().isBlank()
          || value.expected().isBlank() || value.actual().isBlank()
          || value.evidenceRefs().isEmpty()
@@ -2058,7 +2072,8 @@ public final class ExecutionReportService {
          if (!candidate.actualAssertion()
             || !RunEvidence.STATUS_FAILED.equals(candidate.status())
             || !candidate.assertionId().equals(value.failedAssertionId())
-            || !expectation.scenarioStableIds().contains(candidate.scenarioStableId())) {
+            || !expectation.scenarioStableIds().contains(candidate.scenarioStableId())
+            || !unit.approvesPair(candidate.scenarioStableId(), candidate.assertionId())) {
             continue;
          }
          if (candidate.expected().isBlank() || candidate.actual().isBlank()
@@ -2083,7 +2098,8 @@ public final class ExecutionReportService {
     * a matching on-disk digest. Paths are normalized and must belong to the exact run directory.
     */
    private static boolean authenticatedRunRef(Workspace workspace, LinkInfo link, String ref) {
-      if (ref == null || ref.isBlank() || !runOwnedPath(ref, link.runId())) {
+      if (ref == null || ref.isBlank() || !runOwnedPath(ref, link.runId())
+         || link.evidence() == null || !link.inventoryTrusted()) {
          return false;
       }
       if (ref.equals(link.evidenceRef())) {
@@ -2108,6 +2124,24 @@ public final class ExecutionReportService {
          }
       }
       return false;
+   }
+
+   /**
+    * The link case identity must agree with the run evidence's own selected/executed units. A
+    * foreign unit identity is never mapped onto this link's case.
+    */
+   private static boolean caseUnitMatches(String caseId, RunEvidence evidence) {
+      for (RunEvidence.Unit unit : evidence.selectedUnits()) {
+         if (!unit.caseId().isBlank() && !unit.caseId().equals(caseId)) {
+            return false;
+         }
+      }
+      for (RunEvidence.Unit unit : evidence.executedUnits()) {
+         if (!unit.caseId().isBlank() && !unit.caseId().equals(caseId)) {
+            return false;
+         }
+      }
+      return true;
    }
 
    /**
@@ -2196,17 +2230,18 @@ public final class ExecutionReportService {
       List<String> issues = new ArrayList<>(request.integrityIssues());
       issues.addAll(verifyInputs(request));
       verifyApprovedScriptsIfAvailable(request, issues);
-      List<NativeArtifact> nativeArtifacts = nativeArtifacts(workspace, request, issues);
-      if (nativeArtifacts.isEmpty()) {
+      NativeScan nativeScan = nativeArtifacts(workspace, request, issues);
+      if (nativeScan.nativeRequired()) {
          issues.add("native.karate.artifact.missing");
       }
+      List<NativeArtifact> nativeArtifacts = nativeScan.artifacts();
       ReportRequest verified = withIssues(request, issues);
       TestReport report = build(verified);
 
       Map<String, byte[]> planned = new LinkedHashMap<>();
       planned.put(base + JSON_FILE, bytes(report.toMap()));
       planned.put(base + MARKDOWN_FILE, report.markdown().getBytes(StandardCharsets.UTF_8));
-      planned.put(base + HTML_FILE, html(report, nativeArtifacts)
+      planned.put(base + HTML_FILE, html(report, nativeArtifacts, nativeScan.nativeRequired())
          .getBytes(StandardCharsets.UTF_8));
       byte[] workbookBytes = XlsxSupport.write(workbook(report));
       XlsxSupport.validatePackage(workbookBytes, limits);
@@ -2307,11 +2342,12 @@ public final class ExecutionReportService {
       return List.copyOf(issues);
    }
 
-   private static List<NativeArtifact> nativeArtifacts(Workspace workspace,
-                                                       ReportRequest request,
-                                                       List<String> issues) {
+   private static NativeScan nativeArtifacts(Workspace workspace,
+                                             ReportRequest request,
+                                             List<String> issues) {
       List<NativeArtifact> artifacts = new ArrayList<>();
       Set<String> seen = new LinkedHashSet<>();
+      boolean nativeRequired = false;
       for (ReportRequest.CaseInput value : request.cases()) {
          String runId = value.execution().runId();
          if (runId.isBlank()) {
@@ -2325,6 +2361,10 @@ public final class ExecutionReportService {
             }
          }
          RunEvidence evidence = trustedRunEvidence(workspace, value, runId, issues);
+         boolean web = (evidence != null
+               && WebBrowserChannel.CHANNEL_ID.equals(string(evidence.attributes().get("channel"))))
+            || (value.scriptRef() != null && value.scriptRef().endsWith(".js"))
+            || "web".equalsIgnoreCase(value.approvedCase().metadataText("surface"));
          boolean added = false;
          if (evidence != null) {
             Map<String, String> trusted = new LinkedHashMap<>();
@@ -2361,12 +2401,56 @@ public final class ExecutionReportService {
          }
          boolean terminal = RunEvidence.STATUS_PASSED.equals(value.execution().rawStatus())
             || RunEvidence.STATUS_FAILED.equals(value.execution().rawStatus());
+         if (terminal && web) {
+            // A desktop Web formal run is not a Karate runner run: it must never be failed for
+            // lacking a Karate native summary, and no such file may be manufactured. Its own
+            // persisted check/evidence artifacts and the flow-authored JUnit are required.
+            requireWebExecutionEvidence(workspace, runId, evidence, issues);
+            continue;
+         }
          if (terminal && !added) {
-            // Reconcile every executed run, not one global native file.
+            // Reconcile every executed Karate run, not one global native file.
             issues.add("native.karate.artifact.missing:" + runId);
+            nativeRequired = true;
          }
       }
-      return List.copyOf(artifacts);
+      return new NativeScan(List.copyOf(artifacts), nativeRequired);
+   }
+
+   /**
+    * A Web formal run's required real artifacts are its exact saved check bytes and the persisted
+    * run evidence, both authenticated by the run evidence inventory/link digest. The standard
+    * report JUnit output is generated for every report; a Web runner-owned native report, if one
+    * genuinely exists, is copied with exact ownership - it is never required or fabricated.
+    */
+   private static void requireWebExecutionEvidence(Workspace workspace, String runId,
+                                                    RunEvidence evidence,
+                                                    List<String> issues) {
+      if (evidence == null) {
+         issues.add("web.evidence.missing:" + runId);
+         return;
+      }
+      boolean check = false;
+      String checkPath = "runs/" + runId + "/check.js";
+      for (ArtifactRef artifact : evidence.artifacts()) {
+         if (checkPath.equals(artifact.path()) && runOwnedPath(artifact.path(), runId)) {
+            try {
+               Path path = workspace.resolve(artifact.path());
+               if (safeRegular(path)
+                  && artifact.sha256().equals(Sha256.a(Files.readAllBytes(path)))) {
+                  check = true;
+               }
+            } catch (IOException | RuntimeException ignored) {
+               // Disclosed below.
+            }
+         }
+      }
+      if (!check) {
+         issues.add("web.evidence.check.missing:" + runId);
+      }
+   }
+
+   private record NativeScan(List<NativeArtifact> artifacts, boolean nativeRequired) {
    }
 
    /**
@@ -2586,7 +2670,8 @@ public final class ExecutionReportService {
 
    // ---- native and offline renderers ----
 
-   private String html(TestReport report, List<NativeArtifact> nativeArtifacts) {
+   private String html(TestReport report, List<NativeArtifact> nativeArtifacts,
+                       boolean nativeRequired) {
       String title = "测试执行报告 — " + report.flowId() + " — " + report.testVerdict();
       StringBuilder html = new StringBuilder();
       html.append("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"UTF-8\">\n");
@@ -2637,7 +2722,8 @@ public final class ExecutionReportService {
       }
       html.append("<li>native Karate artifacts: ");
       if (nativeArtifacts.isEmpty()) {
-         html.append("MISSING (export is INCOMPLETE)");
+         html.append(nativeRequired ? "MISSING (export is INCOMPLETE)"
+            : "not applicable to this flow's formal channel");
       } else {
          html.append("<ul>");
          for (NativeArtifact nativeArtifact : nativeArtifacts) {
@@ -2924,6 +3010,20 @@ public final class ExecutionReportService {
          return Files.getLastModifiedTime(file).toMillis();
       } catch (IOException e) {
          return 0L;
+      }
+   }
+
+   private static Map<String, Object> readObjectBytes(byte[] bytes) {
+      try {
+         Object parsed = Json.parseStrict(new String(bytes, StandardCharsets.UTF_8));
+         if (!(parsed instanceof Map<?, ?> map)) {
+            throw new IllegalStateException("coverage projection must contain a JSON object");
+         }
+         Map<String, Object> value = new LinkedHashMap<>();
+         map.forEach((key, item) -> value.put(String.valueOf(key), item));
+         return value;
+      } catch (RuntimeException e) {
+         throw e;
       }
    }
 

@@ -14,9 +14,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -279,6 +281,35 @@ final class SourceBinding {
          }
       }
       return new JsHeader(scenario, assertions, criteria);
+   }
+
+   /**
+    * The approved assertion-to-scenario mapping implied by the exact approved source tags. The
+    * caller must already have verified the source bytes against the approved source digest; this
+    * method only parses those bytes and never consults a run.
+    */
+   static Map<String, List<String>> scenarioAssertions(byte[] bytes, String scriptRef) {
+      Shape shape = shape(scriptRef);
+      if (shape == null) {
+         return Map.of();
+      }
+      SourceTags tags = shape == Shape.WEB_JS ? jsTags(bytes) : featureTags(bytes);
+      Map<String, List<String>> values = new LinkedHashMap<>();
+      for (ScenarioTags scenario : tags.scenarios()) {
+         if (scenario.scenarioId().isBlank()) {
+            continue;
+         }
+         List<String> assertions = values.computeIfAbsent(scenario.scenarioId(),
+            key -> new ArrayList<>());
+         for (String assertion : scenario.assertionIds()) {
+            if (!assertions.contains(assertion)) {
+               assertions.add(assertion);
+            }
+         }
+      }
+      Map<String, List<String>> result = new LinkedHashMap<>();
+      values.forEach((key, value) -> result.put(key, List.copyOf(value)));
+      return Map.copyOf(result);
    }
 
    private static SourceTags jsTags(byte[] bytes) {

@@ -68,6 +68,29 @@ public final class BotWebDriverSession implements WebDriverSession {
       return surface.provider();
    }
 
+   /** Real navigator values observed through the driver; never caller-supplied. */
+   @Override
+   public Map<String, Object> capabilities() {
+      Map<String, Object> values = new LinkedHashMap<>();
+      putObserved(values, "userAgent", "navigator.userAgent");
+      putObserved(values, "platform", "navigator.platform");
+      putObserved(values, "language", "navigator.language");
+      putObserved(values, "vendor", "navigator.vendor");
+      putObserved(values, "hardwareConcurrency", "navigator.hardwareConcurrency");
+      return Map.copyOf(values);
+   }
+
+   private void putObserved(Map<String, Object> values, String key, String expression) {
+      try {
+         String observed = script(expression);
+         if (!observed.isBlank()) {
+            values.put(key, observed);
+         }
+      } catch (RuntimeException ignored) {
+         // A navigator value the driver cannot expose is simply absent.
+      }
+   }
+
    @Override
    public String url() {
       return script("location.href");
