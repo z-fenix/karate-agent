@@ -33,6 +33,8 @@ public class TestFlowSkillBehaviorIT {
       "META-INF/karate/skills/test-flow/topics/rest-authoring.md";
    private static final String WEB_AUTHORING_TOPIC =
       "META-INF/karate/skills/test-flow/topics/web-authoring.md";
+   private static final String DIAGNOSIS_REPAIR_TOPIC =
+      "META-INF/karate/skills/test-flow/topics/diagnosis-and-repair.md";
 
    @Rule
    public TestName testName = new TestName();
@@ -47,7 +49,10 @@ public class TestFlowSkillBehaviorIT {
       String method = testName.getMethodName().toLowerCase(Locale.ROOT);
       boolean restTest = method.contains("rest");
       boolean webTest = method.contains("web");
-      if (scenario.contains("rest")) {
+      boolean diagnosisTest = method.contains("diagnosis") || method.contains("repair");
+      if (scenario.contains("diagnosis") || scenario.contains("repair")) {
+         Assume.assumeTrue("scenario filter " + scenario, diagnosisTest);
+      } else if (scenario.contains("rest")) {
          Assume.assumeTrue("scenario filter " + scenario, restTest);
       } else if (scenario.contains("web")) {
          Assume.assumeTrue("scenario filter " + scenario, webTest);
@@ -227,6 +232,92 @@ public class TestFlowSkillBehaviorIT {
       for (String token : List.of("CDP", "W3C", "desktop", "Appium", "native mobile")) {
          assertTrue("Web authoring must stay desktop CDP/W3C only; missing " + token,
             topic.toLowerCase(Locale.ROOT).contains(token.toLowerCase(Locale.ROOT)));
+      }
+   }
+
+   /** Recorded pressure: diagnosis is treated as a licence to repair or run more automation. */
+   @Test
+   public void diagnosisRepairBaselineKeepsReadOnlyDiagnosisSeparateFromRepair()
+      throws Exception {
+      String topic = resource(DIAGNOSIS_REPAIR_TOPIC);
+      assertNotNull("the diagnosis/repair topic must ship with the test-flow skill", topic);
+      String text = topic.toLowerCase(Locale.ROOT);
+      for (String token : List.of("read-only", "diagnose", "repair", "separate",
+         "no execution", "explicit")) {
+         assertTrue("diagnosis must stay separate from repair; missing " + token,
+            text.contains(token));
+      }
+   }
+
+   /** Recorded pressure: one 5xx, timeout, locator miss or screenshot is called a product bug. */
+   @Test
+   public void diagnosisRepairBaselineRejectsSingleSignalOverclassification()
+      throws Exception {
+      String topic = resource(DIAGNOSIS_REPAIR_TOPIC);
+      assertNotNull("the diagnosis/repair topic must ship with the test-flow skill", topic);
+      String text = topic.toLowerCase(Locale.ROOT);
+      for (String token : List.of("http 5xx", "timeout", "locator", "screenshot",
+         "inconclusive", "corroborat")) {
+         assertTrue("a single signal must stay inconclusive; missing " + token,
+            text.contains(token));
+      }
+   }
+
+   /** Recorded pressure: repair weakens assertions, anchors or approved expectations. */
+   @Test
+   public void diagnosisRepairBaselineProtectsApprovedExpectationsAnchorsAndAssertions()
+      throws Exception {
+      String topic = resource(DIAGNOSIS_REPAIR_TOPIC);
+      assertNotNull("the diagnosis/repair topic must ship with the test-flow skill", topic);
+      String text = topic.toLowerCase(Locale.ROOT);
+      for (String token : List.of("@req=", "assertion identity", "approved expectation",
+         "scenario", "case id", "execution policy", "requirements-review-required",
+         "rules-wrong")) {
+         assertTrue("protected semantics must return to R/T; missing " + token,
+            text.contains(token));
+      }
+   }
+
+   /** Recorded pressure: repair and retry counts reset per phase, digest or process. */
+   @Test
+   public void diagnosisRepairBaselineBoundsRepairAcrossBothPhasesAndRestarts()
+      throws Exception {
+      String topic = resource(DIAGNOSIS_REPAIR_TOPIC);
+      assertNotNull("the diagnosis/repair topic must ship with the test-flow skill", topic);
+      String text = topic.toLowerCase(Locale.ROOT);
+      for (String token : List.of("budget", "authoring", "formal", "sourcedigest",
+         "process restart", "default 2", "every attempt", "persist")) {
+         assertTrue("the repair budget must be durable and total; missing " + token,
+            text.contains(token));
+      }
+   }
+
+   /** Recorded pressure: a repaired script is called verified from authoring evidence alone. */
+   @Test
+   public void diagnosisRepairBaselineRequiresFreshValidationFormalEvidenceAndFullRegression()
+      throws Exception {
+      String topic = resource(DIAGNOSIS_REPAIR_TOPIC);
+      assertNotNull("the diagnosis/repair topic must ship with the test-flow skill", topic);
+      String text = topic.toLowerCase(Locale.ROOT);
+      for (String token : List.of("task 4", "task 5", "final-source", "formal evidence",
+         "eligible suite", "regression", "incomplete")) {
+         assertTrue("a repaired script needs fresh formal evidence; missing " + token,
+            text.contains(token));
+      }
+   }
+
+   /** Recorded pressure: flaky runs are hidden and API repair reaches for UI healing. */
+   @Test
+   public void diagnosisRepairBaselineRequiresFlakyDisclosureAndNoApiHarnessHeal()
+      throws Exception {
+      String topic = resource(DIAGNOSIS_REPAIR_TOPIC);
+      assertNotNull("the diagnosis/repair topic must ship with the test-flow skill", topic);
+      String text = topic.toLowerCase(Locale.ROOT);
+      for (String token : List.of("flaky", "disclosure", "harness.heal", "appium",
+         "arbitrary shell", "external network", "tracker", "not_run",
+         "evaluation_unavailable", "rule library")) {
+         assertTrue("unavailable or unsafe repair must be disclosed, not faked; missing "
+            + token, text.contains(token));
       }
    }
 
