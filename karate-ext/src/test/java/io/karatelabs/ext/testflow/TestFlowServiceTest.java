@@ -80,6 +80,27 @@ public class TestFlowServiceTest {
    }
 
    @Test
+   public void startDeliversSelectedMarkdownContentToTheClarificationStage() throws Exception {
+      Files.writeString(projectRoot.resolve("docs/decoy.md"),
+         "# Decoy\n\nDECOY-SAMPLE-TEXT must never reach the stage.\n", StandardCharsets.UTF_8);
+      ScriptedStageExecutor executor = new ScriptedStageExecutor(validReport());
+      TestFlowService service = new TestFlowService(projectRoot, executor);
+
+      service.start(validRequest());
+
+      String task = executor.lastTask();
+      byte[] markdown = Files.readAllBytes(projectRoot.resolve("docs/prd.md"));
+      assertTrue(task.contains("THE SYSTEM SHALL allow supervisors to delete pending orders."));
+      assertTrue("the delivered document was not bound to its intake hash",
+         task.contains(Sha256.a(markdown)));
+      assertTrue(task.contains("docs/prd.md"));
+      assertEquals(1, occurrences(task, "<<<KARATE-SOURCE "));
+      assertFalse("an unselected candidate sample leaked into the stage task",
+         task.contains("DECOY-SAMPLE-TEXT"));
+      assertFalse(task.contains("docs/decoy.md"));
+   }
+
+   @Test
    public void startWithoutExplicitDocumentsWaitsAndNeverSelectsASample() throws Exception {
       ScriptedStageExecutor executor = new ScriptedStageExecutor(validReport());
       TestFlowService service = new TestFlowService(projectRoot, executor);
@@ -275,6 +296,16 @@ public class TestFlowServiceTest {
       }
    }
 
+   private static int occurrences(String text, String needle) {
+      int count = 0;
+      int index = 0;
+      while ((index = text.indexOf(needle, index)) >= 0) {
+         count++;
+         index += needle.length();
+      }
+      return count;
+   }
+
    /**
     * Scripted stage double used only to drive controlled stage mechanics. It writes the candidate
     * clarification report to the per-run output directory; the Java service still validates and
@@ -284,6 +315,7 @@ public class TestFlowServiceTest {
       private final byte[] report;
       private final AtomicInteger executions = new AtomicInteger();
       private volatile boolean fail;
+      private volatile String lastTask;
 
       private ScriptedStageExecutor(Map<String, Object> report) {
          this.report = (Json.of(report).toStringPretty() + "\n")
@@ -298,9 +330,14 @@ public class TestFlowServiceTest {
          return executions.get();
       }
 
+      String lastTask() {
+         return lastTask;
+      }
+
       @Override
       public StageResult execute(StageContext context) {
          executions.incrementAndGet();
+         lastTask = context.policy().task();
          if (fail) {
             return new StageResult(context.flowId(), context.stageRunId(),
                StageResult.Status.FAILED, null, null, "scripted clarification failure",

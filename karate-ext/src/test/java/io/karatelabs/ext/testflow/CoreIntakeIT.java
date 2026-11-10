@@ -61,6 +61,10 @@ public class CoreIntakeIT {
       png = resource("prototype.png");
       write(root, "docs/requirements.md", markdown);
       write(root, "docs/prototype.png", png);
+      // A candidate the user did NOT select: it must never be delivered to the stage model.
+      write(root, "docs/decoy-sample.md",
+         ("# Decoy sample\n\nDECOY-SAMPLE-TEXT must never reach the provider.\n")
+            .getBytes(StandardCharsets.UTF_8));
    }
 
    @Test
@@ -101,9 +105,26 @@ public class CoreIntakeIT {
       String markdownSha = Sha256.a(markdown);
       assertTrue(new ImageInspectionLedger(workspace).inspected("EV-001", pngSha));
 
+      // The actual selected Markdown content, bound to its manifest hash, reached the provider.
+      String providerText = client.allText();
+      assertTrue("the provider request did not contain the requirement body",
+         providerText.contains("THE SYSTEM SHALL show the pending-order list to supervisors."));
+      assertTrue("the provider request did not contain the selected document's scope text",
+         providerText.contains("Supervisors can delete pending orders from the order list."));
+      assertTrue("the delivered document was not bound to its intake hash",
+         providerText.contains(markdownSha));
+      assertTrue(providerText.contains("docs/requirements.md"));
+      assertEquals("exactly the explicitly selected document must be delivered in the first request",
+         1, occurrences(client.firstRequestText(), "<<<KARATE-SOURCE "));
+      assertFalse("an unselected candidate sample leaked into the provider request",
+         providerText.contains("DECOY-SAMPLE-TEXT"));
+      assertFalse(providerText.contains("docs/decoy-sample.md"));
+
       // Persisted source/evidence manifests carry the exact bytes the intake actually read.
       Map<String, Object> sourceManifest = readJson(
          workspace.resolve("source/source-manifest.json"));
+      assertEquals("exactly one source document was selected", 1,
+         asMaps(sourceManifest.get("documents")).size());
       Map<String, Object> document = first(asMaps(sourceManifest.get("documents")));
       assertEquals("docs/requirements.md", document.get("path"));
       assertEquals(markdownSha, document.get("sha256"));
@@ -186,6 +207,16 @@ public class CoreIntakeIT {
       return values.get(0);
    }
 
+   private static int occurrences(String text, String needle) {
+      int count = 0;
+      int index = 0;
+      while ((index = text.indexOf(needle, index)) >= 0) {
+         count++;
+         index += needle.length();
+      }
+      return count;
+   }
+
    private static long approvalFileCount(Workspace workspace) {
       Path directory = workspace.resolve("approvals");
       if (!Files.isDirectory(directory)) {
@@ -201,6 +232,7 @@ public class CoreIntakeIT {
    private static final class RecordingLlmClient implements LlmClient {
       private final Deque<PendingResponse> pending = new ArrayDeque<>();
       private final List<List<LlmMessage>> requests = new CopyOnWriteArrayList<>();
+      private final List<String> systemPrompts = new CopyOnWriteArrayList<>();
 
       void enqueue(String text, int inputTokens) {
          pending.add(new PendingResponse(text, inputTokens));
@@ -217,10 +249,35 @@ public class CoreIntakeIT {
          return null;
       }
 
+      String allText() {
+         StringBuilder builder = new StringBuilder();
+         for (String prompt : systemPrompts) {
+            builder.append(prompt).append('\n');
+         }
+         for (List<LlmMessage> request : requests) {
+            for (LlmMessage message : request) {
+               builder.append(message.text()).append('\n');
+            }
+         }
+         return builder.toString();
+      }
+
+      String firstRequestText() {
+         if (requests.isEmpty()) {
+            return "";
+         }
+         StringBuilder builder = new StringBuilder();
+         for (LlmMessage message : requests.get(0)) {
+            builder.append(message.text()).append('\n');
+         }
+         return builder.toString();
+      }
+
       @Override
       public LlmResponse a(List<LlmMessage> messages, String systemPrompt,
                            Consumer<String> chunks) {
          requests.add(List.copyOf(messages));
+         systemPrompts.add(systemPrompt == null ? "" : systemPrompt);
          PendingResponse response = pending.poll();
          if (response == null) {
             throw new IllegalStateException("no scripted model response remains");
