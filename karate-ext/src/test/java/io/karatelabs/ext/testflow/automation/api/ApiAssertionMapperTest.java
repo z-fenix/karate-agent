@@ -282,6 +282,114 @@ public class ApiAssertionMapperTest {
          codes(result.issues()).contains("approved.expectation.unparseable"));
    }
 
+   @Test
+   public void chineseNegativeExpectedResultNeverBecomesAnApprovedStatus() {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+         ApiFixtures.caseWithChineseNegativeExpectedResult();
+      FeatureSource source = FeatureSource.of(ApiFixtures.approvedFeature().text()
+         .replace("* status 200", "* status 500"));
+
+      TechnicalReviewResult result = new ApiTechnicalReviewGate().review(testCase, source);
+      assertFalse(result.passed());
+      assertTrue(codes(result.issues()).toString(),
+         codes(result.issues()).contains("approved.expectation.unparseable"));
+   }
+
+   @Test
+   public void negativeStepsActionNeverBecomesTheApprovedRequest() {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+         ApiFixtures.caseWithNegativeStepsAction();
+      FeatureSource source = FeatureSource.of(ApiFixtures.approvedFeature().text()
+         .replace("/api/users/USR-001", "/api/admin/delete"));
+
+      TechnicalReviewResult result = new ApiTechnicalReviewGate().review(testCase, source);
+      assertFalse(result.passed());
+      assertTrue(codes(result.issues()).toString(),
+         codes(result.issues()).contains("approved.expectation.unparseable"));
+   }
+
+   @Test
+   public void explicitLiteralContainingNegationWordsRemainsAValidOracle() {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+         ApiFixtures.caseWithNotLiteralBodyMessage();
+      String generated;
+      try {
+         generated = new ApiAssertionMapper().renderFeature(testCase);
+      } catch (RuntimeException e) {
+         throw new AssertionError("an explicit literal must not be scanned for negation: " + e, e);
+      }
+      assertTrue(generated, generated.contains("not found"));
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(testCase, FeatureSource.of(generated));
+      assertTrue(result.issues().toString(), result.passed());
+   }
+
+   @Test
+   public void everyFeatureAndUnknownScenarioTagIsRejected() {
+      for (String tag : List.of("@ignore", "@fail", "@setup", "@env=ci", "@envnot=ci",
+         "@lock", "@custom")) {
+         TechnicalReviewResult scenario = new ApiTechnicalReviewGate().review(
+            ApiFixtures.approvedCase(), ApiFixtures.featureWithScenarioTag(tag));
+         assertFalse("scenario tag must be rejected: " + tag, scenario.passed());
+         assertTrue(scenario.issues().toString(),
+            codes(scenario.issues()).contains("tag.unapproved"));
+
+         TechnicalReviewResult feature = new ApiTechnicalReviewGate().review(
+            ApiFixtures.approvedCase(), ApiFixtures.featureWithFeatureTag(tag));
+         assertFalse("feature tag must be rejected: " + tag, feature.passed());
+         assertTrue(feature.issues().toString(),
+            codes(feature.issues()).contains("feature.tag.unapproved"));
+      }
+   }
+
+   @Test
+   public void duplicateAssertionIdsAcrossScenariosAreRejectedGlobally() {
+      TechnicalReviewResult result = new ApiTechnicalReviewGate().review(
+         ApiFixtures.approvedCase(), ApiFixtures.featureWithDuplicateAssertionAcrossScenarios());
+
+      assertFalse(result.passed());
+      assertTrue(codes(result.issues()).toString(),
+         codes(result.issues()).contains("assertion.id.duplicate"));
+   }
+
+   @Test
+   public void unsupportedExecutableStepsAreRejectedInsteadOfIgnored() {
+      for (String step : List.of("call read('admin.feature')",
+         "eval karate.callSingle('admin')", "configure headers = {}",
+         "header X-Role = 'admin'", "def token = 'value'")) {
+         TechnicalReviewResult result = new ApiTechnicalReviewGate().review(
+            ApiFixtures.approvedCase(), ApiFixtures.featureWithUnsupportedExecutableStep(step));
+         assertFalse("unsupported step must fail closed: " + step, result.passed());
+         assertTrue(result.issues().toString(),
+            codes(result.issues()).contains("step.unsupported"));
+      }
+   }
+
+   @Test
+   public void expectedResultOnlyActionIsRejectedAsDocumentedFailClosedLimitation() {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+         ApiFixtures.caseWithUnparseableRequestEvidence();
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(testCase, ApiFixtures.approvedFeature());
+      assertFalse(result.passed());
+      assertTrue(codes(result.issues()).toString(),
+         codes(result.issues()).contains("approved.expectation.unparseable"));
+   }
+
+   @Test
+   public void negativeBodyComparisonClauseIsRejected() {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase = ApiFixtures.withTexts(
+         ApiFixtures.approvedCase(),
+         "1. 响应状态 200\n2. 业务码 0\n3. 响应体 id 不等于 WRONG",
+         ApiFixtures.approvedCase().steps(),
+         ApiFixtures.approvedCase().metadataStrings("assertionPlan"));
+      TechnicalReviewResult result = new ApiTechnicalReviewGate()
+         .review(testCase, ApiFixtures.approvedFeature());
+      assertFalse(result.passed());
+      assertTrue(codes(result.issues()).toString(),
+         codes(result.issues()).contains("approved.expectation.unparseable"));
+   }
+
    private static Set<String> codes(List<ValidationIssue> issues) {
       Set<String> codes = new TreeSet<>();
       for (ValidationIssue issue : issues) {

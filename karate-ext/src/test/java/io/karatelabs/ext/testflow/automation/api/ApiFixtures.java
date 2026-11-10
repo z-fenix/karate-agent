@@ -148,6 +148,44 @@ public final class ApiFixtures {
             CRITERION_1, CRITERION_2));
    }
 
+   /** Chinese negative expectedResult (不要...) must not become an approved positive status. */
+   public static CanonicalCase caseWithChineseNegativeExpectedResult() {
+      return withTexts(approvedCase(), "不要返回响应状态 500",
+         "1. 发送 " + METHOD_PATH + "\n2. 请求体 " + REQUEST_BODY,
+         List.of(METHOD_PATH, "request body " + REQUEST_BODY, "business.code 0",
+            "body.id USR-001", "body.name alice", CRITERION_1, CRITERION_2));
+   }
+
+   /** Negative action prose in steps must never become the approved method/path. */
+   public static CanonicalCase caseWithNegativeStepsAction() {
+      return withTexts(approvedCase(),
+         "1. 响应状态 200\n2. 业务码 0\n3. 响应体 id 等于 USR-001\n4. 响应体 name 等于 alice",
+         "1. 不应调用 GET /api/admin/delete",
+         List.of("status 200", "business.code 0", "body.id USR-001", "body.name alice",
+            CRITERION_1, CRITERION_2));
+   }
+
+   /** Explicit literal value containing negation words must remain a valid body oracle. */
+   public static CanonicalCase caseWithNotLiteralBodyMessage() {
+      return withTexts(approvedCase(), approvedCase().expectedResult(),
+         approvedCase().steps(),
+         List.of(METHOD_PATH, "request body " + REQUEST_BODY, "status 200", "business.code 0",
+            "body.id USR-001", "body.name alice", "body.message not found",
+            CRITERION_1, CRITERION_2));
+   }
+
+   /** Response literals that look like URLs/templates/secrets are oracles, not request targets. */
+   public static CanonicalCase caseWithResponseUrlAndSecretLikeLiterals() {
+      return withTexts(approvedCase(), approvedCase().expectedResult(),
+         approvedCase().steps(),
+         List.of(METHOD_PATH, "request body " + REQUEST_BODY, "status 200", "business.code 0",
+            "body.id USR-001", "body.name alice",
+            "body.url https://cdn.example.test/avatar.png",
+            "body.template ${user-id}",
+            "body.token AIzaSyD-1234567890abcdef",
+            CRITERION_1, CRITERION_2));
+   }
+
    /** An approved bare parent next to a leaf sibling must be rejected, not silently dropped. */
    public static CanonicalCase caseWithBareParentCriterion() {
       Map<String, Object> changes = new LinkedHashMap<>();
@@ -325,6 +363,34 @@ public final class ApiFixtures {
          "@assertion=USR-001-A4", "@assertion=OTHER-999-A1"));
    }
 
+   /** Adds an arbitrary scenario-scope tag to the otherwise valid approved source. */
+   public static FeatureSource featureWithScenarioTag(String tag) {
+      return FeatureSource.of(approvedFeature().text().replace("  Scenario:",
+         "  " + tag + "\n  Scenario:"));
+   }
+
+   /** Adds an arbitrary feature-scope tag to the otherwise valid approved source. */
+   public static FeatureSource featureWithFeatureTag(String tag) {
+      return FeatureSource.of(tag + "\n" + approvedFeature().text());
+   }
+
+   /** Same approved assertion ids reused by a second scenario must be rejected globally. */
+   public static FeatureSource featureWithDuplicateAssertionAcrossScenarios() {
+      String base = approvedFeature().text();
+      String scenario = base.substring(base.indexOf("  Scenario:"));
+      String tags = "  @scenario=USR-001-second\n"
+         + "  @req=" + CRITERION_1 + " @req=" + CRITERION_2 + "\n"
+         + "  @assertion=USR-001-A1 @assertion=USR-001-A2 @assertion=USR-001-A3\n"
+         + "  @assertion=USR-001-A4\n";
+      return FeatureSource.of(base + "\n" + tags + scenario);
+   }
+
+   /** Adds an executable step that is outside the restricted supported set. */
+   public static FeatureSource featureWithUnsupportedExecutableStep(String step) {
+      return FeatureSource.of(approvedFeature().text().replace("    * status 200\n",
+         "    * " + step + "\n    * status 200\n"));
+   }
+
    private static String feature(boolean bareParentAnchor, boolean strong) {
       String anchors = bareParentAnchor
          ? "    @req=REQ-001" : "    @req=" + CRITERION_1 + " @req=" + CRITERION_2;
@@ -499,6 +565,37 @@ public final class ApiFixtures {
             exported));
          return flow.withData(data);
       });
+   }
+
+   /**
+    * Rewrites the record <em>and</em> snapshot with a doctored policy, keeping their hashes
+    * mutually consistent and preserving the original approval digest. Only T recomputation can
+    * reject this.
+    */
+   public static ApprovalRecord doctorPersistedPolicySelfConsistent(
+      Workspace workspace, ApprovalRecord approval, CaseApprovalRequest.ExecutionPolicy policy) {
+      String snapshotPath = approval.snapshot().path();
+      Map<String, Object> snapshot = parseObject(read(workspace, snapshotPath));
+      snapshot.put("executionPolicy", policyMap(policy));
+      ArtifactRef snapshotRef = workspace.replaceAtomic(snapshotPath, pretty(snapshot));
+      ApprovalRecord doctored = new ApprovalRecord(approval.approvalId(), approval.kind(),
+         approval.actor(), approval.origin(), approval.approvedAt(), approval.digest(),
+         snapshotRef);
+
+      String recordPath = "approvals/cases-" + approval.approvalId() + ".json";
+      Map<String, Object> record = parseObject(read(workspace, recordPath));
+      record.put("snapshot", artifactMap(snapshotRef));
+      record.put("executionPolicy", policyMap(policy));
+      workspace.replaceAtomic(recordPath, pretty(record));
+
+      Map<String, Object> flowApproval = new LinkedHashMap<>(record);
+      FlowStore store = new FlowStore(workspace);
+      store.update(flow -> {
+         Map<String, Object> data = new LinkedHashMap<>(flow.data());
+         data.put("casesApproval", flowApproval);
+         return flow.withData(data);
+      });
+      return doctored;
    }
 
    private static Map<String, Object> parseObject(byte[] bytes) {

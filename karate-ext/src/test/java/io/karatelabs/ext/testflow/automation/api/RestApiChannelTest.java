@@ -366,6 +366,42 @@ public class RestApiChannelTest {
          fixture.workspace().root().resolve("automation/features")));
    }
 
+   @Test
+   public void responseLiteralUrlsTemplatesAndSecretShapesAreNotRequestPolicyViolations()
+      throws Exception {
+      io.karatelabs.ext.testflow.design.CanonicalCase testCase =
+         ApiFixtures.caseWithResponseUrlAndSecretLikeLiterals();
+      String source = new ApiAssertionMapper().renderFeature(testCase);
+
+      List<io.karatelabs.ext.testflow.core.ValidationIssue> issues =
+         RestApiChannel.candidatePolicyIssues(testCase, ApiFixtures.channelContext(),
+            ApiFixtures.installAuthoringWorkspace(temp.newFolder("response-literals").toPath())
+               .policy(), source);
+      assertTrue(issues.toString(), issues.isEmpty());
+      assertTrue(new ApiTechnicalReviewGate().review(testCase, FeatureSource.of(source)).passed());
+   }
+
+   @Test
+   public void recordAndSnapshotSelfConsistentStaleTIsRejectedByRecomputation() throws Exception {
+      ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(
+         temp.newFolder("self-consistent-stale").toPath());
+      CaseApprovalRequest.ExecutionPolicy doctored =
+         new CaseApprovalRequest.ExecutionPolicy("staging", List.of("api.example.test"),
+            List.of("rest"), List.of(), List.of("qa"), List.of("secret://qa/user"),
+            List.of(), List.of(), "none", 99, 2);
+      ApprovalRecord doctoredApproval = ApiFixtures.doctorPersistedPolicySelfConsistent(
+         fixture.workspace(), fixture.approval(), doctored);
+      List<String> selected = ApiFixtures.currentSelectedCaseIds(fixture.workspace());
+      AuthoringContext context = new AuthoringContext(fixture.workspace(), doctoredApproval,
+         selected, doctored, ApiFixtures.approvedCase(),
+         AutomationManifest.caseDigest(ApiFixtures.approvedCase()), ApiFixtures.channelContext());
+
+      assertThrows(SecurityException.class,
+         () -> new RestApiChannel().author(context));
+      assertEquals(List.of(), ApiFixtures.fileNames(
+         fixture.workspace().root().resolve("automation/features")));
+   }
+
    private AuthoringContext withFeatureAsset(AuthoringContext context, String feature) {
       Map<String, Object> assets = new LinkedHashMap<>(context.channelContext().protocolAssets());
       assets.put(ApiFixtures.FEATURE_ASSET, feature);

@@ -35,11 +35,14 @@ The saved feature must contain all of the approved evidence:
   request body when one is approved;
 - a required status assertion (`status 200`);
 - the required business-code assertion (`match response.code == 0`);
-- the required body assertions (`match response.id`, `match response.name`, …).
+- the required body assertions with the **exact approved literal values**, for example
+  `match response.id == "USR-001"` and `match response.name == "alice"`. A presence-only
+  assertion such as `#notnull` or a different literal is rejected.
 
 A status-only, happy-path or body-less source is a **weak** assertion and cannot pass technical
-review. `sourceDigest` must be the exact SHA-256 of the final saved bytes; the manifest, the
-review artifact and the saved source must all agree.
+review. The approved `assertionPlan` must use complete positive clauses; negated or unstructured
+prose is rejected for clarification rather than guessed. `sourceDigest` must be the exact SHA-256
+of the final saved bytes; the manifest, the review artifact and the saved source must all agree.
 
 ## Stable ids and leaf criterion anchors
 
@@ -52,12 +55,14 @@ anchor.
 
 ## Technical review is a source-bound artifact
 
-Run the built-in `review` gate after the final bytes are saved. It writes
-`automation/reviews/<caseId>-technical-review.json`, records `passed` and the `sourceDigest`, and
-fails weak/missing assertions, bare-parent anchors, invented expectations or changed bytes. The
-manifest leaves `technicalValidation=not-validated`; authoring never claims `verified-green` and
-never writes the business `执行结果`. Task 4 owns final-source technical validation and may
-promote the source only when the review artifact passes for the exact current `sourceDigest`.
+Use `Api.validateCandidate(source)` before `Api.saveCandidate(source)`. Validation and save run
+the built-in technical review; save publishes the exact final bytes and writes
+`automation/reviews/<caseId>-technical-review.json`, recording `passed` and the `sourceDigest`.
+Both reject weak/missing assertions, presence-only body checks, bare-parent anchors, invented
+expectations, unknown/control tags, unsupported executable steps or changed bytes. The manifest
+leaves `technicalValidation=not-validated`; authoring never claims `verified-green` and never
+writes the business `执行结果`. Task 4 owns final-source technical validation and may promote the
+source only when the review artifact passes for the exact current `sourceDigest`.
 
 ## Writes are confined and atomic
 

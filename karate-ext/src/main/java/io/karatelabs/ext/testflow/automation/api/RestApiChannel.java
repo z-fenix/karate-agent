@@ -64,8 +64,6 @@ public final class RestApiChannel implements AutomationChannel {
    private static final Pattern APPROVAL_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
    private static final Pattern ABSOLUTE_URL =
       Pattern.compile("(?i)https?://([^/\\s'\"?#]+)");
-   private static final Pattern VARIABLE_TARGET = Pattern.compile(
-      "(?i)\\b(?:url|path)\\s+['\"]?[^'\"\\n]*(\\$\\{|#\\(|\\$\\()");
    private static final Set<String> MOBILE_PROTOCOLS = Set.of("mobile", "appium");
    private static final Set<String> MOBILE_SURFACES = Set.of(
       "mobile", "native", "native-mobile", "appium", "ios", "android");
@@ -393,21 +391,50 @@ public final class RestApiChannel implements AutomationChannel {
       }
    }
 
-   /** Shared by authoring, model save and model validation so all paths apply one policy. */
+   /**
+    * Shared by authoring, model save and model validation so all paths apply one policy.
+    * Checks run on parsed request-bearing steps/bodies only; response assertion literals cannot
+    * be misread as targets or secrets.
+    */
    static List<ValidationIssue> candidatePolicyIssues(CanonicalCase testCase,
                                                       ChannelContext channelContext,
                                                       CaseApprovalRequest.ExecutionPolicy policy,
                                                       String source) {
       List<ValidationIssue> issues = new ArrayList<>();
-      if (ChannelContext.containsRawSecret(source)) {
-         issues.add(ValidationIssue.of("source.rawSecret",
-            "the candidate source contains a recognized raw secret value; use a secret:// "
-               + "reference"));
-      }
-      if (VARIABLE_TARGET.matcher(source).find()) {
-         issues.add(ValidationIssue.of("request.path.unresolved",
-            "the candidate target is variable-built and cannot be resolved from approved "
-               + "evidence"));
+      ApiAssertionMapper.Inspection inspection = new ApiAssertionMapper().inspect(testCase,
+         FeatureSource.of(source));
+      for (ApiAssertionMapper.ScenarioFacts facts : inspection.scenarios()) {
+         if (facts.unresolvedPath()) {
+            issues.add(ValidationIssue.of("request.path.unresolved",
+               "the candidate target is variable-built and cannot be resolved from approved "
+                  + "evidence"));
+         }
+         for (String path : facts.paths()) {
+            if (ChannelContext.containsRawSecret(path)) {
+               issues.add(ValidationIssue.of("source.rawSecret",
+                  "the candidate request target contains a recognized raw secret value"));
+            }
+            Matcher matcher = ABSOLUTE_URL.matcher(path);
+            if (matcher.find()) {
+               String host = matcher.group(1).toLowerCase(Locale.ROOT);
+               int colon = host.indexOf(':');
+               if (colon >= 0) {
+                  host = host.substring(0, colon);
+               }
+               if (!hostAllowed(host, policy.allowedHosts())) {
+                  issues.add(ValidationIssue.of("request.target.notAllowed",
+                     "the candidate source targets a host outside the approved execution "
+                        + "policy: " + host));
+               }
+            }
+         }
+         for (String body : facts.requestBodies()) {
+            if (ChannelContext.containsRawSecret(body)) {
+               issues.add(ValidationIssue.of("source.rawSecret",
+                  "the candidate request body contains a recognized raw secret value; use a "
+                     + "secret:// reference"));
+            }
+         }
       }
       String approvedPath;
       try {
@@ -419,19 +446,6 @@ public final class RestApiChannel implements AutomationChannel {
          && !approvedPath.startsWith("https://") && !approvedTargetKnown(testCase, channelContext)) {
          issues.add(ValidationIssue.of("request.target.unresolved",
             "a relative approved path needs explicit approved target evidence"));
-      }
-      Matcher matcher = ABSOLUTE_URL.matcher(source);
-      while (matcher.find()) {
-         String host = matcher.group(1).toLowerCase(Locale.ROOT);
-         int colon = host.indexOf(':');
-         if (colon >= 0) {
-            host = host.substring(0, colon);
-         }
-         if (!hostAllowed(host, policy.allowedHosts())) {
-            issues.add(ValidationIssue.of("request.target.notAllowed",
-               "the candidate source targets a host outside the approved execution policy: "
-                  + host));
-         }
       }
       return issues;
    }

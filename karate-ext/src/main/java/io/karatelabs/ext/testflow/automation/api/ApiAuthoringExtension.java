@@ -48,10 +48,13 @@ public final class ApiAuthoringExtension implements AgentExtension {
          + "source of business expectations: never add a status, business code, body field, method, "
          + "path or request from a Postman collection, curl command, HAR capture, scaffold or "
          + "observed response. Anchor every approved criterion with a leaf @req=ID/criterion tag; a "
-         + "bare parent does not cover a criterion. Assert status, business code and body, keep "
-         + "stable scenario/assertion ids, and call Api.validateCandidate before Api.saveCandidate. "
-         + "The built-in technical review binds to the exact final bytes and leaves the manifest "
-         + "not-validated for Task 4. Do not use ApiToolkit, live sessions, shell or network tools.";
+         + "bare parent does not cover a criterion. Use exact approved literal values for status, "
+         + "business code and body assertions (never a presence-only #notnull check), keep stable "
+         + "scenario/assertion ids, and call Api.validateCandidate before Api.saveCandidate. "
+         + "Only exact @scenario=, @assertion= and leaf @req= tags are allowed; unknown or control "
+         + "tags and unsupported executable steps fail closed. The built-in technical review binds "
+         + "to the exact final bytes and leaves the manifest not-validated for Task 4. Do not use "
+         + "ApiToolkit, live sessions, shell or network tools.";
    }
 
    @Override

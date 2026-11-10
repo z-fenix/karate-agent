@@ -39,22 +39,18 @@ import java.util.regex.Pattern;
  */
 public final class ApiAssertionMapper {
 
-   private static final Pattern METHOD_PATH = Pattern.compile(
-      "(?i)\\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\\s+([^\\s，,;；]+)");
-   private static final Pattern APPROVED_STATUS = Pattern.compile(
-      "(?i)(?:response[._-]?)?(?:status|状态码|响应状态|http status)[\"']?\\s*[:=]?\\s*"
-         + "([1-5]\\d{2})\\b");
-   private static final Pattern APPROVED_BUSINESS = Pattern.compile(
-      "(?i)(?:business[._-]?code|biz[._-]?code|业务码|业务代码|返回码|响应码|"
-         + "response\\.code)[\"']?\\s*[:=]?\\s*(-?\\d+)\\b");
-   private static final Pattern APPROVED_BODY_LINE = Pattern.compile(
-      "(?i)^(?:body|response|响应体)[.:\\s]+([A-Za-z_][A-Za-z0-9_.]*)"
+   private static final Pattern EXACT_METHOD_PATH = Pattern.compile(
+      "(?i)^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\\s+(\\S+)$");
+   private static final Pattern EXACT_REQUEST_BODY = Pattern.compile(
+      "(?is)^(?:request\\s+body|请求体)\\s*[:=]?\\s*([\\{\\[].*)$");
+   private static final Pattern EXACT_STATUS = Pattern.compile(
+      "(?i)^(?:status|状态码|响应状态|http status)\\s*[:=]?\\s*([1-5]\\d{2})$");
+   private static final Pattern EXACT_BUSINESS = Pattern.compile(
+      "(?i)^(?:business[._-]?code|biz[._-]?code|业务码|业务代码|返回码|响应码)"
+         + "\\s*[:=]?\\s*(-?\\d+)$");
+   private static final Pattern EXACT_BODY_CLAUSE = Pattern.compile(
+      "(?i)^(?:body|response|响应体)[\\s.:]*([A-Za-z_][A-Za-z0-9_.]*)"
          + "\\s*(?:==|=|等于|为|是)?\\s*(.+)$");
-   private static final Pattern REQUEST_KEYWORD = Pattern.compile(
-      "(?i)(request\\s+body|请求体|\\brequest\\b)");
-   private static final Pattern NEGATION = Pattern.compile(
-      "(?i)(\\bnot\\b|\\bnever\\b|should\\s+not|must\\s+not|cannot|"
-         + "不应|不得|不能|不返回|不允许|禁止)");
    private static final Pattern STEP_METHOD = Pattern.compile("(?i)^method\\s+(\\S+)\\s*$");
    private static final Pattern STEP_PATH = Pattern.compile("(?i)^(?:url|path)\\s+(.+)$");
    private static final Pattern STEP_REQUEST = Pattern.compile("(?i)^request\\b(.*)$");
@@ -168,98 +164,49 @@ public final class ApiAssertionMapper {
       return List.copyOf(ids);
    }
 
-   /** Strict approved expectation parsing; ambiguous/negative/nested input fails closed. */
+   /**
+    * Strict approved expectation parsing with complete positive clause grammars. Every
+    * assertionPlan/expectedResult clause must match a recognized positive form and leave no
+    * leftover prose. Negation/ambiguity is rejected by non-recognition, never by scanning
+    * captured literal values.
+    */
    ApprovedExpectation approved(CanonicalCase testCase) {
-      List<String> expectationLines = new ArrayList<>();
-      expectationLines.addAll(testCase.metadataStrings("assertionPlan"));
-      expectationLines.addAll(lines(testCase.expectedResult()));
-      for (String line : expectationLines) {
-         if (NEGATION.matcher(line).find()) {
-            throw new IllegalArgumentException(
-               "approved expectation contains negated/ambiguous prose: " + line);
-         }
+      Set<String> methodPaths = new LinkedHashSet<>();
+      Set<String> requestBodies = new LinkedHashSet<>();
+      Set<Integer> statuses = new TreeSet<>();
+      Set<BigInteger> businessCodes = new TreeSet<>();
+      Map<String, Literal> bodyValues = new TreeMap<>();
+
+      for (String raw : testCase.metadataStrings("assertionPlan")) {
+         parsePlanClause(raw, methodPaths, requestBodies, statuses, businessCodes, bodyValues);
+      }
+      for (String raw : lines(testCase.expectedResult())) {
+         parseResultClause(raw, methodPaths, statuses, businessCodes, bodyValues);
       }
 
-      String method = "";
-      String path = "";
-      Set<String> methodPaths = new LinkedHashSet<>();
-      List<String> requestLines = new ArrayList<>();
-      requestLines.addAll(testCase.metadataStrings("assertionPlan"));
-      requestLines.addAll(lines(testCase.steps()));
-      for (String line : requestLines) {
-         Matcher matcher = METHOD_PATH.matcher(line);
-         while (matcher.find()) {
-            String candidateMethod = matcher.group(1).toLowerCase(Locale.ROOT);
-            String candidatePath = cleanPath(matcher.group(2));
-            validateApprovedPath(candidatePath);
-            methodPaths.add(candidateMethod + " " + candidatePath);
-         }
-      }
       if (methodPaths.size() != 1) {
          throw new IllegalArgumentException(
-            "approved case must pin exactly one method/path, found " + methodPaths);
+            "approved assertionPlan must pin exactly one positive method/path clause, found "
+               + methodPaths);
       }
       String methodPath = methodPaths.iterator().next();
       int space = methodPath.indexOf(' ');
-      method = methodPath.substring(0, space);
-      path = methodPath.substring(space + 1);
-
-      String requestBody = approvedRequestBody(testCase);
-      Set<Integer> statuses = new TreeSet<>();
-      Matcher statusMatcher = APPROVED_STATUS.matcher(
-         String.join("\n", expectationLines));
-      while (statusMatcher.find()) {
-         statuses.add(Integer.parseInt(statusMatcher.group(1)));
-      }
+      String method = methodPath.substring(0, space);
+      String path = methodPath.substring(space + 1);
+      validateApprovedPath(path);
       if (statuses.isEmpty()) {
          throw new IllegalArgumentException("approved case has no explicit status oracle");
-      }
-
-      Set<BigInteger> businessCodes = new TreeSet<>();
-      Matcher businessMatcher = APPROVED_BUSINESS.matcher(
-         String.join("\n", expectationLines));
-      while (businessMatcher.find()) {
-         businessCodes.add(bigInteger(businessMatcher.group(1)));
       }
       if (businessCodes.isEmpty()) {
          throw new IllegalArgumentException(
             "approved case has no explicit business-code oracle");
       }
-
-      Map<String, Literal> bodyValues = new TreeMap<>();
-      for (String rawLine : expectationLines) {
-         String line = stripNumbering(rawLine).trim();
-         if (line.isEmpty()) {
-            continue;
-         }
-         String lower = line.toLowerCase(Locale.ROOT);
-         if (lower.startsWith("request body") || line.startsWith("请求体")
-            || lower.startsWith("response.code") || lower.startsWith("response.status")) {
-            continue;
-         }
-         if (!(lower.startsWith("body") || lower.startsWith("response")
-            || line.startsWith("响应体"))) {
-            continue;
-         }
-         Matcher body = APPROVED_BODY_LINE.matcher(line);
-         if (!body.matches()) {
-            throw new IllegalArgumentException(
-               "approved body expectation is not a simple field/value oracle: " + line);
-         }
-         String field = body.group(1);
-         if (field.contains(".")) {
-            throw new IllegalArgumentException(
-               "nested approved body oracle requires explicit clarification: " + field);
-         }
-         Literal value = approvedLiteral(body.group(2));
-         Literal previous = bodyValues.putIfAbsent(field, value);
-         if (previous != null && !previous.canonical().equals(value.canonical())) {
-            throw new IllegalArgumentException(
-               "conflicting approved body values for " + field);
-         }
-      }
       if (bodyValues.isEmpty()) {
          throw new IllegalArgumentException("approved case has no explicit body oracle");
+      }
+      if (requestBodies.size() > 1) {
+         throw new IllegalArgumentException(
+            "approved case pins multiple request bodies; explicit clarification is required");
       }
 
       List<String> criteria = new ArrayList<>();
@@ -277,48 +224,114 @@ public final class ApiAssertionMapper {
       if (criteria.isEmpty()) {
          throw new IllegalArgumentException("approved case has no leaf requirement criterion");
       }
-      return new ApprovedExpectation(method, path, requestBody, immutable(statuses),
+      return new ApprovedExpectation(method, path,
+         requestBodies.isEmpty() ? "" : requestBodies.iterator().next(), immutable(statuses),
          immutable(businessCodes), Collections.unmodifiableMap(new TreeMap<>(bodyValues)),
          List.copyOf(criteria));
    }
 
-   private String approvedRequestBody(CanonicalCase testCase) {
-      List<String> lines = new ArrayList<>();
-      lines.addAll(testCase.metadataStrings("assertionPlan"));
-      lines.addAll(lines(testCase.steps()));
-      Set<String> bodies = new LinkedHashSet<>();
-      for (String line : lines) {
-         Matcher keyword = REQUEST_KEYWORD.matcher(line);
-         while (keyword.find()) {
-            String kind = keyword.group(1).toLowerCase(Locale.ROOT);
-            int start = jsonStart(line, keyword.end());
-            if (start < 0) {
-               if (kind.contains("body") || kind.contains("请求体")) {
-                  throw new IllegalArgumentException(
-                     "approved request-body evidence has no parseable JSON object: " + line);
-               }
-               continue;
-            }
-            String json = balancedJson(line, start);
-            if (json.isEmpty()) {
-               throw new IllegalArgumentException(
-                  "approved request-body JSON is truncated: " + line);
-            }
-            Object parsed;
-            try {
-               parsed = Json.parseStrict(json);
-            } catch (RuntimeException e) {
-               throw new IllegalArgumentException(
-                  "approved request-body JSON is not parseable: " + line, e);
-            }
-            bodies.add(canonicalJson(parsed));
-         }
+   private void parsePlanClause(String raw, Set<String> methodPaths,
+                                Set<String> requestBodies, Set<Integer> statuses,
+                                Set<BigInteger> businessCodes,
+                                Map<String, Literal> bodyValues) {
+      String line = stripNumbering(raw).trim();
+      if (line.isEmpty()) {
+         return;
       }
-      if (bodies.size() > 1) {
+      Matcher methodPath = EXACT_METHOD_PATH.matcher(line);
+      if (methodPath.matches()) {
+         methodPaths.add(methodPath.group(1).toLowerCase(Locale.ROOT) + " "
+            + methodPath.group(2));
+         return;
+      }
+      Matcher requestBody = EXACT_REQUEST_BODY.matcher(line);
+      if (requestBody.matches()) {
+         requestBodies.add(parseExactJson(line, requestBody.group(1)));
+         return;
+      }
+      Matcher status = EXACT_STATUS.matcher(line);
+      if (status.matches()) {
+         statuses.add(Integer.parseInt(status.group(1)));
+         return;
+      }
+      Matcher business = EXACT_BUSINESS.matcher(line);
+      if (business.matches()) {
+         businessCodes.add(bigInteger(business.group(1)));
+         return;
+      }
+      Matcher body = EXACT_BODY_CLAUSE.matcher(line);
+      if (body.matches()) {
+         addBodyValue(body.group(1), body.group(2), bodyValues);
+         return;
+      }
+      if (isRequirementCriterion(line)) {
+         return;
+      }
+      throw new IllegalArgumentException(
+         "unrecognized approved assertionPlan clause: " + line);
+   }
+
+   private void parseResultClause(String raw, Set<String> methodPaths, Set<Integer> statuses,
+                                  Set<BigInteger> businessCodes,
+                                  Map<String, Literal> bodyValues) {
+      String line = stripNumbering(raw).trim();
+      if (line.isEmpty()) {
+         return;
+      }
+      Matcher status = EXACT_STATUS.matcher(line);
+      if (status.matches()) {
+         statuses.add(Integer.parseInt(status.group(1)));
+         return;
+      }
+      Matcher business = EXACT_BUSINESS.matcher(line);
+      if (business.matches()) {
+         businessCodes.add(bigInteger(business.group(1)));
+         return;
+      }
+      Matcher body = EXACT_BODY_CLAUSE.matcher(line);
+      if (body.matches()) {
+         addBodyValue(body.group(1), body.group(2), bodyValues);
+         return;
+      }
+      Matcher methodPath = EXACT_METHOD_PATH.matcher(line);
+      if (methodPath.matches()) {
+         // Recognized evidence, but expectedResult-only action is a documented limitation.
+         return;
+      }
+      throw new IllegalArgumentException(
+         "unrecognized approved expectedResult clause: " + line);
+   }
+
+   private static void addBodyValue(String field, String rawValue,
+                                    Map<String, Literal> bodyValues) {
+      if (field.contains(".")) {
          throw new IllegalArgumentException(
-            "approved case pins multiple request bodies; explicit clarification is required");
+            "nested approved body oracle requires explicit clarification: " + field);
       }
-      return bodies.isEmpty() ? "" : bodies.iterator().next();
+      if ("code".equalsIgnoreCase(field) || "status".equalsIgnoreCase(field)) {
+         throw new IllegalArgumentException(
+            "approved body field conflicts with request/status evidence: " + field);
+      }
+      Literal value = approvedLiteral(rawValue);
+      Literal previous = bodyValues.putIfAbsent(field, value);
+      if (previous != null && !previous.canonical().equals(value.canonical())) {
+         throw new IllegalArgumentException("conflicting approved body values for " + field);
+      }
+   }
+
+   private static String parseExactJson(String line, String json) {
+      String trimmed = json.trim();
+      String balanced = balancedJson(trimmed, 0);
+      if (balanced.isEmpty() || !balanced.equals(trimmed)) {
+         throw new IllegalArgumentException(
+            "approved request-body evidence is not one complete JSON value: " + line);
+      }
+      try {
+         return canonicalJson(Json.parseStrict(trimmed));
+      } catch (RuntimeException e) {
+         throw new IllegalArgumentException(
+            "approved request-body JSON is not parseable: " + line, e);
+      }
    }
 
    /** Parses the real Karate source, never raw text/comments. */
@@ -343,6 +356,12 @@ public final class ApiAssertionMapper {
             "the candidate source has no parsed Feature declaration"));
          return new Inspection(approved, List.of(), List.copyOf(issues), false);
       }
+      if (feature.getTags() != null) {
+         for (Tag tag : feature.getTags()) {
+            issues.add(ValidationIssue.of("feature.tag.unapproved",
+               "feature-level tags are not allowed in restricted REST source: " + tag.getText()));
+         }
+      }
       if (feature.getBackground() != null) {
          issues.add(ValidationIssue.of("background.unsupported",
             "background steps have no owning scenario and cannot carry approved assertions"));
@@ -350,6 +369,7 @@ public final class ApiAssertionMapper {
 
       List<ScenarioFacts> scenarios = new ArrayList<>();
       List<String> scenarioIds = new ArrayList<>();
+      Set<String> assertionIdsSeen = new LinkedHashSet<>();
       for (FeatureSection section : feature.getSections()) {
          if (section.isOutline()) {
             issues.add(ValidationIssue.of("scenario.outline.unsupported",
@@ -376,6 +396,12 @@ public final class ApiAssertionMapper {
                   "scenario stable id occurs more than once: " + facts.stableId()));
             } else {
                scenarioIds.add(facts.stableId());
+            }
+         }
+         for (String assertionId : facts.assertionIds()) {
+            if (!assertionIdsSeen.add(assertionId)) {
+               issues.add(ValidationIssue.of("assertion.id.duplicate",
+                  "assertion id occurs in more than one scenario: " + assertionId));
             }
          }
          scenarios.add(facts);
@@ -430,6 +456,9 @@ public final class ApiAssertionMapper {
                issues.add(ValidationIssue.of("requirement.criterion.anchor.invalid",
                   "requirement anchor is not ID/criterion: " + value));
             }
+         } else {
+            issues.add(ValidationIssue.of("tag.unapproved",
+               "unknown scenario tag in restricted REST source: " + text));
          }
       }
 
@@ -445,7 +474,8 @@ public final class ApiAssertionMapper {
       for (Step step : steps) {
          String keyword = step.getKeyword() == null ? "" : step.getKeyword();
          String bodyText = step.getText() == null ? "" : step.getText();
-         String text = (keyword + " " + bodyText).trim();
+         String text = (keyword + " " + bodyText).trim()
+            .replaceFirst("(?i)^(Given|When|Then|And|But)\\s+", "");
          if (text.isEmpty() || text.startsWith("print ")) {
             continue;
          }
@@ -527,6 +557,9 @@ public final class ApiAssertionMapper {
          if (STEP_OTHER_MATCH.matcher(text).matches()) {
             issues.add(ValidationIssue.of("assertion.unparseable",
                "response assertion form is not supported: " + text));
+         } else {
+            issues.add(ValidationIssue.of("step.unsupported",
+               "executable step is outside the restricted REST authoring set: " + text));
          }
       }
       return new ScenarioFacts(stableId, List.copyOf(assertionIds), Set.copyOf(leafCriteria),
@@ -761,7 +794,14 @@ public final class ApiAssertionMapper {
    }
 
    private static Literal approvedLiteral(String raw) {
-      Literal literal = candidateLiteral(raw, true);
+      String value = cleanValue(raw);
+      if (value.startsWith("不等于") || value.startsWith("不为") || value.startsWith("不是")
+         || value.startsWith("!=") || value.startsWith("<>")) {
+         throw new IllegalArgumentException(
+            "approved body clause uses a negative comparison and requires clarification: "
+               + raw);
+      }
+      Literal literal = candidateLiteral(value, true);
       if (literal == null) {
          throw new IllegalArgumentException(
             "approved body value is not an explicit literal: " + raw);
@@ -775,8 +815,7 @@ public final class ApiAssertionMapper {
     */
    private static Literal candidateLiteral(String raw, boolean allowPlain) {
       String value = cleanValue(raw);
-      if (value.isEmpty() || value.startsWith("#") || value.contains("${")
-         || value.contains("#(") || value.contains("$(")) {
+      if (value.isEmpty() || value.startsWith("#")) {
          return null;
       }
       if ((value.startsWith("'") && value.endsWith("'"))
