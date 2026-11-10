@@ -249,6 +249,7 @@ public record ReportRequest(
       boolean accepted,
       boolean complete,
       String classification,
+      String diagnosisRunId,
       String beforeSourceDigest,
       String afterSourceDigest,
       List<String> followUps,
@@ -262,6 +263,7 @@ public record ReportRequest(
          phase = text(phase);
          decision = text(decision);
          classification = text(classification);
+         diagnosisRunId = text(diagnosisRunId);
          beforeSourceDigest = text(beforeSourceDigest);
          afterSourceDigest = text(afterSourceDigest);
          followUps = copy("followUps", followUps);

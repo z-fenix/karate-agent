@@ -50,7 +50,7 @@ public final class ReportFixtures {
       ReportRequest base = allGreen();
       ReportRequest.RepairSummary repair = new ReportRequest.RepairSummary("attempt-1",
          "USR-001", "automation/features/USR-001.feature", "formal", "accepted", true, false,
-         "automation-defect", "a".repeat(64), "b".repeat(64),
+         "automation-defect", "run-1", "a".repeat(64), "b".repeat(64),
          List.of("task4.final-source-validation"), List.of("flaky: run-1 disclosed"));
       ReportRequest.AnalysisSummary analysis = new ReportRequest.AnalysisSummary("log-analysis",
          "analyses/log-analysis/report.json", "formal_run", "unreviewed",

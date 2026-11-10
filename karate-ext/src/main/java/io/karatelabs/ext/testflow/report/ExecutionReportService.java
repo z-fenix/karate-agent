@@ -15,8 +15,15 @@ import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.design.CanonicalCaseValidator;
 import io.karatelabs.ext.testflow.design.CaseGrouper;
 import io.karatelabs.ext.testflow.design.GroupedCases;
+import io.karatelabs.ext.testflow.diagnosis.DiagnosisRequest;
+import io.karatelabs.ext.testflow.diagnosis.FailureAnalysis;
+import io.karatelabs.ext.testflow.diagnosis.FailureClassification;
+import io.karatelabs.ext.testflow.diagnosis.FailureDiagnosisService;
+import io.karatelabs.ext.testflow.execution.CaseExecutionHistory;
 import io.karatelabs.ext.testflow.execution.CaseExecutionResult;
+import io.karatelabs.ext.testflow.execution.ExecutionResultJoiner;
 import io.karatelabs.ext.testflow.execution.RunEvidence;
+import io.karatelabs.ext.testflow.execution.StaticEligibility;
 import io.karatelabs.ext.testflow.export.MindMapExporter;
 import io.karatelabs.ext.testflow.export.XlsxSupport;
 import java.io.IOException;
@@ -273,6 +280,7 @@ public final class ExecutionReportService {
             "scriptRef", repair.scriptRef(), "phase", repair.phase(),
             "decision", repair.decision(), "accepted", repair.accepted(),
             "complete", repair.complete(), "classification", repair.classification(),
+            "diagnosisRunId", repair.diagnosisRunId(),
             "beforeSourceDigest", repair.beforeSourceDigest(),
             "afterSourceDigest", repair.afterSourceDigest(),
             "followUps", repair.followUps(), "disclosures", repair.disclosures()));
@@ -334,10 +342,22 @@ public final class ExecutionReportService {
       }
       BatchInfo batch = latestBatch(workspace, issues);
       Map<String, LinkInfo> links = latestLinks(workspace, issues);
+      boolean needsEligibility = batch != null
+         && (batch.blocked() + batch.unimplemented() > 0
+            || selected.stream().anyMatch(caseId -> !links.containsKey(caseId)));
+      Map<String, String> eligibility = readEligibility(workspace, selected, needsEligibility,
+         issues);
+      List<ReportRequest.RepairSummary> repairs = readRepairs(workspace);
+      Map<String, String> exactRunClassifications = new LinkedHashMap<>();
+      for (ReportRequest.RepairSummary repair : repairs) {
+         if (!repair.diagnosisRunId().isBlank()
+            && !repair.classification().isBlank()) {
+            exactRunClassifications.put(repair.caseId() + "\n" + repair.diagnosisRunId(),
+               repair.classification());
+         }
+      }
       Map<String, Map<String, Object>> runsByCase = batch == null
          ? Map.of() : batch.runs();
-      int blockedRemaining = batch == null ? 0 : batch.blocked();
-      int unimplementedRemaining = batch == null ? 0 : batch.unimplemented();
       List<ReportRequest.CaseInput> caseInputs = new ArrayList<>();
       List<ReportRequest.BugRejection> rejections = new ArrayList<>();
       for (String caseId : selected) {
@@ -348,50 +368,49 @@ public final class ExecutionReportService {
          }
          LinkInfo link = links.get(caseId);
          Map<String, Object> run = runsByCase.get(caseId);
-         ReportRequest.CaseInput input = caseInput(approved, link, run, bugByCase.get(caseId),
-            issues, rejections);
-         if (link == null && input.execution().runId().isBlank()) {
-            boolean blocked = false;
-            boolean unimplemented = false;
-            if (blockedRemaining > 0) {
-               blocked = true;
-               blockedRemaining--;
-            } else if (unimplementedRemaining > 0) {
-               unimplemented = true;
-               unimplementedRemaining--;
-            }
-            input = input.withBlocked(blocked).withUnimplemented(unimplemented);
+         if (link == null && !eligibility.containsKey(caseId)) {
+            issues.add("integrity.static-eligibility.unknown:" + caseId);
          }
+         String savedClassification = link == null ? ""
+            : exactRunClassifications.getOrDefault(caseId + "\n" + link.runId(), "");
+         ReportRequest.CaseInput input = caseInput(approved, link, run, bugByCase.get(caseId),
+            eligibility.get(caseId), savedClassification, issues, rejections);
          caseInputs.add(input);
       }
       ReportRequest.FlowSummary summary = flowSummary(workspace, canonical, caseInputs, issues,
          approval, approvals.requirementsApproval(workspace.flowId()));
       return new ReportRequest(workspace.flowId(), workspace, outputDir, caseInputs,
-         new ArrayList<>(bugs.values()), rejections, summary, readRepairs(workspace),
+         new ArrayList<>(bugs.values()), rejections, summary, repairs,
          readAnalyses(workspace), issues);
    }
 
    private ReportRequest.CaseInput caseInput(CanonicalCase approved, LinkInfo link,
                                              Map<String, Object> run, BugDraft bug,
+                                             String eligibility, String savedClassification,
                                              List<String> issues,
                                              List<ReportRequest.BugRejection> rejections) {
       String automationStatus = string(approved.metadataMap("automation").get("status"));
-      String technicalValidation = "";
+      String technicalValidation = technicalValidation(eligibility, run);
       String scriptRef = run == null ? "" : string(run.get("scriptRef"));
-      if (run != null) {
-         String eligibility = string(run.get("eligibility"));
-         technicalValidation = switch (eligibility) {
-            case "formal-eligible-green" -> "verified-green";
-            case "formal-eligible-product-red" -> "validated-product-red";
-            default -> "";
-         };
-      }
+      boolean blocked = StaticEligibility.BLOCKED.equals(eligibility);
+      boolean unimplemented = StaticEligibility.UNIMPLEMENTED.equals(eligibility);
       if (link == null) {
+         List<String> notRunIssues = new ArrayList<>();
+         notRunIssues.add("formal.not-executed");
+         if (eligibility == null || eligibility.isBlank()) {
+            notRunIssues.add("eligibility.unknown");
+         }
+         String raw = blocked ? "blocked"
+            : unimplemented ? "not-implemented" : "not-run";
          CaseExecutionResult notRun = new CaseExecutionResult(approved.caseId(),
-            CaseExecutionResult.NOT_RUN, "not-run", "", "", "formal", "", "", false, 0, 0, 1,
-            List.of("formal.not-executed"));
+            CaseExecutionResult.NOT_RUN, raw, "", "", "formal", "", "", false, 0, 0, 1,
+            notRunIssues);
          return new ReportRequest.CaseInput(approved, notRun, scriptRef, List.of(), List.of(),
-            List.of(), automationStatus, technicalValidation, false, false, false, "", List.of());
+            List.of(), automationStatus, technicalValidation, blocked, unimplemented, false, "",
+            List.of());
+      }
+      if (blocked || unimplemented) {
+         issues.add("integrity.static-eligibility.contradiction:" + approved.caseId());
       }
       RunEvidence evidence = link.evidence();
       List<String> runIssues = new ArrayList<>(link.issues());
@@ -400,55 +419,140 @@ public final class ExecutionReportService {
          CaseExecutionResult pending = new CaseExecutionResult(approved.caseId(),
             CaseExecutionResult.PENDING, link.terminalStatus(), "", link.runId(), "formal",
             link.sourceDigest(), "", false, 0, 0, 1, runIssues);
-         return new ReportRequest.CaseInput(approved, pending, scriptRef,
-            evidence == null ? List.of() : List.copyOf(evidence.selectedScenarioStableIds()),
-            List.of(), link.asArtifacts(), automationStatus, technicalValidation, false, false,
-            false, "", runIssues);
+         return new ReportRequest.CaseInput(approved, pending, scriptRef, List.of(), List.of(),
+            link.asArtifacts(), automationStatus, technicalValidation, false, false, false, "",
+            runIssues);
       }
-      String qualifier = qualifier(evidence);
-      boolean real = realProvider(evidence);
-      boolean green = RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus())
-         && link.observed() && completeGreen(evidence) && real && qualifier.isEmpty();
-      boolean red = RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus());
-      String execution;
-      String rawStatus = evidence.terminalStatus();
-      String classification = "";
+      FailureAnalysis diagnosis = null;
+      String classification;
+      boolean productCandidate;
+      if (savedClassification != null && !savedClassification.isBlank()) {
+         classification = savedClassification;
+         productCandidate = FailureClassification.PRODUCT_DEFECT_CANDIDATE.wire()
+            .equals(classification);
+      } else {
+         diagnosis = diagnose(approved, link);
+         classification = diagnosis == null ? "" : diagnosis.classification().wire();
+         productCandidate = diagnosis != null && diagnosis.productDefectCandidate();
+      }
+      Map<String, String> classifications = classification.isBlank()
+         ? Map.of() : Map.of(link.runId(), classification);
+      List<String> requiredScenarios = selectedScenarios(evidence);
+      List<String> requiredAssertions = selectedAssertions(evidence);
+      CaseExecutionHistory history = new CaseExecutionHistory(approved.caseId(),
+         List.of(evidence), List.of(), false, false, requiredScenarios, requiredAssertions,
+         classifications, link.sourceDigest(), link.approvedCaseDigest(),
+         requiredScenarios.size(), evidence.executedAssertionIds().size(), 1);
+      CaseExecutionResult joined = new ExecutionResultJoiner().join(history);
+      String execution = joined.executionResult();
       String bugId = "";
-      boolean diagnosisRequired = false;
-      List<String> disclosures = new ArrayList<>(runIssues);
-      if (green) {
-         execution = CaseExecutionResult.PASS;
-      } else if (red) {
+      if (CaseExecutionResult.FAIL.equals(execution)) {
          if (bug != null && (bug.runId().isBlank() || bug.runId().equals(link.runId()))) {
-            execution = CaseExecutionResult.FAIL;
-            classification = bug.classification();
             bugId = bug.bugId();
          } else {
-            execution = CaseExecutionResult.PENDING;
-            diagnosisRequired = true;
-            disclosures.add("diagnosis.required:" + link.runId());
-            rejections.add(new ReportRequest.BugRejection(approved.caseId(), link.runId(), "",
-               "no current formal product-defect-candidate diagnosis with complete formal "
-                  + "evidence; no Bug was created"));
+            rejections.add(new ReportRequest.BugRejection(approved.caseId(), link.runId(),
+               classification, "diagnosed formal product red without a saved local Bug draft; "
+                  + "no Bug was created"));
          }
       } else {
-         execution = CaseExecutionResult.PENDING;
+         String reason = productCandidate
+            ? "the product-defect candidate could not be corroborated as a failed approved "
+               + "assertion; no Bug was created"
+            : "no current formal product-defect-candidate diagnosis with complete formal "
+               + "evidence; no Bug was created";
+         rejections.add(new ReportRequest.BugRejection(approved.caseId(), link.runId(),
+            classification, reason));
       }
-      if (!qualifier.isEmpty()) {
-         disclosures.add("evidence.qualifier:" + qualifier);
+      List<String> disclosures = new ArrayList<>(runIssues);
+      for (String issue : joined.issues()) {
+         disclosures.add(issue);
       }
-      if (!real) {
-         disclosures.add("provider.not-real");
-      }
-      int scenarios = evidence.selectedScenarioStableIds().size();
-      int steps = evidence.executedAssertionIds().size();
       CaseExecutionResult result = new CaseExecutionResult(approved.caseId(), execution,
-         rawStatus, qualifier, link.runId(), "formal", link.sourceDigest(), classification,
-         diagnosisRequired, scenarios, steps, 1, runIssues);
-      return new ReportRequest.CaseInput(approved, result, scriptRef,
-         List.copyOf(evidence.selectedScenarioStableIds()),
-         List.copyOf(evidence.executedAssertionIds()), link.asArtifacts(), automationStatus,
-         technicalValidation, false, false, !qualifier.isEmpty(), bugId, disclosures);
+         joined.rawStatus(), joined.evidenceQualifier(), link.runId(), "formal",
+         link.sourceDigest(), classification, joined.diagnosisRequired(),
+         joined.scenarioCount(), joined.stepCount(), joined.uniqueCaseCount(), joined.issues());
+      return new ReportRequest.CaseInput(approved, result, scriptRef, requiredScenarios,
+         requiredAssertions, link.asArtifacts(), automationStatus, technicalValidation, false,
+         false, !joined.evidenceQualifier().isBlank(), bugId, disclosures);
+   }
+
+   /**
+    * Reconstructs the current exact-run Task 6 diagnosis from saved formal evidence without a
+    * model/network/execution call. A red run alone is never product proof: the failed assertion
+    * must be an executed, approved stable assertion with nonblank expected/actual, and the target
+    * must be a real reached provider. Missing evidence stays inconclusive.
+    */
+   private static FailureAnalysis diagnose(CanonicalCase approved, LinkInfo link) {
+      RunEvidence evidence = link.evidence();
+      if (evidence == null) {
+         return null;
+      }
+      List<String> approvedAssertions = selectedAssertions(evidence);
+      List<String> selectedScenarios = selectedScenarios(evidence);
+      RunEvidence.AssertionOutcome failed = failedOutcome(evidence, approvedAssertions,
+         selectedScenarios);
+      boolean real = link.observed() && realProvider(evidence);
+      boolean incomplete = !link.observed() || failed == null;
+      DiagnosisRequest.Corroboration corroboration = new DiagnosisRequest.Corroboration(
+         failed == null ? "" : failed.expected(), failed == null ? "" : failed.actual(),
+         failed == null ? "" : failed.assertionId(), approvedAssertions, real, real, false,
+         false, false, false, false, incomplete);
+      DiagnosisRequest request = new DiagnosisRequest(approved.caseId(),
+         DiagnosisRequest.PHASE_FORMAL, link.runId(), evidence, "", List.of("assertion-failure"),
+         corroboration, List.of(link.evidenceRef()));
+      return new FailureDiagnosisService().diagnose(request);
+   }
+
+   private static List<String> selectedScenarios(RunEvidence evidence) {
+      List<String> values = new ArrayList<>();
+      for (RunEvidence.Unit unit : evidence.selectedUnits()) {
+         if (unit.selected() && !unit.scenarioStableId().isBlank()
+            && !values.contains(unit.scenarioStableId())) {
+            values.add(unit.scenarioStableId());
+         }
+      }
+      return List.copyOf(values);
+   }
+
+   private static List<String> selectedAssertions(RunEvidence evidence) {
+      List<String> values = new ArrayList<>();
+      for (RunEvidence.Unit unit : evidence.selectedUnits()) {
+         if (!unit.selected()) {
+            continue;
+         }
+         for (String assertionId : unit.assertionIds()) {
+            if (!assertionId.isBlank() && !values.contains(assertionId)) {
+               values.add(assertionId);
+            }
+         }
+      }
+      return List.copyOf(values);
+   }
+
+   private static RunEvidence.AssertionOutcome failedOutcome(RunEvidence evidence,
+                                                             List<String> approvedAssertions,
+                                                             List<String> scenarios) {
+      for (RunEvidence.AssertionOutcome outcome : evidence.assertions()) {
+         if (outcome.actualAssertion()
+            && RunEvidence.STATUS_FAILED.equals(outcome.status())
+            && approvedAssertions.contains(outcome.assertionId())
+            && scenarios.contains(outcome.scenarioStableId())) {
+            return outcome;
+         }
+      }
+      return null;
+   }
+
+   private static String technicalValidation(String eligibility, Map<String, Object> run) {
+      String value = eligibility;
+      if (value == null || value.isBlank()) {
+         value = run == null ? "" : string(run.get("eligibility"));
+      }
+      return switch (value) {
+         case StaticEligibility.FORMAL_ELIGIBLE_GREEN -> "verified-green";
+         case StaticEligibility.FORMAL_ELIGIBLE_PRODUCT_RED -> "validated-product-red";
+         default -> "";
+      };
    }
 
    private ReportRequest.FlowSummary flowSummary(Workspace workspace,
@@ -643,6 +747,55 @@ public final class ExecutionReportService {
          issues.add("integrity.batch.unreadable:" + relative(workspace, latest));
          return null;
       }
+   }
+
+   /**
+    * Reloads Task 4's exact persisted per-case static eligibility. Aggregate batch counts are
+    * never distributed by selected order; when the exact mapping is needed but unavailable, the
+    * case stays unknown/pending and an explicit integrity issue is recorded.
+    */
+   private static Map<String, String> readEligibility(Workspace workspace,
+                                                      List<String> selected,
+                                                      boolean needed,
+                                                      List<String> issues) {
+      Path path = workspace.resolve("automation/validation/static-checklist.json");
+      Map<String, String> eligibility = new LinkedHashMap<>();
+      if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+         || Files.isSymbolicLink(path)) {
+         if (needed) {
+            issues.add("integrity.static-eligibility.missing");
+         }
+         return eligibility;
+      }
+      try {
+         Map<String, Object> document = readObject(path);
+         if (!StaticEligibility.SCHEMA.equals(string(document.get("schema")))) {
+            issues.add("integrity.static-eligibility.schema");
+            return eligibility;
+         }
+         if (document.get("cases") instanceof List<?> list) {
+            for (Object element : list) {
+               if (element instanceof Map<?, ?> map) {
+                  String caseId = string(map.get("caseId"));
+                  String value = string(map.get("eligibility"));
+                  if (!caseId.isBlank() && StaticEligibility.ELIGIBILITIES.contains(value)) {
+                     eligibility.put(caseId, value);
+                  }
+               }
+            }
+         }
+      } catch (RuntimeException e) {
+         issues.add("integrity.static-eligibility.unreadable");
+         return eligibility;
+      }
+      if (needed) {
+         for (String caseId : selected) {
+            if (!eligibility.containsKey(caseId)) {
+               issues.add("integrity.static-eligibility.case-missing:" + caseId);
+            }
+         }
+      }
+      return eligibility;
    }
 
    private static Map<String, LinkInfo> latestLinks(Workspace workspace, List<String> issues) {
@@ -851,9 +1004,9 @@ public final class ExecutionReportService {
          string(map.get("caseId")), string(map.get("scriptRef")), string(map.get("phase")),
          string(map.get("decision")), Boolean.TRUE.equals(map.get("accepted")),
          completion && Boolean.TRUE.equals(map.get("complete")),
-         string(map.get("classification")), string(map.get("beforeSourceDigest")),
-         string(map.get("afterSourceDigest")), strings(map.get("followUps")),
-         strings(map.get("disclosures")));
+         string(map.get("classification")), string(map.get("diagnosisRunId")),
+         string(map.get("beforeSourceDigest")), string(map.get("afterSourceDigest")),
+         strings(map.get("followUps")), strings(map.get("disclosures")));
    }
 
    private static List<ReportRequest.AnalysisSummary> readAnalyses(Workspace workspace) {
