@@ -17,6 +17,9 @@ import io.karatelabs.ext.testflow.intake.EvidenceManifest;
 import io.karatelabs.ext.testflow.intake.ImageFixtures;
 import io.karatelabs.ext.testflow.intake.ImageInspectionLedger;
 import io.karatelabs.ext.testflow.intake.PrototypeImageToolkit;
+import io.karatelabs.js.JavaInvokable;
+import io.karatelabs.js.SimpleObject;
+import io.karatelabs.js.Terms;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,6 +29,7 @@ import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
@@ -40,6 +44,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class TestFlowStageRunnerTest {
@@ -419,6 +424,49 @@ public class TestFlowStageRunnerTest {
       assertFalse(result.success());
       assertTrue(result.error().contains("EV-002"));
       assertEquals(List.of("EV-001", "EV-002"), result.requiredEvidenceIds());
+   }
+
+   @Test
+   public void trustedWebExtensionIsAllowedWhileGenericWebBindingsRemainForbidden() {
+      RecordingLlmClient client = new RecordingLlmClient();
+      client.enqueue("```js\nStage.writeOutput('out.json', '{}')\n```", 0);
+      client.enqueue("```js\nStage.finish('done')\n```", 0);
+      StageContext.Policy policy = basePolicy("web-authoring")
+         .requiredOutputs(List.of("out.json"))
+         .addExtension(bindingExtension("Web"))
+         .build();
+      StageResult result = new TestFlowStageRunner(client)
+         .execute(context("stage-web-authoring", policy));
+      assertTrue(result.error(), result.success());
+
+      StageContext.Policy generic = basePolicy("web-authoring")
+         .requiredOutputs(List.of("out.json"))
+         .addExtension(bindingExtension("web"))
+         .build();
+      StageResult forbidden = new TestFlowStageRunner(new RecordingLlmClient())
+         .execute(context("stage-web-forbidden", generic));
+      assertFalse(forbidden.success());
+      assertTrue(forbidden.error().toLowerCase(Locale.ROOT).contains("forbidden binding"));
+   }
+
+   private static AgentExtension bindingExtension(String name) {
+      return new AgentExtension() {
+         @Override
+         public Map<String, Object> bindings() {
+            SimpleObject value = new SimpleObject() {
+               @Override
+               public Object jsGet(String member) {
+                  return (JavaInvokable) args -> Terms.UNDEFINED;
+               }
+
+               @Override
+               public java.util.Collection<String> jsKeys() {
+                  return List.of();
+               }
+            };
+            return Map.of(name, value);
+         }
+      };
    }
 
    private StageContext context(String stageRunId, StageContext.Policy policy) {

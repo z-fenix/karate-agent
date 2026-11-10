@@ -1,7 +1,6 @@
 package io.karatelabs.ext.testflow.automation.web;
 
 import io.karatelabs.driver.cdp.CdpDriver;
-import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.robot.Bot;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
@@ -20,25 +19,53 @@ import java.util.Objects;
 /**
  * Production driver session backed by an existing Robot {@link Bot}/{@code BotDriver}.
  *
- * <p>It performs real navigation, DOM/element reads and PNG screenshots through the existing
- * {@code bot.*} JSAPI. It borrows the bot and never destroys it.</p>
+ * <p>It performs real navigation, DOM reads and PNG screenshots through the existing
+ * {@code bot.*} JSAPI. Text assertions use the driver's own {@code bot.text(locator)} API, which
+ * reads value-only regions that {@code look()} intentionally omits. It borrows the bot and never
+ * destroys it unless it was created as an owned session.</p>
  */
 public final class BotWebDriverSession implements WebDriverSession {
 
-   private final Bot bot;
-   private boolean resetCalled;
+   /** Minimal driver surface so unit tests can model the real BotDriver verb shape. */
+   interface Surface {
+      String provider();
 
-   private BotWebDriverSession(Bot bot) {
-      this.bot = Objects.requireNonNull(bot, "bot");
+      Object jsGet(String name);
+
+      Object evalDirect(String expression);
+
+      Collection<String> jsKeys();
+
+      void setScreenshotsDir(Path directory);
+   }
+
+   private final Surface surface;
+   private final Bot ownedBot;
+   private boolean resetCalled;
+   private String resetFailure = "";
+
+   private BotWebDriverSession(Surface surface, Bot ownedBot) {
+      this.surface = Objects.requireNonNull(surface, "surface");
+      this.ownedBot = ownedBot;
    }
 
    public static WebDriverSession of(Bot bot) {
-      return new BotWebDriverSession(bot);
+      return new BotWebDriverSession(new BotSurface(Objects.requireNonNull(bot, "bot")), null);
+   }
+
+   /** An owned session closes its bot; used by the production authoring service. */
+   public static WebDriverSession owned(Bot bot) {
+      return new BotWebDriverSession(new BotSurface(Objects.requireNonNull(bot, "bot")), bot);
+   }
+
+   /** Package-private test seam: a surface shaped exactly like the real BotDriver verbs. */
+   static WebDriverSession of(Surface surface) {
+      return new BotWebDriverSession(surface, null);
    }
 
    @Override
    public String provider() {
-      return bot.getAgentDriver().getDriver() instanceof CdpDriver ? "cdp" : "w3c";
+      return surface.provider();
    }
 
    @Override
@@ -56,6 +83,10 @@ public final class BotWebDriverSession implements WebDriverSession {
       return script("document.documentElement.outerHTML");
    }
 
+   /**
+    * Interactables only, exactly as the driver's {@code look()} reports them. Assertions never use
+    * this as the DOM: value-only regions are read with {@link #text(String)}.
+    */
    @Override
    public List<Map<String, Object>> elements() {
       Object result = invoke("look", Map.of("full", true, "viewport", false));
@@ -99,24 +130,26 @@ public final class BotWebDriverSession implements WebDriverSession {
       } catch (IOException e) {
          throw new UncheckedIOException("cannot create screenshot directory", e);
       }
-      bot.getAgentDriver().setScreenshotsDir(directory);
-      Object result = invoke("screenshot", title);
-      if (!(result instanceof Map<?, ?> map) || !(map.get("filename") instanceof String name)) {
-         throw new IllegalStateException("the driver did not capture a screenshot");
-      }
-      Path captured = directory.resolve(name);
-      if (!Files.isRegularFile(captured)) {
-         throw new IllegalStateException("the driver screenshot file is missing: " + captured);
-      }
+      surface.setScreenshotsDir(directory);
       try {
+         Object result = invoke("screenshot", title);
+         if (!(result instanceof Map<?, ?> map) || !(map.get("filename") instanceof String name)) {
+            throw new IllegalStateException("the driver did not capture a screenshot");
+         }
+         Path captured = directory.resolve(name).normalize();
+         if (!captured.startsWith(directory.normalize()) || !Files.isRegularFile(captured)) {
+            throw new IllegalStateException("the driver screenshot file is missing: " + captured);
+         }
          byte[] bytes = Files.readAllBytes(captured);
          ArtifactRef ref = workspace.replaceAtomic(relative, bytes);
-         if (!captured.equals(target)) {
+         if (!captured.equals(target.normalize())) {
             Files.deleteIfExists(captured);
          }
          return ref;
       } catch (IOException e) {
          throw new UncheckedIOException("cannot publish the driver screenshot", e);
+      } finally {
+         surface.setScreenshotsDir(directory.getParent());
       }
    }
 
@@ -126,29 +159,54 @@ public final class BotWebDriverSession implements WebDriverSession {
    }
 
    @Override
+   public String resetFailure() {
+      return resetFailure;
+   }
+
+   @Override
    public void close() {
-      // Borrowed bot: the caller owns its lifecycle.
+      if (ownedBot != null) {
+         ownedBot.stop();
+      }
    }
 
    @Override
    public Object jsGet(String name) {
       if ("reset".equals(name)) {
          return (JavaInvokable) args -> {
+            resetCalled = false;
+            resetFailure = "";
+            Object reset = surface.jsGet("reset");
+            if (!(reset instanceof JavaInvokable callable)) {
+               resetFailure = "the Robot driver has no 'reset' verb";
+               throw new IllegalStateException(resetFailure);
+            }
+            Object value;
+            try {
+               value = callable.invoke(args);
+            } catch (RuntimeException e) {
+               resetFailure = e.getMessage() == null ? e.getClass().getSimpleName()
+                  : e.getMessage();
+               throw e;
+            }
+            if (value instanceof Map<?, ?> map && map.get("error") != null) {
+               resetFailure = String.valueOf(map.get("error"));
+               throw new IllegalStateException(resetFailure);
+            }
             resetCalled = true;
-            return bot.jsGet("reset") instanceof JavaInvokable reset
-               ? reset.invoke(args) : null;
+            return value;
          };
       }
-      return bot.jsGet(name);
+      return surface.jsGet(name);
    }
 
    @Override
    public Collection<String> jsKeys() {
-      return bot.jsKeys();
+      return surface.jsKeys();
    }
 
    private Object invoke(String verb, Object... args) {
-      Object member = bot.jsGet(verb);
+      Object member = surface.jsGet(verb);
       if (member instanceof JavaInvokable callable) {
          return callable.invoke(args);
       }
@@ -156,10 +214,43 @@ public final class BotWebDriverSession implements WebDriverSession {
    }
 
    private String script(String expression) {
-      Object value = bot.evalDirect(expression);
+      Object value = surface.evalDirect(expression);
       if (value instanceof Map<?, ?> map && map.get("error") != null) {
          throw new IllegalStateException(String.valueOf(map.get("error")));
       }
       return value == null ? "" : String.valueOf(value);
+   }
+
+   private static final class BotSurface implements Surface {
+      private final Bot bot;
+
+      private BotSurface(Bot bot) {
+         this.bot = bot;
+      }
+
+      @Override
+      public String provider() {
+         return bot.getAgentDriver().getDriver() instanceof CdpDriver ? "cdp" : "w3c";
+      }
+
+      @Override
+      public Object jsGet(String name) {
+         return bot.jsGet(name);
+      }
+
+      @Override
+      public Object evalDirect(String expression) {
+         return bot.evalDirect(expression);
+      }
+
+      @Override
+      public Collection<String> jsKeys() {
+         return bot.jsKeys();
+      }
+
+      @Override
+      public void setScreenshotsDir(Path directory) {
+         bot.getAgentDriver().setScreenshotsDir(directory);
+      }
    }
 }

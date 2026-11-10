@@ -21,19 +21,22 @@ import java.util.regex.Pattern;
 /**
  * Production recording catalog backed by the persisted harness run store.
  *
- * <p>A completed recording is accepted only when the recording flow's own
- * {@code recording-catalog.json} marker, `meta.json` and `transcript.jsonl` all agree on the run,
- * transcript digest/size and replayable-action count, and every recorded URL stays inside the
- * approved execution policy. The catalog is channel-owned; tests may supply a fake behind this
- * interface, but the default reads only real persisted run artifacts.</p>
+ * <p>The catalog is loaded only from the reserved {@code runs/<id>} product run store. A completed
+ * recording is accepted only when the recording flow's own {@code recording-catalog.json} marker,
+ * {@code meta.json} and {@code transcript.jsonl} agree on the run, flow/case/approved-case digest,
+ * exact target, desktop provider, transcript/meta digests and replayable-action count, and every
+ * recorded URL stays inside the approved execution policy. A caller-supplied path or a marker
+ * without the recording-stop fields never authorizes anything.</p>
  */
 public final class RunStoreRecordingCatalog implements RecordingCatalog {
 
    public static final String CATALOG_SCHEMA = "karate-test-flow-recording-catalog/v1";
    public static final String CATALOG_PRODUCER = "recording";
    public static final String CATALOG_FILE = "recording-catalog.json";
+   public static final String STATUS_STOPPED = "stopped";
 
    private static final Pattern RUN_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
+   private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
    private static final Pattern ABSOLUTE_WEB_URL =
       Pattern.compile("(?i)^(https?)://([^/\\s?#]+)");
    private static final Set<String> REPLAYABLE = Set.of(
@@ -42,12 +45,19 @@ public final class RunStoreRecordingCatalog implements RecordingCatalog {
    private static final Set<String> RECORDING_KINDS = Set.of("record", "live");
 
    private final Workspace workspace;
+   private final String flowId;
+   private final String caseId;
+   private final String approvedCaseDigest;
    private final String approvedTarget;
    private final CaseApprovalRequest.ExecutionPolicy policy;
 
-   public RunStoreRecordingCatalog(Workspace workspace, String approvedTarget,
+   public RunStoreRecordingCatalog(Workspace workspace, String flowId, String caseId,
+                                   String approvedCaseDigest, String approvedTarget,
                                    CaseApprovalRequest.ExecutionPolicy policy) {
       this.workspace = workspace;
+      this.flowId = flowId;
+      this.caseId = caseId;
+      this.approvedCaseDigest = approvedCaseDigest;
       this.approvedTarget = approvedTarget;
       this.policy = policy;
    }
@@ -72,17 +82,18 @@ public final class RunStoreRecordingCatalog implements RecordingCatalog {
          Map<String, Object> meta = parse(metaBytes);
          Map<String, Object> catalog = parse(catalogBytes);
          if (!recordingRunId.equals(text(meta.get("runId")))
-            || !"completed".equals(text(meta.get("status")))
-            || !recordingKind(meta)
-            || !(meta.get("finishedMs") instanceof Number)
+            || !recordingRunId.equals(text(catalog.get("runId")))
             || !CATALOG_SCHEMA.equals(text(catalog.get("schema")))
             || !CATALOG_PRODUCER.equals(text(catalog.get("producer")))
-            || !recordingRunId.equals(text(catalog.get("runId")))
-            || !"completed".equals(text(catalog.get("status")))) {
+            || !recordingKind(meta)
+            || !stoppedRecording(catalog)
+            || !binding(catalog, meta)) {
             return Optional.empty();
          }
          String provider = lower(text(catalog.get("provider")));
-         if (!DESKTOP_PROVIDERS.contains(provider)) {
+         if (!DESKTOP_PROVIDERS.contains(provider)
+            || (!text(meta.get("provider")).isBlank()
+               && !provider.equals(lower(text(meta.get("provider")))))) {
             return Optional.empty();
          }
          Map<String, Object> transcript = map(catalog.get("transcript"));
@@ -98,20 +109,68 @@ public final class RunStoreRecordingCatalog implements RecordingCatalog {
             || actions.stableLocators() == 0) {
             return Optional.empty();
          }
+         if (meta.get("replayableActions") instanceof Number metaActions
+            && metaActions.intValue() != actions.replayable()) {
+            return Optional.empty();
+         }
          String target = text(catalog.get("startUrl"));
          if (target.isBlank()) {
             target = actions.navigationTarget();
          }
-         if (!approvedTarget.equals(target) || actions.urls().stream()
-            .anyMatch(url -> !urlAllowed(url))) {
+         if (!approvedTarget.equals(target)
+            || (!text(meta.get("target")).isBlank()
+               && !target.equals(text(meta.get("target"))))
+            || (!text(meta.get("startUrl")).isBlank()
+               && !target.equals(text(meta.get("startUrl"))))
+            || actions.urls().stream().anyMatch(url -> !urlAllowed(url))) {
             return Optional.empty();
          }
-         return Optional.of(new RecordingEvidence(recordingRunId, provider, target,
-            transcriptBytes, metaBytes, catalogBytes, actions.replayable(),
-            actions.stableLocators(), actions.urls()));
+         String recordingStatus = text(catalog.get("recordingStatus"));
+         return Optional.of(new RecordingEvidence(recordingRunId,
+            text(catalog.get("flowId")), text(catalog.get("caseId")),
+            text(catalog.get("approvedCaseDigest")), provider, target, recordingStatus,
+            transcriptBytes, metaBytes, catalogBytes, Sha256.a(catalogBytes),
+            Sha256.a(metaBytes), actions.replayable(), actions.stableLocators(),
+            actions.urls()));
       } catch (IOException | RuntimeException e) {
          return Optional.empty();
       }
+   }
+
+   private boolean stoppedRecording(Map<String, Object> catalog) {
+      String recordingStatus = text(catalog.get("recordingStatus"));
+      boolean stopped = STATUS_STOPPED.equals(recordingStatus)
+         || STATUS_STOPPED.equals(text(catalog.get("status")));
+      return stopped && (catalog.get("stoppedMs") instanceof Number)
+         && (STATUS_STOPPED.equals(recordingStatus) || STATUS_STOPPED.equals(
+            text(catalog.get("status"))));
+   }
+
+   private boolean metaDigest(Map<String, Object> catalog, byte[] metaBytes) {
+      Map<String, Object> meta = map(catalog.get("meta"));
+      return Sha256.a(metaBytes).equals(text(meta.get("sha256")))
+         && meta.get("size") instanceof Number size && size.longValue() == metaBytes.length;
+   }
+
+   /**
+    * The marker and harness meta must both bind the exact flow/case/approved digest. A generic
+    * recording that never declared a TestFlow binding is not authorizable.
+    */
+   private boolean binding(Map<String, Object> catalog, Map<String, Object> meta) {
+      return binding(catalog) && binding(meta)
+         && flowId.equals(text(catalog.get("flowId")))
+         && flowId.equals(text(meta.get("flowId")))
+         && caseId.equals(text(catalog.get("caseId")))
+         && caseId.equals(text(meta.get("caseId")))
+         && approvedCaseDigest.equals(text(catalog.get("approvedCaseDigest")))
+         && approvedCaseDigest.equals(text(meta.get("approvedCaseDigest")))
+         && DIGEST.matcher(approvedCaseDigest).matches();
+   }
+
+   private static boolean binding(Map<String, Object> record) {
+      return !text(record.get("flowId")).isBlank()
+         && !text(record.get("caseId")).isBlank()
+         && DIGEST.matcher(text(record.get("approvedCaseDigest"))).matches();
    }
 
    private boolean recordingKind(Map<String, Object> meta) {

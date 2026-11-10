@@ -6,10 +6,11 @@ import java.util.Optional;
 /**
  * Channel-owned source of trusted, completed recording runs.
  *
- * <p>The production implementation reads the real run store: the recording flow writes a
- * {@code recording-catalog.json} marker after a successful stop, and only a run with matching
- * harness meta, transcript bytes and that marker is returned. A caller-authored transcript/meta
- * pair without the marker is not authorizable.</p>
+ * <p>The production implementation reads only the reserved product run store. The recording flow
+ * writes a {@code recording-catalog.json} marker when the recording itself stops; the marker and
+ * harness metadata bind the flow, case, approved-case digest, target, provider and exact
+ * transcript/meta bytes. A caller-authored transcript/meta pair without that marker is not
+ * authorizable.</p>
  */
 public interface RecordingCatalog {
 
@@ -17,11 +18,17 @@ public interface RecordingCatalog {
 
    record RecordingEvidence(
       String runId,
+      String flowId,
+      String caseId,
+      String approvedCaseDigest,
       String provider,
       String target,
+      String recordingStatus,
       byte[] transcriptBytes,
       byte[] metaBytes,
       byte[] catalogBytes,
+      String catalogSha256,
+      String metaSha256,
       int replayableActions,
       int stableLocators,
       List<String> actionUrls

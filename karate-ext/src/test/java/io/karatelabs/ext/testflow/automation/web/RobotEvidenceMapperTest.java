@@ -280,6 +280,50 @@ public class RobotEvidenceMapperTest {
       assertFalse(mapper.map(oneAssertion, WebFixtures.realCheck(), evidence).complete());
    }
 
+   @Test
+   public void mappingRetainsTheEvidenceOrigin() {
+      RobotEvidenceMapper.Mapping mapping = mapper.map(WebFixtures.approvedCase(),
+         WebFixtures.realCheck(), WebFixtures.executedGreenRun());
+      assertEquals(RunEvidence.ORIGIN_AUTHORING, mapping.origin());
+   }
+
+   @Test
+   public void outcomeStatusMustAgreeWithExpectedAndActualEvidence() {
+      RunEvidence base = WebFixtures.executedGreenRun();
+      RunEvidence passedButDifferent = new RunEvidence(base.schema(), base.runId(), base.origin(),
+         base.mode(), RunEvidence.STATUS_PASSED, base.settled(), base.dryRun(),
+         base.modelInvoked(), base.cleanReset(), base.simulated(), base.sourceDigest(),
+         base.approvedCaseDigest(), base.target(), base.selectedUnits(), base.executedUnits(),
+         List.of(
+            new RunEvidence.AssertionOutcome(WebFixtures.ASSERTION_1, WebFixtures.CASE_ID,
+               WebFixtures.SCENARIO_ID, RunEvidence.KIND_ASSERTION,
+               RunEvidence.STATUS_PASSED, true, WebFixtures.EXPECTED_1, "Refunded", "", ""),
+            new RunEvidence.AssertionOutcome(WebFixtures.ASSERTION_2, WebFixtures.CASE_ID,
+               WebFixtures.SCENARIO_ID, RunEvidence.KIND_ASSERTION,
+               RunEvidence.STATUS_PASSED, true, WebFixtures.EXPECTED_2,
+               WebFixtures.EXPECTED_2, "", "")),
+         base.artifacts(), base.attributes());
+      assertFalse(mapper.map(WebFixtures.approvedCase(), WebFixtures.realCheck(),
+         passedButDifferent).complete());
+
+      RunEvidence failedButEqual = new RunEvidence(base.schema(), base.runId(), base.origin(),
+         base.mode(), RunEvidence.STATUS_FAILED, base.settled(), base.dryRun(),
+         base.modelInvoked(), base.cleanReset(), base.simulated(), base.sourceDigest(),
+         base.approvedCaseDigest(), base.target(), base.selectedUnits(), base.executedUnits(),
+         List.of(
+            new RunEvidence.AssertionOutcome(WebFixtures.ASSERTION_1, WebFixtures.CASE_ID,
+               WebFixtures.SCENARIO_ID, RunEvidence.KIND_ASSERTION,
+               RunEvidence.STATUS_FAILED, true, WebFixtures.EXPECTED_1, WebFixtures.EXPECTED_1,
+               "", ""),
+            new RunEvidence.AssertionOutcome(WebFixtures.ASSERTION_2, WebFixtures.CASE_ID,
+               WebFixtures.SCENARIO_ID, RunEvidence.KIND_ASSERTION,
+               RunEvidence.STATUS_PASSED, true, WebFixtures.EXPECTED_2,
+               WebFixtures.EXPECTED_2, "", "")),
+         base.artifacts(), base.attributes());
+      assertFalse(mapper.map(WebFixtures.approvedCase(), WebFixtures.realCheck(), failedButEqual)
+         .complete());
+   }
+
    private static RunEvidence copyWithUnits(RunEvidence base,
                                             List<RunEvidence.Unit> selected,
                                             List<RunEvidence.Unit> executed) {

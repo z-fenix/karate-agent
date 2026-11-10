@@ -30,6 +30,7 @@ public final class RobotEvidenceMapper {
    /** Evidence-backed mapping result. */
    public record Mapping(
       String scenarioStableId,
+      String origin,
       boolean sourceBound,
       boolean dryRun,
       boolean targetReached,
@@ -41,6 +42,7 @@ public final class RobotEvidenceMapper {
 
       public Mapping {
          scenarioStableId = scenarioStableId == null ? "" : scenarioStableId;
+         origin = origin == null ? "" : origin;
          assertionMappings = List.copyOf(assertionMappings);
          missingAssertionIds = List.copyOf(missingAssertionIds);
          missingCriteria = List.copyOf(missingCriteria);
@@ -114,8 +116,8 @@ public final class RobotEvidenceMapper {
          }
       }
 
-      return new Mapping(facts.scenarioStableId(), sourceBound, evidence.dryRun(),
-         provenance && evidence.target().navigationReached(), mappings, missing,
+      return new Mapping(facts.scenarioStableId(), evidence.origin(), sourceBound,
+         evidence.dryRun(), provenance && evidence.target().navigationReached(), mappings, missing,
          missingCriteria, new ArrayList<>(executedIds));
    }
 
@@ -196,9 +198,32 @@ public final class RobotEvidenceMapper {
          if (outcome.actual().isEmpty() || !assertion.expected().equals(outcome.expected())) {
             continue;
          }
+         if (!consistentOutcome(outcome)) {
+            continue;
+         }
+         if (RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus())
+            && !RunEvidence.STATUS_PASSED.equals(outcome.status())) {
+            continue;
+         }
          return outcome;
       }
       return null;
+   }
+
+   /**
+    * An outcome's status must agree with its expected/actual evidence: a passed assertion has
+    * expected == actual, a failed assertion does not, and a terminal passed run cannot carry a
+    * failed executed assertion. The origin is retained on the mapping for Task 4.
+    */
+   private static boolean consistentOutcome(RunEvidence.AssertionOutcome outcome) {
+      boolean equal = outcome.expected().equals(outcome.actual());
+      if (RunEvidence.STATUS_PASSED.equals(outcome.status())) {
+         return equal;
+      }
+      if (RunEvidence.STATUS_FAILED.equals(outcome.status())) {
+         return !equal;
+      }
+      return false;
    }
 
    private static String assertionCaseId(RunEvidence evidence) {

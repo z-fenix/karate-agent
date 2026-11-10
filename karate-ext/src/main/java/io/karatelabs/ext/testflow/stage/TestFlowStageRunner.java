@@ -60,6 +60,13 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
       "request", "fetch", "socket", "web", "browser", "playwright", "jdbc", "database", "sql",
       "tracker");
 
+   /**
+    * Exact-case names supplied only by trusted, approved extensions. The desktop Web authoring
+    * extension exposes the restricted {@code Web} surface; generic {@code web}/{@code browser}
+    * script bindings remain forbidden.
+    */
+   private static final Set<String> TRUSTED_EXTENSION_BINDINGS = Set.of("Web");
+
    /** Trusted intake/control directories that a stage output must never touch. */
    private static final List<String> RESERVED_DIRS = List.of("source", "journal", "approvals");
 
@@ -380,6 +387,9 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
 
    private static void validateBindings(Map<String, Object> bindings) {
       for (String name : bindings.keySet()) {
+         if (TRUSTED_EXTENSION_BINDINGS.contains(name)) {
+            continue;
+         }
          if (FORBIDDEN_BINDINGS.contains(name.toLowerCase(Locale.ROOT))) {
             throw new SecurityException("stage boundary refuses forbidden binding: " + name);
          }

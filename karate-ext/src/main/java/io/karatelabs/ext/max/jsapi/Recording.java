@@ -310,28 +310,53 @@ public final class Recording extends JsDispatch {
    }
 
    private void writeCatalogMarker(String runId) {
-      Path dir = this.harness.runDir(runId);
+      writeCatalogMarker(this.harness.runDir(runId), runId, this.recordingBot);
+   }
+
+   /**
+    * Writes the trusted recording-stop marker from the real run store. Marker fields bind the
+    * flow/case/approved digest declared by the harness metadata, and include the exact transcript
+    * and meta bytes. The parent live run may still be {@code running}: recording completion is the
+    * recording's own stopped state, not the outer run's lifecycle.
+    */
+   static void writeCatalogMarker(Path dir, String runId, Bot recordingBot) {
       Path transcript = dir.resolve("transcript.jsonl");
-      if (!Files.isRegularFile(transcript)) {
+      Path metaPath = dir.resolve("meta.json");
+      if (!Files.isRegularFile(transcript) || !Files.isRegularFile(metaPath)) {
          return;
       }
 
       try {
          Recording.RecordingDigest digest = digest(transcript);
          byte[] bytes = Files.readAllBytes(transcript);
+         byte[] metaBytes = Files.readAllBytes(metaPath);
+         Map<String, Object> meta = parseMeta(metaBytes);
          LinkedHashMap<String, Object> marker = new LinkedHashMap<>();
          marker.put("schema", "karate-test-flow-recording-catalog/v1");
          marker.put("producer", "recording");
          marker.put("runId", runId);
-         marker.put("status", "completed");
+         marker.put("status", "stopped");
+         marker.put("recordingStatus", "stopped");
+         marker.put("stoppedMs", System.currentTimeMillis());
          marker.put("transcript", Map.of("sha256", Sha256.a(bytes), "size", (long) bytes.length));
+         marker.put("meta", Map.of("sha256", Sha256.a(metaBytes), "size", (long) metaBytes.length));
          marker.put("replayableActions", digest.b().size());
          marker.put("capturedActions", digest.d());
-         Bot bot = this.recordingBot;
-         marker.put("provider", bot != null && bot.getAgentDriver().getDriver() instanceof CdpDriver
-            ? "cdp" : "w3c");
-         if (digest.e() != null) {
+         for (String key : List.of("flowId", "caseId", "approvedCaseDigest")) {
+            if (meta.get(key) instanceof String value && !value.isBlank()) {
+               marker.put(key, value);
+            }
+         }
+         if (meta.get("target") instanceof String target && !target.isBlank()) {
+            marker.put("startUrl", target);
+         } else if (digest.e() != null) {
             marker.put("startUrl", digest.e());
+         }
+         if (meta.get("provider") instanceof String provider && !provider.isBlank()) {
+            marker.put("provider", provider);
+         } else {
+            marker.put("provider", recordingBot != null
+               && recordingBot.getAgentDriver().getDriver() instanceof CdpDriver ? "cdp" : "w3c");
          }
 
          Files.writeString(dir.resolve("recording-catalog.json"),
@@ -340,6 +365,17 @@ public final class Recording extends JsDispatch {
       } catch (Exception var9) {
          logger.debug("recording catalog marker not written for {}: {}", runId, var9.getMessage());
       }
+   }
+
+   @SuppressWarnings("unchecked")
+   private static Map<String, Object> parseMeta(byte[] bytes) {
+      Object parsed = Json.parseStrict(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+      if (parsed instanceof Map<?, ?> map) {
+         LinkedHashMap<String, Object> copy = new LinkedHashMap<>();
+         map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+         return copy;
+      }
+      return Map.of();
    }
 
    void endIfActive() {      RevealRecorder var1 = this.engine;

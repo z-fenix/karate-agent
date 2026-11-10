@@ -20,18 +20,26 @@ import java.util.Objects;
 /**
  * Stage-specific desktop Web authoring extension.
  *
- * <p>It exposes only the approved case, the explicit live-DOM page evidence, deterministic
- * candidate diagnostics and a confined save. It never binds {@code Robot}/{@code bot},
- * {@code Harness}, shell, network, approvals or flow-state mutation. Static prototype markup cannot
- * be turned into executable proof here: the save path requires the same real DOM/locator and
- * clean-reset replay evidence as direct authoring.</p>
+ * <p>It exposes only the approved case, the channel-captured live-DOM page evidence,
+ * deterministic candidate diagnostics and a confined save. It never binds
+ * {@code Robot}/{@code bot}, {@code Harness}, shell, network, approvals or flow-state mutation.
+ * The page is captured once by the channel and the exact same source/evidence is reused for review
+ * and publication.</p>
  */
 public final class WebAuthoringExtension implements AgentExtension {
 
    private final AuthoringContext context;
+   private final WebBrowserChannel channel;
+   private WebBrowserChannel.Prepared prepared;
+   private String blocked = "";
 
    public WebAuthoringExtension(AuthoringContext context) {
+      this(context, new WebBrowserChannel());
+   }
+
+   public WebAuthoringExtension(AuthoringContext context, WebBrowserChannel channel) {
       this.context = Objects.requireNonNull(context, "context");
+      this.channel = Objects.requireNonNull(channel, "channel");
    }
 
    @Override
@@ -40,13 +48,14 @@ public final class WebAuthoringExtension implements AgentExtension {
          + "case is the only source of business expectations; the captured live DOM supplies real "
          + "navigation and stable locators. Static prototype images or markup are NOT executable "
          + "proof and must never be substituted for a Web test. Never invent a recording id: only "
-         + "a current replayable recording bound to the approved case may use Harness.author. A "
-         + "click, Robot.step or locator alone is not an assertion: every approved assertion needs "
-         + "an executed match with expected/actual evidence. Saved checks are plain checks/*.js "
-         + "using only bot, Robot.step, match and bot.screenshot; keep every browser target within "
-         + "the approved execution policy. Authoring leaves the manifest implemented/not-validated "
-         + "and never writes the business execution result. Desktop CDP/W3C only; no Appium or "
-         + "native mobile. Do not use Harness, Robot.create, shell or network tools.";
+         + "a current replayable recording bound to the approved flow/case/digest may drive the "
+         + "approved canonical generator. A click, Robot.step or locator alone is not an assertion: "
+         + "every approved assertion needs an executed match with expected/actual evidence. Saved "
+         + "checks are plain checks/*.js using only bot, Robot.step, match and bot.screenshot; keep "
+         + "every browser target within the approved execution policy. Authoring leaves the "
+         + "manifest implemented/not-validated and never writes the business execution result. "
+         + "Desktop CDP/W3C only; no Appium or native mobile. Do not use Harness, Robot.create, "
+         + "shell or network tools.";
    }
 
    @Override
@@ -84,16 +93,61 @@ public final class WebAuthoringExtension implements AgentExtension {
       return view;
    }
 
+   private synchronized WebBrowserChannel.Prepared prepared() {
+      if (prepared == null && blocked.isEmpty()) {
+         try {
+            prepared = channel.prepare(context);
+         } catch (WebBrowserChannel.WebBlocked e) {
+            blocked = e.getMessage();
+         } catch (SecurityException e) {
+            blocked = e.getMessage();
+         }
+      }
+      if (prepared == null) {
+         throw new WebBrowserChannel.WebBlocked(blocked.isEmpty()
+            ? "web.capture.unavailable: no real desktop driver capture is available" : blocked);
+      }
+      return prepared;
+   }
+
+   /** Captures once and publishes the exact approved-case-driven canonical source. */
+   AuthoringResult authorCanonical() {
+      WebBrowserChannel.Prepared capture = prepared();
+      String canonical = channel.renderCanonical(context.testCase(), capture.page(),
+         capture.assertions());
+      return channel.publish(context, capture, canonical, false, "");
+   }
+
    private Map<String, Object> pageEvidenceView() {
-      Object value = context.channelContext().protocolAssets()
-         .get(WebBrowserChannel.CAPTURE_RUN_ASSET);
-      return value instanceof String captureRunId
-         ? Map.of("captureRunId", captureRunId) : Map.of();
+      WebBrowserChannel.Prepared capture;
+      try {
+         capture = prepared();
+      } catch (RuntimeException e) {
+         return Map.of();
+      }
+      WebBrowserChannel.PageEvidence page = capture.page();
+      Map<String, Object> view = new LinkedHashMap<>();
+      view.put("captureRunId", page.captureRunId());
+      view.put("url", page.url());
+      view.put("provider", page.provider());
+      view.put("title", page.title());
+      view.put("locators", page.locators());
+      view.put("texts", page.texts());
+      view.put("navigationReached", page.navigationReached());
+      return view;
    }
 
    private Map<String, Object> validate(String text) {
       String candidate = text == null ? "" : text;
-      List<ValidationIssue> issues = new WebBrowserChannel().candidateIssues(context, candidate);
+      List<ValidationIssue> issues = new ArrayList<>();
+      try {
+         WebBrowserChannel.Prepared capture = prepared();
+         issues.addAll(channel.candidateIssues(context, capture, candidate));
+      } catch (WebBrowserChannel.WebBlocked e) {
+         issues.add(ValidationIssue.of("web.candidate.blocked", e.getMessage()));
+      } catch (SecurityException e) {
+         issues.add(ValidationIssue.of("web.candidate.unauthorized", e.getMessage()));
+      }
       Map<String, Object> value = new LinkedHashMap<>();
       value.put("passed", issues.isEmpty());
       value.put("sourceDigest", io.karatelabs.ext.common.Sha256
@@ -103,8 +157,9 @@ public final class WebAuthoringExtension implements AgentExtension {
    }
 
    private Map<String, Object> save(String text) {
-      AuthoringResult result = new WebBrowserChannel().authorCandidate(context,
-         text == null ? "" : text);
+      WebBrowserChannel.Prepared capture = prepared();
+      AuthoringResult result = channel.publish(context, capture, text == null ? "" : text,
+         false, "");
       AutomationManifest manifest = result.manifest();
       if (!AutomationManifest.IMPLEMENTED.equals(manifest.automationStatus())) {
          throw new IllegalArgumentException(

@@ -75,7 +75,27 @@ public final class WebFixtures {
 
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
+   /** Package-private test channel/session registry; the channel constructor is the only seam. */
+   private static final Map<AuthoringContext, WebDriverSession> SESSIONS =
+      java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
+
    private WebFixtures() {
+   }
+
+   /** A channel backed by the fixture's package-private test session (never ChannelContext). */
+   public static WebBrowserChannel channel(AuthoringContext context) {
+      return new WebBrowserChannel(SESSIONS.get(context));
+   }
+
+   public static WebBrowserChannel channel(HarnessAuthorGateway gateway,
+                                           RecordingAuthoringAdapter recordings,
+                                           AuthoringContext context) {
+      return new WebBrowserChannel(gateway, recordings, SESSIONS.get(context));
+   }
+
+   public static WebBrowserChannel channel(HarnessAuthorGateway gateway,
+                                           AuthoringContext context) {
+      return new WebBrowserChannel(gateway, null, SESSIONS.get(context));
    }
 
    // ---- approved case ----
@@ -93,8 +113,8 @@ public final class WebFixtures {
       metadata.put("target", PAGE_URL);
       metadata.put("fixtures", List.of("paid order ORD-001"));
       metadata.put("assertionPlan", List.of(
-         ASSERTION_1 + " text \"" + EXPECTED_1 + "\"",
-         ASSERTION_2 + " text \"" + EXPECTED_2 + "\"",
+         ASSERTION_1 + " text \"" + EXPECTED_1 + "\" at \"" + LOCATOR_1 + "\"",
+         ASSERTION_2 + " text \"" + EXPECTED_2 + "\" at \"" + LOCATOR_2 + "\"",
          CRITERION_1, CRITERION_2));
       metadata.put("oracle", "docs/prd.md#WEB-001");
       metadata.put("mockPolicy", "none");
@@ -201,8 +221,8 @@ public final class WebFixtures {
       installDefaultCapture(workspace);
       AuthoringContext context = new AuthoringContext(workspace, approval, selected,
          defaultPolicy(), approvedCase(), AutomationManifest.caseDigest(approvedCase()),
-         ChannelContext.of(Map.of("driverSession", FakeWebDriverSession.valid()), Map.of(),
-            Set.of(), List.of()));
+         ChannelContext.empty());
+      SESSIONS.put(context, FakeWebDriverSession.valid());
       return new Fixture(workspace, projectRoot, approval, defaultPolicy(), context);
    }
 
@@ -212,18 +232,17 @@ public final class WebFixtures {
 
    public static AuthoringContext withDriverSession(AuthoringContext context,
                                                     WebDriverSession session) {
-      Map<String, Object> assets = new LinkedHashMap<>();
-      if (session != null) {
-         assets.put("driverSession", session);
-      }
       Object recording = context.channelContext().protocolAssets().get("recordingRunId");
+      Map<String, Object> assets = new LinkedHashMap<>();
       if (recording != null) {
          assets.put("recordingRunId", recording);
       }
       ChannelContext channel = ChannelContext.of(assets, Map.of(), Set.of(), List.of());
-      return new AuthoringContext(context.workspace(), context.approval(),
+      AuthoringContext updated = new AuthoringContext(context.workspace(), context.approval(),
          context.selectedCaseIds(), context.executionPolicy(), context.testCase(),
          context.approvedCaseDigest(), channel);
+      SESSIONS.put(updated, session);
+      return updated;
    }
 
    public static CaseApprovalRequest.ExecutionPolicy defaultPolicy() {
@@ -264,9 +283,11 @@ public final class WebFixtures {
          context.channelContext().protocolAssets());
       assets.put("recordingRunId", runId);
       ChannelContext channel = ChannelContext.of(assets, Map.of(), Set.of(), List.of());
-      return new AuthoringContext(context.workspace(), context.approval(),
+      AuthoringContext updated = new AuthoringContext(context.workspace(), context.approval(),
          context.selectedCaseIds(), context.executionPolicy(), context.testCase(),
          context.approvedCaseDigest(), channel);
+      SESSIONS.put(updated, SESSIONS.get(context));
+      return updated;
    }
 
    /** Capture DOM whose visible text contradicts the approved expected values. */
@@ -318,17 +339,33 @@ public final class WebFixtures {
       return fixture.context();
    }
 
-   /** Screenshot provenance pointing at a different capture run's PNG. */
+   /** Driver screenshot path pointing at a different capture run's PNG. */
    public static AuthoringContext captureWithForeignScreenshot(Path root) {
       Fixture fixture = installAuthoringWorkspace(root);
-      String other = "runs/other-capture/screenshots/other.png";
-      fixture.workspace().replaceAtomic(other, PNG);
-      ArtifactRef ref = screenshot(fixture.workspace(), other);
-      Map<String, Object> provenance = parseObject(
-         WebFixtures.read(fixture.workspace(), CAPTURE_PROVENANCE));
-      provenance.put("screenshots", List.of(artifactMap(ref)));
-      fixture.workspace().replaceAtomic(CAPTURE_PROVENANCE, pretty(provenance));
-      return fixture.context();
+      return withDriverSession(fixture.context(), FakeWebDriverSession.foreignScreenshot());
+   }
+
+   public static AuthoringContext captureWithThrowingReset(Path root) {
+      Fixture fixture = installAuthoringWorkspace(root);
+      return withDriverSession(fixture.context(), FakeWebDriverSession.throwingReset());
+   }
+
+   public static AuthoringContext captureWithDynamicPage(Path root) {
+      Fixture fixture = installAuthoringWorkspace(root);
+      return withDriverSession(fixture.context(), FakeWebDriverSession.dynamicPage());
+   }
+
+   /** A context whose ChannelContext claims a driver session; it must be ignored. */
+   public static AuthoringContext contextWithInjectedSession(Path root,
+                                                             WebDriverSession injected) {
+      Fixture fixture = installAuthoringWorkspace(root);
+      ChannelContext channel = ChannelContext.of(
+         Map.of("driverSession", injected), Map.of(), Set.of(), List.of());
+      AuthoringContext context = new AuthoringContext(fixture.workspace(), fixture.approval(),
+         fixture.context().selectedCaseIds(), fixture.policy(), fixture.context().testCase(),
+         fixture.context().approvedCaseDigest(), channel);
+      SESSIONS.put(context, null);
+      return context;
    }
 
    // ---- saved check and run evidence fixtures ----
@@ -594,7 +631,15 @@ public final class WebFixtures {
    public static RecordingAuthoringAdapter recordingAdapter(Workspace workspace,
                                                             String approvedDigest) {
       return new RecordingAuthoringAdapter(workspace, FLOW_ID, CASE_ID, approvedDigest, PAGE_URL,
-         defaultPolicy(), new RunStoreRecordingCatalog(workspace, PAGE_URL, defaultPolicy()));
+         defaultPolicy(), new RunStoreRecordingCatalog(workspace, FLOW_ID, CASE_ID, approvedDigest,
+            PAGE_URL, defaultPolicy()));
+   }
+
+   public static RecordingAuthoringAdapter recordingAdapter(Workspace workspace, String flowId,
+                                                            String caseId, String approvedDigest) {
+      return new RecordingAuthoringAdapter(workspace, flowId, caseId, approvedDigest, PAGE_URL,
+         defaultPolicy(), new RunStoreRecordingCatalog(workspace, flowId, caseId, approvedDigest,
+            PAGE_URL, defaultPolicy()));
    }
 
    private static void writeTranscript(Workspace workspace, String runId, String transcript) {
@@ -612,9 +657,9 @@ public final class WebFixtures {
       meta.put("approvedCaseDigest", approvedDigest);
       meta.put("kind", "record");
       meta.put("mode", "live");
-      meta.put("status", "completed");
+      // A real Recording.stop marker is written while the parent live run is still running.
+      meta.put("status", "running");
       meta.put("startedMs", 1L);
-      meta.put("finishedMs", 2L);
       meta.put("provider", "cdp");
       meta.put("target", target);
       meta.put("startUrl", target);
@@ -625,6 +670,7 @@ public final class WebFixtures {
    private static void writeRecordingCatalog(Workspace workspace, String runId, String provider,
                                              String startUrl) {
       byte[] transcript = read(workspace, "runs/" + runId + "/transcript.jsonl");
+      byte[] meta = read(workspace, "runs/" + runId + "/meta.json");
       int replayable = 0;
       for (String line : new String(transcript, StandardCharsets.UTF_8).split("\\R")) {
          if (line.isBlank() || !line.contains("\"human_action\"")) {
@@ -636,12 +682,18 @@ public final class WebFixtures {
       catalog.put("schema", RunStoreRecordingCatalog.CATALOG_SCHEMA);
       catalog.put("producer", RunStoreRecordingCatalog.CATALOG_PRODUCER);
       catalog.put("runId", runId);
-      catalog.put("status", "completed");
+      catalog.put("status", RunStoreRecordingCatalog.STATUS_STOPPED);
+      catalog.put("recordingStatus", RunStoreRecordingCatalog.STATUS_STOPPED);
+      catalog.put("stoppedMs", 2L);
+      catalog.put("flowId", FLOW_ID);
+      catalog.put("caseId", CASE_ID);
+      catalog.put("approvedCaseDigest", AutomationManifest.caseDigest(approvedCase()));
       catalog.put("provider", provider);
       catalog.put("startUrl", startUrl);
       catalog.put("replayableActions", replayable);
       catalog.put("transcript", Map.of("sha256", Sha256.a(transcript), "size",
          (long) transcript.length));
+      catalog.put("meta", Map.of("sha256", Sha256.a(meta), "size", (long) meta.length));
       workspace.replaceAtomic("runs/" + runId + "/recording-catalog.json", pretty(catalog));
    }
 

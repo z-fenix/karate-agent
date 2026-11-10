@@ -22,7 +22,7 @@ import java.util.Map;
  * interface as the production {@link BotWebDriverSession}, so the channel exercises the real
  * Check.run replay path without an external browser.
  */
-final class FakeWebDriverSession implements WebDriverSession {
+class FakeWebDriverSession implements WebDriverSession {
 
    private static final byte[] PNG = java.util.Base64.getDecoder().decode(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
@@ -36,8 +36,13 @@ final class FakeWebDriverSession implements WebDriverSession {
    private final String provider;
    private final boolean png;
    private boolean escapeScreenshot;
+   private boolean foreignScreenshot;
+   private boolean resetThrows;
    private String currentUrl = "about:blank";
    private boolean resetCalled;
+   private String resetFailure = "";
+   int domReads;
+   int detailVersion;
 
    FakeWebDriverSession(String target, String dom, Map<String, String> locators,
                         Map<String, String> elementTexts, Map<String, String> actualTexts,
@@ -65,6 +70,44 @@ final class FakeWebDriverSession implements WebDriverSession {
          WebFixtures.defaultTexts(), true, "cdp");
       session.escapeScreenshot = true;
       return session;
+   }
+
+   static FakeWebDriverSession foreignScreenshot() {
+      FakeWebDriverSession session = new FakeWebDriverSession(WebFixtures.PAGE_URL,
+         WebFixtures.defaultDom(), WebFixtures.defaultLocators(), WebFixtures.defaultTexts(),
+         WebFixtures.defaultTexts(), true, "cdp");
+      session.foreignScreenshot = true;
+      return session;
+   }
+
+   static FakeWebDriverSession throwingReset() {
+      FakeWebDriverSession session = valid();
+      session.resetThrows = true;
+      return session;
+   }
+
+   /** A dynamic page whose DOM/text change between reads; capture must happen exactly once. */
+   static FakeWebDriverSession dynamicPage() {
+      return new FakeWebDriverSession(WebFixtures.PAGE_URL,
+         WebFixtures.defaultDom(), WebFixtures.defaultLocators(), WebFixtures.defaultTexts(),
+         WebFixtures.defaultTexts(), true, "cdp") {
+         @Override
+         public String dom() {
+            this.domReads++;
+            this.detailVersion++;
+            return WebFixtures.defaultDom().replace(">Paid<", ">Paid-v" + this.detailVersion + "<");
+         }
+
+         @Override
+         public String text(String locator) {
+            String value = super.text(locator);
+            return WebFixtures.LOCATOR_1.equals(locator) ? "Paid-v" + this.detailVersion : value;
+         }
+      };
+   }
+
+   int domReads() {
+      return domReads;
    }
 
    static FakeWebDriverSession nonPng() {
@@ -130,6 +173,7 @@ final class FakeWebDriverSession implements WebDriverSession {
 
    @Override
    public String dom() {
+      domReads++;
       return dom;
    }
 
@@ -170,16 +214,24 @@ final class FakeWebDriverSession implements WebDriverSession {
 
    @Override
    public ArtifactRef screenshot(Workspace workspace, String relative, String title) {
-      String path = escapeScreenshot ? "../escape.png" : relative;
-      workspace.replaceAtomic(relative, png ? PNG
-         : "not an image".getBytes(StandardCharsets.UTF_8));
-      byte[] bytes = read(workspace, relative);
+      String path = escapeScreenshot ? "../escape.png"
+         : foreignScreenshot ? "runs/other-capture/screenshots/other.png" : relative;
+      workspace.replaceAtomic(foreignScreenshot
+         ? "runs/other-capture/screenshots/other.png" : relative,
+         png ? PNG : "not an image".getBytes(StandardCharsets.UTF_8));
+      byte[] bytes = read(workspace, foreignScreenshot
+         ? "runs/other-capture/screenshots/other.png" : relative);
       return new ArtifactRef(path, Sha256.a(bytes), bytes.length);
    }
 
    @Override
    public boolean resetCalled() {
       return resetCalled;
+   }
+
+   @Override
+   public String resetFailure() {
+      return resetFailure;
    }
 
    @Override
@@ -200,6 +252,12 @@ final class FakeWebDriverSession implements WebDriverSession {
          case "text" -> (JavaInvokable) args -> text(string(args, 0));
          case "screenshot" -> (JavaInvokable) args -> Map.of("captured", true);
          case "reset" -> (JavaInvokable) args -> {
+            resetCalled = false;
+            resetFailure = "";
+            if (resetThrows) {
+               resetFailure = "reset failed";
+               throw new IllegalStateException(resetFailure);
+            }
             resetCalled = true;
             currentUrl = "about:blank";
             return Map.of("url", currentUrl);

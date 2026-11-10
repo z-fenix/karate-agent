@@ -87,6 +87,7 @@ public final class TestFlowService {
    private final Path projectRoot;
    private final TestFlowStageExecutor stageExecutor;
    private final ApprovalService approvals;
+   private final io.karatelabs.ext.testflow.automation.web.WebAuthoringService webAuthoring;
 
    public TestFlowService(Path projectRoot) {
       this(projectRoot, new TestFlowStageRunner());
@@ -101,6 +102,8 @@ public final class TestFlowService {
       this.projectRoot = absolute;
       this.stageExecutor = Objects.requireNonNull(stageExecutor, "stageExecutor");
       this.approvals = new ApprovalService(projectRoot);
+      this.webAuthoring =
+         new io.karatelabs.ext.testflow.automation.web.WebAuthoringService(absolute);
    }
 
    public static TestFlowService at(Path projectRoot) {
@@ -113,6 +116,19 @@ public final class TestFlowService {
 
    public Path projectRoot() {
       return projectRoot;
+   }
+
+   /**
+    * Normal post-T authoring entry: in the persisted AUTHORING state, opens the channel-owned
+    * desktop driver, wires the restricted {@code Web} extension, and authors every selected
+    * approved desktop-Web case with the approved-case-driven canonical generator. It exposes no
+    * generic {@code web}/{@code browser} script binding and never accepts caller-supplied driver
+    * evidence.
+    */
+   public io.karatelabs.ext.testflow.automation.web.WebAuthoringService.Summary authorWeb(
+      String flowId) {
+      validateFlowId(flowId);
+      return webAuthoring.author(flowId);
    }
 
    /**

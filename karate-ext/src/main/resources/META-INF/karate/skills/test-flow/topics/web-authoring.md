@@ -21,36 +21,42 @@ Before writing or running anything:
 ### 1. Recording-backed authoring
 
 Use the recording path only when a real, current, replayable recording exists and is bound to the
-approved case and policy. The recording must be a persisted harness run with a completed
-`meta.json` (`runId`, flow, case, approved definition digest, exact target, desktop provider and
-finished time) and a transcript whose exact bytes, replayable-action count and stable locators
-match. The recording flow writes `runs/<id>/recording-catalog.json` after a successful stop; the
-channel-owned `RunStoreRecordingCatalog` accepts only a completed run whose marker, harness
-`meta.json`, transcript bytes and replayable-action count agree, with every URL inside the approved
-policy. There is no public self-binding seam; `RecordingAuthoringAdapter.canAuthor` accepts only
-the catalog result. **Live recording authoring still fails before `Harness.author` when no completed
-trusted recording exists**, creating no harness run or artifact.
+approved flow, approved case, approved definition digest and policy. The recording must be a stopped
+recording in the reserved product run store: the recording flow writes
+`runs/<id>/recording-catalog.json` when the recording itself stops (the parent live run may still be
+running), binding `flowId`, `caseId`, `approvedCaseDigest`, `target`, desktop `provider`, the exact
+transcript/meta SHA-256 and sizes, and the replayable-action count. The channel-owned
+`RunStoreRecordingCatalog` accepts only that stopped marker whose harness `meta.json` and transcript
+bytes agree and whose every URL stays inside the approved policy. There is no public self-binding
+seam; `RecordingAuthoringAdapter.canAuthor` requires the exact flow/case/digest binding.
 **Never fabricate** a recording id, transcript or binding, never reuse a stale recording, and never
-substitute a static prototype or markup for a recording. A failed/unchanged harness result or a
-pre-existing check is refused, and staged harness output stays inside the flow workspace.
+substitute a static prototype or markup for a recording. Validated recording actions feed the same
+approved-case-driven canonical generator: `Harness.author` is optional and must never invent source
+or oracles. A pre-existing check is refused, and any explicitly staged harness output stays inside
+the flow workspace and is restored on failure.
 
 ### 2. Direct approved-design authoring
 
-With no recording, use direct approved-design → Robot/bot authoring through the production
-`new WebBrowserChannel(bot)` entry point: the channel drives the existing BotDriver/Robot session,
-obtains the **real DOM**, reached URL, stable locators and PNG screenshots itself, then writes a
-deterministic `checks/*.js` Karate Web check and replays it through the real restricted
-`Check.run` stage with a clean reset. Static prototype images and markup are **not proof** of a
-real page, its navigation or its locators — a prototype button or a guessed URL is not executable
-evidence. Do not force a prototype into a fake recording, and do not use `markup` or
-`app-authoring` as a substitute for a Web test. A caller-authored DOM/text/provenance map is never
-accepted.
+With no recording, use direct approved-design → Robot/bot authoring through the normal post-T
+authoring service (`TestFlowService.authorWeb(flowId)` / `WebAuthoringService`), which opens and owns
+the desktop Robot `Bot` and wires the restricted `Web` extension to the same channel-owned session.
+The channel drives the existing BotDriver/Robot session, obtains the **real DOM** and value text with
+the driver's own `bot.text(locator)` API (value-only regions never appear in `look()`), reached URL,
+stable locators and PNG screenshots itself, then writes a deterministic `checks/*.js` Karate Web
+check and replays it through the real restricted `Check.run` stage with a clean reset. Static
+prototype images and markup are **not proof** of a real page, its navigation or its locators, and
+are not executable evidence. Do not force a prototype into a fake recording, and do not use
+`markup` or `app-authoring` as a substitute for a real desktop Web test in `checks/`. A
+caller-authored DOM/text/provenance map or a `driverSession` in `ChannelContext` is never accepted;
+the channel-owned constructor session is authoritative.
 
 The approved canonical case is the only source of business expectations (assertion ids and exact
-expected values). The real page supplies navigation evidence, stable locators, observed text and
-screenshots. If a stable locator does not exist for an approved assertion, mark the case
-`automation.candidate=blocked` with the reason; never guess a locator and never replace it with
-markup. Prefer durable `#id` or `[data-testid=...]`/`[name=...]` locators.
+expected values). Pin each assertion's stable locator in the approved plan, for example
+`ASSERT-001 text "Paid" at "#order-status"`; locator identity is independent of the expected text,
+so a consistent product-red page still has a stable element. The real page supplies navigation
+evidence, observed text and screenshots. If a stable locator does not exist for an approved
+assertion, mark the case `automation.candidate=blocked` with the reason; never guess a locator and
+never replace it with markup. Prefer durable `#id` or `[data-testid=...]`/`[name=...]` locators.
 
 ## A step or locator is not an assertion
 
@@ -81,12 +87,18 @@ assertion evidence and real screenshots are saved with the run; `Robot.step` onl
   artifact (including the evidence JSON itself) is read back and compared. Every staged harness
   path is resolved through the flow workspace, so symlink escapes are rejected and any changed
   pre-existing check is restored on failure.
-- Authoring evaluates the approved assertions against the **captured driver DOM** and records
-  expected/actual observations as captured, simulated evidence: `origin=captured-dom`,
-  `terminalStatus=captured`, `settled=false`, `cleanReset=false`, `simulated=true` and empty
-  executed units. Authoring does **not** claim a clean-reset Robot/Check run; genuine clean-reset
-  replay is unavailable at this stage and Task 4 owns final-source run validation. Never mark a
-  captured evaluation as settled/executed proof.
+- The page is captured once under the flow lock and the exact same source/evidence is reused for
+  review and publication. Publication requires actual clean-reset Check replay evidence: the driver
+  reset must have returned successfully (a reset exception is recorded and blocks publication), at
+  least one approved assertion must have executed, and navigation must have reached the approved
+  target. A failed reset can never publish or report `cleanReset=true` or a passed terminal state.
+  Authoring evidence records the real executed expected/actual assertion outcomes and keeps
+  `automationStatus=implemented`, `technicalValidation=not-validated`; Task 4 owns final-source
+  technical validation and the product-red/automation-defect classification. Never mark a captured
+  or simulated evaluation as settled/executed proof.
+- Screenshot paths returned by the driver are normalized and containment-checked under the exact
+  capture run's `runs/<captureRunId>/screenshots/`; a path from another run, a traversal, a
+  non-PNG or a digest/size mismatch is rejected.
 - Saved checks use only the restricted `bot`, `Robot.step`, `match` and `bot.screenshot` bindings;
   a check must not call `Robot.success`/`Robot.failure`, `Harness`, shell or network tools.
 - Authoring leaves `automationStatus=implemented` and `technicalValidation=not-validated`. It never

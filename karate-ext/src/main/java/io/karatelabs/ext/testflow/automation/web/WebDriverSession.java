@@ -36,7 +36,13 @@ public interface WebDriverSession extends SimpleObject {
 
    ArtifactRef screenshot(Workspace workspace, String relative, String title);
 
+   /** True only after the driver's reset returned successfully. */
    boolean resetCalled();
+
+   /** The reset failure message, or an empty string when the last reset succeeded. */
+   default String resetFailure() {
+      return "";
+   }
 
    void close();
 }
