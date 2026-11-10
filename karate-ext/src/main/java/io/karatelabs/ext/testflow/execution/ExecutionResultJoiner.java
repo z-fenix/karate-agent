@@ -89,6 +89,9 @@ public final class ExecutionResultJoiner {
       String classification = history.formalFailureClassifications().get(latest.runId());
       List<String> verification = verification(latest, history);
       issues.addAll(verification);
+      if (history.requiredAssertionIds().isEmpty()) {
+         issues.add("required.assertion.mapping");
+      }
       if (!qualifier.isEmpty()) {
          return result(history, CaseExecutionResult.PENDING, RunEvidence.STATUS_FAILED, qualifier,
             latest, classification == null ? "" : classification, false, scenarios, steps,
@@ -133,6 +136,12 @@ public final class ExecutionResultJoiner {
       int uniqueCases = history.uniqueCaseCount() > 0 ? history.uniqueCaseCount()
          : (history.neverSelected() || history.dependencySkipped() ? 0 : 1);
       List<String> issues = new ArrayList<>();
+      for (RunEvidence evidence : history.formalRuns()) {
+         if (evidence.runId().isBlank()) {
+            issues.add("runId.missing");
+            break;
+         }
+      }
       String execution;
       String raw;
       if (history.dependencySkipped()) {
@@ -168,7 +177,8 @@ public final class ExecutionResultJoiner {
    }
 
    private static boolean terminal(RunEvidence evidence) {
-      return evidence.settled() && !evidence.dryRun() && !evidence.simulated()
+      return !evidence.runId().isBlank()
+         && evidence.settled() && !evidence.dryRun() && !evidence.simulated()
          && (RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus())
             || RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus()));
    }
@@ -338,6 +348,9 @@ public final class ExecutionResultJoiner {
    private static boolean hasFailedApprovedAssertion(RunEvidence evidence,
                                                       List<String> requiredAssertionIds) {
       Set<String> required = new LinkedHashSet<>(requiredAssertionIds);
+      if (required.isEmpty()) {
+         return false;
+      }
       for (RunEvidence.AssertionOutcome outcome : evidence.assertions()) {
          if (!outcome.actualAssertion()
             || !RunEvidence.STATUS_FAILED.equals(outcome.status())) {
@@ -350,13 +363,12 @@ public final class ExecutionResultJoiner {
          if (outcome.expected().equals(outcome.actual())) {
             continue;
          }
-         if (required.isEmpty() || required.contains(outcome.assertionId())) {
+         if (required.contains(outcome.assertionId())) {
             return true;
          }
       }
       return false;
    }
-
    private static Map<String, List<RunEvidence.AssertionOutcome>> byAssertion(
       RunEvidence evidence) {
       Map<String, List<RunEvidence.AssertionOutcome>> byId = new LinkedHashMap<>();

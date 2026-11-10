@@ -344,6 +344,25 @@ public class FormalExecutionServiceTest {
    }
 
    @Test
+   public void linkerCannotObserveBlankEvidenceRunId() {
+      AutomationManifest manifest = AutomationFixtures.valid();
+      ExecutionEvidenceLinker linker = new ExecutionEvidenceLinker();
+      RunRecord record = RunFixtures.terminalFormalGreen();
+      RunEvidence green = RunFixtures.formalGreen();
+      RunEvidence blank = new RunEvidence(RunEvidence.SCHEMA, "", green.origin(), green.mode(),
+         green.terminalStatus(), green.settled(), green.dryRun(), green.modelInvoked(),
+         green.cleanReset(), green.simulated(), green.sourceDigest(), green.approvedCaseDigest(),
+         green.target(), green.selectedUnits(), green.executedUnits(), green.assertions(),
+         green.artifacts(), green.attributes());
+
+      ExecutionEvidenceLinker.Linked linked = linker.link(workspace, manifest.caseId(), record,
+         blank, manifest.approvedCaseDigest(), manifest.sourceDigest());
+
+      assertFalse(linked.observed());
+      assertTrue(linked.issues().stream().anyMatch(issue -> issue.contains("runId")));
+   }
+
+   @Test
    public void unobservedFormalGreenIsLinkedButCannotBecomeBusinessPass() throws Exception {
       AutomationManifest manifest = installEligible(caseOne, true);
       RunEvidence unobserved = RunFixtures.unobservedFormalGreenFor(manifest, "formal-unobserved");

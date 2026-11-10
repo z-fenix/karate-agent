@@ -169,6 +169,23 @@ public class ExecutionResultJoinerTest {
    }
 
    @Test
+   public void blankRunIdCannotPass() {
+      CaseExecutionResult result = joiner.join(CaseHistoryFixtures.blankRunId());
+      assertEquals(CaseExecutionResult.PENDING, result.executionResult());
+      assertTrue(result.issues().stream().anyMatch(issue -> issue.contains("runId")));
+   }
+
+   @Test
+   public void productRedWithoutApprovedAssertionMappingStaysPending() {
+      CaseExecutionResult result = joiner.join(
+         CaseHistoryFixtures.productRedWithoutApprovedAssertions());
+      assertEquals(CaseExecutionResult.PENDING, result.executionResult());
+      assertEquals(RunEvidence.STATUS_FAILED, result.rawStatus());
+      assertTrue(result.issues().stream().anyMatch(issue -> issue.contains("required.assertion")
+         || issue.contains("product-red")));
+   }
+
+   @Test
    public void scenarioStepAndUniqueCaseCountsStaySeparate() {
       CaseExecutionResult result = joiner.join(CaseHistoryFixtures.withCounts(2, 5, 1));
       assertEquals(2, result.scenarioCount());

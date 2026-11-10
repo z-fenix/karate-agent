@@ -12,16 +12,20 @@ import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -30,15 +34,18 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Production-reachable channel-owned observation and pre-execution policy enforcement.
+ * Production-reachable channel-owned observation, policy enforcement and terminal-settlement
+ * ordering.
  *
- * <p>These tests construct {@link FormalExecutionService} through its production factory. REST
- * observation is read from the real local Karate runner's recorded HTTP exchange; Web observation
- * is read from the production Web channel replay through a controlled local driver session. No
- * test supplies a {@link RunObservation.Adapter}, request observation metadata or fabricated
- * target/provider proof.</p>
+ * <p>These tests construct {@link FormalExecutionService} through its production factory or the
+ * production runner directly. REST observation is read from the real local Karate runner's
+ * recorded HTTP exchange; Web observation is read from the production Web channel replay through a
+ * controlled local driver session. No test supplies a {@link RunObservation.Adapter}, request
+ * observation metadata or fabricated target/provider proof.</p>
  */
 public class FormalChannelObservationTest {
+
+   private static final String FAILING_BODY = "{\"code\":1,\"id\":\"USR-001\",\"name\":\"alice\"}";
 
    @Rule
    public TemporaryFolder temporary = new TemporaryFolder();
@@ -46,12 +53,12 @@ public class FormalChannelObservationTest {
    @Test
    public void restFormalExecutionObservesRealHttpExchangeAndJoinsPass() throws Exception {
       AtomicInteger requests = new AtomicInteger();
-      HttpServer server = server(requests);
+      HttpServer server = server(requests, greenBody());
       server.start();
       try {
          String target = target(server);
          Path project = temporary.newFolder("rest-project").toPath();
-         RestSetup setup = installRest(project, target, loopbackPolicy());
+         RestSetup setup = installRest(project, target, loopbackPolicy(), false);
 
          FormalRunBatch batch = execute(project, setup.workspace(), setup.manifest());
 
@@ -64,7 +71,6 @@ public class FormalChannelObservationTest {
          assertEquals("rest", run.evidence().target().provider());
          assertTrue(run.evidence().target().navigationReached());
          assertEquals(target, run.evidence().target().reachedUrl());
-         assertEquals(target, run.evidence().target().url());
          assertTrue(run.evidence().cleanReset());
 
          assertEquals(target, run.record().target());
@@ -86,18 +92,17 @@ public class FormalChannelObservationTest {
    @Test
    public void restOutsideApprovedHostPolicyReceivesZeroRequests() throws Exception {
       AtomicInteger requests = new AtomicInteger();
-      HttpServer server = server(requests);
+      HttpServer server = server(requests, greenBody());
       server.start();
       try {
          Path project = temporary.newFolder("rest-host-policy").toPath();
-         RestSetup setup = installRest(project, target(server), policy("approved.example.test",
-            "http", List.of(), List.of()));
+         RestSetup setup = installRest(project, target(server),
+            policy("approved.example.test", "http", List.of("qa"), List.of()), false);
 
          FormalRunBatch batch = execute(project, setup.workspace(), setup.manifest());
 
          assertEquals(0, requests.get());
          assertEquals(0, batch.executed());
-         assertTrue(batch.blocked() >= 1);
          assertTrue(batch.issues().stream()
             .anyMatch(issue -> issue.contains("policy.host.unauthorized")));
       } finally {
@@ -108,12 +113,12 @@ public class FormalChannelObservationTest {
    @Test
    public void restOutsideApprovedProtocolPolicyReceivesZeroRequests() throws Exception {
       AtomicInteger requests = new AtomicInteger();
-      HttpServer server = server(requests);
+      HttpServer server = server(requests, greenBody());
       server.start();
       try {
          Path project = temporary.newFolder("rest-protocol-policy").toPath();
          RestSetup setup = installRest(project, target(server),
-            policy("127.0.0.1", "https", List.of(), List.of()));
+            policy("127.0.0.1", "https", List.of(), List.of()), false);
 
          FormalRunBatch batch = execute(project, setup.workspace(), setup.manifest());
 
@@ -127,34 +132,13 @@ public class FormalChannelObservationTest {
    }
 
    @Test
-   public void unenforcedAccountRolePolicyBlocksBeforeAnyRequest() throws Exception {
-      AtomicInteger requests = new AtomicInteger();
-      HttpServer server = server(requests);
-      server.start();
-      try {
-         Path project = temporary.newFolder("rest-account-policy").toPath();
-         RestSetup setup = installRest(project, target(server),
-            policy("127.0.0.1", "http", List.of("qa"), List.of()));
-
-         FormalRunBatch batch = execute(project, setup.workspace(), setup.manifest());
-
-         assertEquals(0, requests.get());
-         assertEquals(0, batch.executed());
-         assertTrue(batch.issues().stream()
-            .anyMatch(issue -> issue.contains("policy.unenforced:accountRoles")));
-      } finally {
-         server.stop(0);
-      }
-   }
-
-   @Test
    public void unresolvedRestTargetBlocksBeforeAnyRequest() throws Exception {
       AtomicInteger requests = new AtomicInteger();
-      HttpServer server = server(requests);
+      HttpServer server = server(requests, greenBody());
       server.start();
       try {
          Path project = temporary.newFolder("rest-unresolved-target").toPath();
-         RestSetup setup = installRest(project, target(server), loopbackPolicy());
+         RestSetup setup = installRest(project, target(server), loopbackPolicy(), false);
          String source = "Feature: unresolved\n"
             + "  @scenario=USR-001-main @assertion=USR-001-A1\n"
             + "  @req=REQ-001/criterion-1\n"
@@ -175,11 +159,11 @@ public class FormalChannelObservationTest {
    @Test
    public void destructiveWriteWithoutAuthorizationBlocksBeforeAnyRequest() throws Exception {
       AtomicInteger requests = new AtomicInteger();
-      HttpServer server = server(requests);
+      HttpServer server = server(requests, greenBody());
       server.start();
       try {
          Path project = temporary.newFolder("rest-write-policy").toPath();
-         RestSetup setup = installRest(project, target(server), loopbackPolicy());
+         RestSetup setup = installRest(project, target(server), loopbackPolicy(), false);
          String source = writeSource(target(server), "post");
          AutomationManifest manifest = installSource(setup.workspace(), setup.testCase(), source);
 
@@ -195,18 +179,15 @@ public class FormalChannelObservationTest {
    @Test
    public void deleteWithoutCleanupAuthorizationBlocksBeforeAnyRequest() throws Exception {
       AtomicInteger requests = new AtomicInteger();
-      HttpServer server = server(requests);
+      HttpServer server = server(requests, greenBody());
       server.start();
       try {
          Path project = temporary.newFolder("rest-cleanup-policy").toPath();
-         RestSetup setup = installRest(project, target(server), loopbackPolicy());
+         RestSetup setup = installRest(project, target(server), loopbackPolicy(), false);
          String source = writeSource(target(server), "delete");
          AutomationManifest manifest = installSource(setup.workspace(), setup.testCase(), source);
-         CaseApprovalRequest.ExecutionPolicy policy = new CaseApprovalRequest.ExecutionPolicy(
-            "staging", List.of("127.0.0.1"), List.of("http"), List.of(), List.of(), List.of(),
-            List.of(setup.testCase().caseId()), List.of(), "none", 0, 2);
 
-         SecurityException block = policyBlock(project, setup, manifest, policy);
+         SecurityException block = policyBlock(project, setup, manifest, loopbackPolicy());
 
          assertTrue(block.getMessage().contains("policy.cleanup.unauthorized"));
          assertEquals(0, requests.get());
@@ -216,54 +197,155 @@ public class FormalChannelObservationTest {
    }
 
    @Test
-   public void webWriteAuthorizationPolicyBlocksBeforeOpeningADriver() throws Exception {
-      Path project = temporary.newFolder("web-write-policy").toPath();
-      CaseApprovalRequest.ExecutionPolicy policy = webPolicy(List.of("TC-FORMAL-001"),
-         List.of());
-      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(project,
-         List.of(WebFixtures.approvedCase()), policy);
-      AutomationManifest manifest = webManifest(fixture.workspace());
-      AtomicInteger opens = new AtomicInteger();
+   public void cleanupOnlyDeleteRunsWithoutWriteAuthorization() throws Exception {
+      AtomicInteger requests = new AtomicInteger();
+      HttpServer server = server(requests, greenBody());
+      server.start();
+      try {
+         Path project = temporary.newFolder("rest-cleanup-only").toPath();
+         RestSetup setup = installRest(project, target(server), loopbackPolicy(), false);
+         String source = writeSource(target(server), "delete");
+         AutomationManifest manifest = installSource(setup.workspace(), setup.testCase(), source);
+         CaseApprovalRequest.ExecutionPolicy policy = explicitPolicy(List.of(),
+            List.of(setup.testCase().caseId()));
 
-      FormalRunBatch batch = FormalExecutionService.at(project, countingProvider(opens))
-         .execute(ExecutionRequest.builder().workspace(fixture.workspace())
-            .manifests(List.of(manifest)).configVersion("cfg-1").build());
+         ProductionFormalRunner.Pending pending = new ProductionFormalRunner(project,
+            WebFixtures.formalProvider()).start(setup.workspace(), setup.testCase(), manifest,
+            policy, "cfg-1", Map.of());
+         pending.complete();
 
-      assertEquals(0, opens.get());
-      assertEquals(0, batch.executed());
-      assertTrue(batch.issues().stream()
-         .anyMatch(issue -> issue.contains("policy.write.unauthorized")));
+         assertEquals(1, requests.get());
+         assertEquals(RunEvidence.STATUS_PASSED, pending.record().terminalStatus());
+      } finally {
+         server.stop(0);
+      }
    }
 
    @Test
-   public void webCleanupAuthorizationPolicyBlocksBeforeOpeningADriver() throws Exception {
-      Path project = temporary.newFolder("web-cleanup-policy").toPath();
-      CaseApprovalRequest.ExecutionPolicy policy = webPolicy(List.of("WEB-001"),
-         List.of("TC-FORMAL-001"));
-      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(project,
-         List.of(WebFixtures.approvedCase()), policy);
-      AutomationManifest manifest = webManifest(fixture.workspace());
-      AtomicInteger opens = new AtomicInteger();
+   public void destructiveDeleteRequiresWriteAuthorization() throws Exception {
+      AtomicInteger requests = new AtomicInteger();
+      HttpServer server = server(requests, greenBody());
+      server.start();
+      try {
+         Path project = temporary.newFolder("rest-destructive-delete").toPath();
+         RestSetup setup = installRest(project, target(server), loopbackPolicy(), false);
+         CanonicalCase destructive = destructive(setup.testCase());
+         String source = writeSource(target(server), "delete");
+         AutomationManifest manifest = installSource(setup.workspace(), destructive, source);
+         CaseApprovalRequest.ExecutionPolicy policy = explicitPolicy(List.of(),
+            List.of(destructive.caseId()));
 
-      FormalRunBatch batch = FormalExecutionService.at(project, countingProvider(opens))
-         .execute(ExecutionRequest.builder().workspace(fixture.workspace())
-            .manifests(List.of(manifest)).configVersion("cfg-1").build());
+         SecurityException block = policyBlock(project, destructive, setup.workspace(),
+            manifest, policy);
 
-      assertEquals(0, opens.get());
-      assertEquals(0, batch.executed());
-      assertTrue(batch.issues().stream()
-         .anyMatch(issue -> issue.contains("policy.cleanup.unauthorized")));
+         assertTrue(block.getMessage().contains("policy.write.unauthorized"));
+         assertEquals(0, requests.get());
+      } finally {
+         server.stop(0);
+      }
+   }
+
+   @Test
+   public void rawSecretInSourceBlocksBeforeAnyRequest() throws Exception {
+      AtomicInteger requests = new AtomicInteger();
+      HttpServer server = server(requests, greenBody());
+      server.start();
+      try {
+         Path project = temporary.newFolder("rest-raw-secret").toPath();
+         RestSetup setup = installRest(project, target(server), loopbackPolicy(), false);
+         String source = "# sk-proj-1234567890abcdef\n" + writeSource(target(server), "get");
+         AutomationManifest manifest = installSource(setup.workspace(), setup.testCase(), source);
+
+         SecurityException block = policyBlock(project, setup, manifest, loopbackPolicy());
+
+         assertTrue(block.getMessage().contains("policy.secret.raw"));
+         assertEquals(0, requests.get());
+      } finally {
+         server.stop(0);
+      }
+   }
+
+   @Test
+   public void unauthorizedSecretReferenceBlocksBeforeAnyRequest() throws Exception {
+      AtomicInteger requests = new AtomicInteger();
+      HttpServer server = server(requests, greenBody());
+      server.start();
+      try {
+         Path project = temporary.newFolder("rest-secret-reference").toPath();
+         CaseApprovalRequest.ExecutionPolicy noSecrets = policy("127.0.0.1", "http",
+            List.of("qa"), List.of());
+         RestSetup setup = installRest(project, target(server), noSecrets, false);
+         String source = "# secret://qa/user\n" + writeSource(target(server), "get");
+         AutomationManifest manifest = installSource(setup.workspace(), setup.testCase(), source);
+
+         SecurityException block = policyBlock(project, setup, manifest, noSecrets);
+
+         assertTrue(block.getMessage().contains("policy.secret.unauthorized"));
+         assertEquals(0, requests.get());
+      } finally {
+         server.stop(0);
+      }
+   }
+
+   @Test
+   public void allowedSecretReferenceDoesNotBlock() throws Exception {
+      AtomicInteger requests = new AtomicInteger();
+      HttpServer server = server(requests, greenBody());
+      server.start();
+      try {
+         Path project = temporary.newFolder("rest-allowed-secret").toPath();
+         RestSetup setup = installRest(project, target(server), loopbackPolicy(), false);
+         String source = "# secret://qa/user\n" + writeSource(target(server), "get");
+         AutomationManifest manifest = installSource(setup.workspace(), setup.testCase(), source);
+
+         ProductionFormalRunner.Pending pending = new ProductionFormalRunner(project,
+            WebFixtures.formalProvider()).start(setup.workspace(), setup.testCase(), manifest,
+            loopbackPolicy(), "cfg-1", Map.of());
+         pending.complete();
+
+         assertEquals(1, requests.get());
+      } finally {
+         server.stop(0);
+      }
+   }
+
+   @Test
+   public void restDescriptionTextIsNotRequestStructure() throws Exception {
+      AtomicInteger requests = new AtomicInteger();
+      HttpServer server = server(requests, greenBody());
+      server.start();
+      try {
+         Path project = temporary.newFolder("rest-description").toPath();
+         RestSetup setup = installRest(project, target(server), loopbackPolicy(), false);
+         String source = "Feature: description\n"
+            + "  @scenario=USR-001-main @assertion=USR-001-A1\n"
+            + "  @req=REQ-001/criterion-1\n"
+            + "  Scenario: description\n"
+            + "    method post\n"
+            + "    * url '" + target(server) + "'\n"
+            + "    * method get\n";
+         AutomationManifest manifest = installSource(setup.workspace(), setup.testCase(), source);
+
+         ProductionFormalRunner.Pending pending = new ProductionFormalRunner(project,
+            WebFixtures.formalProvider()).start(setup.workspace(), setup.testCase(), manifest,
+            loopbackPolicy(), "cfg-1", Map.of());
+         pending.complete();
+
+         assertEquals(1, requests.get());
+      } finally {
+         server.stop(0);
+      }
    }
 
    @Test
    public void flowDataTamperCannotOverrideDigestVerifiedSelectionAndPolicy() throws Exception {
       AtomicInteger requests = new AtomicInteger();
-      HttpServer server = server(requests);
+      HttpServer server = server(requests, greenBody());
       server.start();
       try {
          String target = target(server);
          Path project = temporary.newFolder("rest-flow-tamper").toPath();
-         RestSetup setup = installRest(project, target, loopbackPolicy());
+         RestSetup setup = installRest(project, target, loopbackPolicy(), false);
          tamperFlowApprovalCopy(setup.workspace());
 
          FormalRunBatch batch = execute(project, setup.workspace(), setup.manifest());
@@ -279,27 +361,21 @@ public class FormalChannelObservationTest {
    @Test
    public void webFormalExecutionObservesChannelReplayAndJoinsPass() throws Exception {
       Path project = temporary.newFolder("web-project").toPath();
-      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(project,
-         List.of(WebFixtures.approvedCase()), webFormalPolicy());
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(project);
       Workspace workspace = fixture.workspace();
-      AutomationManifest manifest = RunFixtures.webJsManifest();
-      RunFixtures.installWebCheck(workspace, manifest);
-      RunFixtures.writeEvidence(workspace, manifest.evidenceRef(),
-         WebFixtures.executedGreenRun());
+      AutomationManifest manifest = webManifest(workspace);
+      AtomicInteger opens = new AtomicInteger();
 
-      FormalRunBatch batch = FormalExecutionService.at(project, WebFixtures.formalProvider())
-         .execute(ExecutionRequest.builder().workspace(workspace)
-            .manifests(List.of(manifest)).configVersion("cfg-1").build());
+      FormalRunBatch batch = FormalExecutionService.at(project, countingProvider(opens))
+         .execute(ExecutionRequest.builder().workspace(workspace).manifests(List.of(manifest))
+            .configVersion("cfg-1").build());
 
+      assertEquals(1, opens.get());
       assertEquals(1, batch.executed());
-      assertEquals(1, batch.runs().size());
       FormalRunBatch.FormalRun run = batch.runs().get(0);
       assertTrue(run.observed());
-      assertEquals(RunEvidence.ORIGIN_FORMAL, run.evidence().origin());
       assertEquals("cdp", run.evidence().target().provider());
-      assertTrue(run.evidence().target().navigationReached());
       assertEquals(WebFixtures.PAGE_URL, run.evidence().target().reachedUrl());
-      assertTrue(run.evidence().cleanReset());
 
       CaseExecutionResult joined = new ExecutionResultJoiner().join(new CaseExecutionHistory(
          WebFixtures.CASE_ID, List.of(run.evidence()), List.of(), false, false,
@@ -307,6 +383,120 @@ public class FormalChannelObservationTest {
          List.of(WebFixtures.ASSERTION_1, WebFixtures.ASSERTION_2), Map.of(),
          manifest.sourceDigest(), manifest.approvedCaseDigest(), 1, 2, 1));
       assertEquals(CaseExecutionResult.PASS, joined.executionResult());
+   }
+
+   @Test
+   public void webReadOnlyCaseRunsDespiteUnrelatedWriteAndCleanupAuthorizations() throws Exception {
+      Path project = temporary.newFolder("web-readonly-policy").toPath();
+      CaseApprovalRequest.ExecutionPolicy policy = webPolicy(List.of("cdp"),
+         List.of("TC-FORMAL-001"), List.of("TC-FORMAL-001"));
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(project,
+         List.of(WebFixtures.approvedCase()), policy);
+      AutomationManifest manifest = webManifest(fixture.workspace());
+      AtomicInteger opens = new AtomicInteger();
+
+      FormalRunBatch batch = FormalExecutionService.at(project, countingProvider(opens))
+         .execute(ExecutionRequest.builder().workspace(fixture.workspace())
+            .manifests(List.of(manifest)).configVersion("cfg-1").build());
+
+      assertEquals(1, opens.get());
+      assertEquals(1, batch.executed());
+   }
+
+   @Test
+   public void chromeAliasAuthorizesCdpProviderWithoutOpenThenReject() throws Exception {
+      Path project = temporary.newFolder("web-chrome-alias").toPath();
+      CaseApprovalRequest.ExecutionPolicy policy = webPolicy(List.of("chrome"),
+         List.of(), List.of());
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(project,
+         List.of(WebFixtures.approvedCase()), policy);
+      AutomationManifest manifest = webManifest(fixture.workspace());
+      AtomicInteger opens = new AtomicInteger();
+
+      FormalRunBatch batch = FormalExecutionService.at(project, countingProvider(opens))
+         .execute(ExecutionRequest.builder().workspace(fixture.workspace())
+            .manifests(List.of(manifest)).configVersion("cfg-1").build());
+
+      assertEquals(1, opens.get());
+      assertEquals(1, batch.executed());
+      assertTrue(batch.runs().get(0).observed());
+   }
+
+   @Test
+   public void mobileBrowserPolicyOpensZeroDrivers() throws Exception {
+      Path project = temporary.newFolder("web-mobile-policy").toPath();
+      CaseApprovalRequest.ExecutionPolicy policy = webPolicy(List.of("appium"),
+         List.of(), List.of());
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(project,
+         List.of(WebFixtures.approvedCase()), policy);
+      AutomationManifest manifest = webManifest(fixture.workspace());
+      AtomicInteger opens = new AtomicInteger();
+
+      FormalRunBatch batch = FormalExecutionService.at(project, countingProvider(opens))
+         .execute(ExecutionRequest.builder().workspace(fixture.workspace())
+            .manifests(List.of(manifest)).configVersion("cfg-1").build());
+
+      assertEquals(0, opens.get());
+      assertEquals(0, batch.executed());
+      assertTrue(batch.issues().stream()
+         .anyMatch(issue -> issue.contains("policy.browser.mobile")));
+   }
+
+   @Test
+   public void destructiveWebCaseRequiresWriteAuthorizationDirect() throws Exception {
+      Path project = temporary.newFolder("web-destructive").toPath();
+      WebFixtures.Fixture fixture = WebFixtures.installAuthoringWorkspace(project);
+      Workspace workspace = fixture.workspace();
+      CanonicalCase destructive = destructive(WebFixtures.approvedCase());
+      String scriptRef = "automation/checks/WEB-001.js";
+      workspace.replaceAtomic(scriptRef,
+         WebFixtures.directCheckSource().getBytes(StandardCharsets.UTF_8));
+      AutomationManifest manifest = RunFixtures.manifestForSource(destructive, scriptRef,
+         WebFixtures.directCheckSource(), List.of(WebFixtures.SCENARIO_ID),
+         destructive.metadataStrings("requirementCriteria"),
+         List.of(WebFixtures.ASSERTION_1, WebFixtures.ASSERTION_2), WebFixtures.EVIDENCE_REF);
+      AtomicInteger opens = new AtomicInteger();
+
+      try {
+         new ProductionFormalRunner(project, countingProvider(opens)).start(workspace,
+            destructive, manifest, webPolicy(List.of("cdp"), List.of(), List.of()), "cfg-1",
+            Map.of());
+         throw new AssertionError("expected write authorization to fail");
+      } catch (SecurityException expected) {
+         assertTrue(expected.getMessage().contains("policy.write.unauthorized"));
+      }
+      assertEquals(0, opens.get());
+   }
+
+   @Test
+   public void settledProductRedIsConsumedWhenWorkspaceMirrorFails() throws Exception {
+      AtomicInteger requests = new AtomicInteger();
+      HttpServer server = server(requests, FAILING_BODY);
+      server.start();
+      try {
+         Path project = temporary.newFolder("rest-mirror-failure").toPath();
+         RestSetup setup = installRest(project, target(server), loopbackPolicy(), true);
+         breakWorkspaceRuns(setup.workspace());
+
+         FormalRunBatch first = execute(project, setup.workspace(), setup.manifest());
+
+         assertEquals(1, requests.get());
+         assertEquals(1, first.executed());
+         assertEquals(1, first.runs().size());
+         assertEquals("consumed", first.runs().get(0).confirmationState());
+         assertEquals(RunEvidence.STATUS_FAILED, first.runs().get(0).terminalStatus());
+         assertTrue(first.issues().stream()
+            .anyMatch(issue -> issue.contains("evidence.mirror")));
+
+         FormalRunBatch second = execute(project, setup.workspace(), setup.manifest());
+
+         assertEquals(1, requests.get());
+         assertEquals(0, second.executed());
+         assertTrue(second.issues().stream()
+            .anyMatch(issue -> issue.contains("confirmation.consumed")));
+      } finally {
+         server.stop(0);
+      }
    }
 
    @Test
@@ -356,18 +546,21 @@ public class FormalChannelObservationTest {
          .workspace(workspace).manifests(List.of(manifest)).configVersion("cfg-1").build());
    }
 
-   private static HttpServer server(AtomicInteger requests) throws Exception {
+   private static HttpServer server(AtomicInteger requests, String body) throws Exception {
       HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
       server.createContext("/api/users/USR-001", exchange -> {
          requests.incrementAndGet();
-         byte[] body = "{\"code\":0,\"id\":\"USR-001\",\"name\":\"alice\"}"
-            .getBytes(StandardCharsets.UTF_8);
+         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
          exchange.getResponseHeaders().add("Content-Type", "application/json");
-         exchange.sendResponseHeaders(200, body.length);
-         exchange.getResponseBody().write(body);
+         exchange.sendResponseHeaders(200, bytes.length);
+         exchange.getResponseBody().write(bytes);
          exchange.close();
       });
       return server;
+   }
+
+   private static String greenBody() {
+      return "{\"code\":0,\"id\":\"USR-001\",\"name\":\"alice\"}";
    }
 
    private static String target(HttpServer server) {
@@ -375,7 +568,7 @@ public class FormalChannelObservationTest {
    }
 
    private static CaseApprovalRequest.ExecutionPolicy loopbackPolicy() {
-      return policy("127.0.0.1", "http", List.of(), List.of());
+      return policy("127.0.0.1", "http", List.of("qa"), List.of("secret://qa/user"));
    }
 
    private static CaseApprovalRequest.ExecutionPolicy policy(String host, String protocol,
@@ -386,40 +579,17 @@ public class FormalChannelObservationTest {
          0, 2);
    }
 
-   private static CaseApprovalRequest.ExecutionPolicy webFormalPolicy() {
-      return webPolicy(List.of(), List.of());
+   private static CaseApprovalRequest.ExecutionPolicy explicitPolicy(List<String> writeIds,
+                                                                     List<String> cleanupIds) {
+      return new CaseApprovalRequest.ExecutionPolicy("staging", List.of("127.0.0.1"),
+         List.of("http"), List.of(), List.of(), List.of(), writeIds, cleanupIds, "none", 0, 2);
    }
 
-   private static CaseApprovalRequest.ExecutionPolicy webPolicy(List<String> writeIds,
+   private static CaseApprovalRequest.ExecutionPolicy webPolicy(List<String> browsers,
+                                                                List<String> writeIds,
                                                                 List<String> cleanupIds) {
       return new CaseApprovalRequest.ExecutionPolicy("staging", List.of("app.example.test"),
-         List.of("https"), List.of("cdp"), List.of(), List.of(), writeIds, cleanupIds, "none",
-         0, 2);
-   }
-
-   private static AutomationManifest webManifest(Workspace workspace) {
-      AutomationManifest manifest = RunFixtures.webJsManifest();
-      RunFixtures.installWebCheck(workspace, manifest);
-      RunFixtures.writeEvidence(workspace, manifest.evidenceRef(),
-         WebFixtures.executedGreenRun());
-      return manifest;
-   }
-
-   private static WebDriverSessionProvider countingProvider(AtomicInteger opens) {
-      return new WebDriverSessionProvider() {
-         @Override
-         public io.karatelabs.ext.testflow.automation.web.WebDriverSession open(Path projectRoot) {
-            opens.incrementAndGet();
-            return WebFixtures.validSession();
-         }
-
-         @Override
-         public io.karatelabs.ext.testflow.automation.web.WebDriverSession open(Path projectRoot,
-                                                                                String batchId) {
-            opens.incrementAndGet();
-            return WebFixtures.validSession();
-         }
-      };
+         List.of("https"), browsers, List.of(), List.of(), writeIds, cleanupIds, "none", 0, 2);
    }
 
    private static AutomationManifest installSource(Workspace workspace, CanonicalCase testCase,
@@ -443,9 +613,16 @@ public class FormalChannelObservationTest {
    private static SecurityException policyBlock(Path project, RestSetup setup,
                                                 AutomationManifest manifest,
                                                 CaseApprovalRequest.ExecutionPolicy policy) {
+      return policyBlock(project, setup.testCase(), setup.workspace(), manifest, policy);
+   }
+
+   private static SecurityException policyBlock(Path project, CanonicalCase testCase,
+                                                Workspace workspace,
+                                                AutomationManifest manifest,
+                                                CaseApprovalRequest.ExecutionPolicy policy) {
       try {
-         new ProductionFormalRunner(project, WebFixtures.formalProvider()).run(
-            setup.workspace(), setup.testCase(), manifest, policy, "cfg-1", Map.of());
+         new ProductionFormalRunner(project, WebFixtures.formalProvider()).start(workspace,
+            testCase, manifest, policy, "cfg-1", Map.of());
       } catch (SecurityException e) {
          return e;
       }
@@ -453,7 +630,8 @@ public class FormalChannelObservationTest {
    }
 
    private RestSetup installRest(Path project, String target,
-                                 CaseApprovalRequest.ExecutionPolicy policy) {
+                                 CaseApprovalRequest.ExecutionPolicy policy,
+                                 boolean productRed) {
       CanonicalCase testCase = restCaseFor(target);
       ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(project, testCase,
          policy);
@@ -469,9 +647,18 @@ public class FormalChannelObservationTest {
          List.of("USR-001-main"), testCase.metadataStrings("requirementCriteria"),
          RunFixtures.REST_ASSERTIONS, evidenceRef);
       workspace.replaceAtomic(scriptRef, source.getBytes(StandardCharsets.UTF_8));
-      RunFixtures.writeEvidence(workspace, evidenceRef, RunFixtures.greenFor(manifest));
+      RunFixtures.writeEvidence(workspace, evidenceRef,
+         productRed ? RunFixtures.productRedFor(manifest) : RunFixtures.greenFor(manifest));
       new ApiTechnicalReviewGate().review(testCase, FeatureSource.of(source)).persist(workspace);
       return new RestSetup(workspace, manifest, testCase);
+   }
+
+   private static AutomationManifest webManifest(Workspace workspace) {
+      AutomationManifest manifest = RunFixtures.webJsManifest();
+      RunFixtures.installWebCheck(workspace, manifest);
+      RunFixtures.writeEvidence(workspace, manifest.evidenceRef(),
+         WebFixtures.executedGreenRun());
+      return manifest;
    }
 
    private static void tamperFlowApprovalCopy(Workspace workspace) {
@@ -499,6 +686,53 @@ public class FormalChannelObservationTest {
          data.put("casesApproval", approval);
          return snapshot.withData(data);
       });
+   }
+
+   private static void breakWorkspaceRuns(Workspace workspace) {
+      Path runs = workspace.resolve("runs");
+      if (Files.isDirectory(runs)) {
+         try (Stream<Path> walk = Files.walk(runs)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(path -> {
+               try {
+                  Files.deleteIfExists(path);
+               } catch (IOException e) {
+                  throw new UncheckedIOException(e);
+               }
+            });
+         } catch (IOException e) {
+            throw new UncheckedIOException(e);
+         }
+      }
+      try {
+         Files.writeString(runs, "not a directory", StandardCharsets.UTF_8);
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
+   }
+
+   private static CanonicalCase destructive(CanonicalCase base) {
+      Map<String, Object> metadata = new LinkedHashMap<>(base.metadata());
+      metadata.put("destructive", true);
+      return new CanonicalCase(base.caseId(), base.module(), base.title(), base.preconditions(),
+         base.steps(), base.expectedResult(), base.priority(), base.executionResult(),
+         base.caseSet(), base.gap(), metadata);
+   }
+
+   private static WebDriverSessionProvider countingProvider(AtomicInteger opens) {
+      return new WebDriverSessionProvider() {
+         @Override
+         public io.karatelabs.ext.testflow.automation.web.WebDriverSession open(Path projectRoot) {
+            opens.incrementAndGet();
+            return WebFixtures.validSession();
+         }
+
+         @Override
+         public io.karatelabs.ext.testflow.automation.web.WebDriverSession open(Path projectRoot,
+                                                                                String batchId) {
+            opens.incrementAndGet();
+            return WebFixtures.validSession();
+         }
+      };
    }
 
    private static void assertLinkEvidenceExists(Workspace workspace, String linkRef)

@@ -247,14 +247,15 @@ public final class FormalExecutionService {
 
             RunRecord record;
             RunEvidence evidence = null;
+            ProductionFormalRunner.Pending pending = null;
             try {
                if (productionRoot == null) {
                   record = gateway.suite(suiteRequest(workspace, manifest, policy, request));
                } else {
-                  ProductionFormalRunner.Result result = productionRunner.run(workspace,
-                     testCase, manifest, policy, request.configVersion(), request.props());
-                  record = result.record();
-                  evidence = result.evidence();
+                  pending = productionRunner.start(workspace, testCase, manifest, policy,
+                     request.configVersion(), request.props());
+                  record = pending.record();
+                  evidence = pending.evidence();
                }
             } catch (RuntimeException e) {
                if (token != null) {
@@ -262,6 +263,14 @@ public final class FormalExecutionService {
                }
                runtimeBlocked++;
                issues.add("run.failed:" + manifest.caseId() + ":" + message(e));
+               continue;
+            }
+            if (record.dryRun() || !SuiteRequest.ORIGIN_FORMAL.equals(record.origin())) {
+               if (token != null) {
+                  ledger.release(token);
+               }
+               runtimeBlocked++;
+               issues.add("run.not-formal:" + record.runId());
                continue;
             }
             if (token != null) {
@@ -274,25 +283,39 @@ public final class FormalExecutionService {
                   continue;
                }
             }
-            if (record.dryRun() || !SuiteRequest.ORIGIN_FORMAL.equals(record.origin())) {
-               runtimeBlocked++;
-               issues.add("run.not-formal:" + record.runId());
-               continue;
-            }
 
+            List<String> runIssues = new ArrayList<>();
+            if (pending != null) {
+               runIssues.addAll(pending.issues());
+               ProductionFormalRunner.Completed completed;
+               try {
+                  completed = pending.complete();
+               } catch (RuntimeException e) {
+                  completed = new ProductionFormalRunner.Completed(RunEvidence.empty(),
+                     List.of("evidence.persistence:" + message(e)));
+               }
+               runIssues.addAll(completed.issues());
+               if (evidence == null) {
+                  evidence = completed.evidence();
+               }
+            }
+            issues.addAll(runIssues);
             if (evidence == null) {
                try {
                   evidence = gateway.readEvidence(record.runId());
                } catch (RuntimeException e) {
                   evidence = RunEvidence.empty();
                   issues.add("evidence.unreadable:" + record.runId());
+                  runIssues.add("evidence.unreadable:" + record.runId());
                }
             }
             ExecutionEvidenceLinker.Linked link = linker.link(workspace, testCase.caseId(),
                record, evidence, manifest.approvedCaseDigest(), manifest.sourceDigest());
+            List<String> linkedIssues = new ArrayList<>(link.issues());
+            linkedIssues.addAll(runIssues);
             runs.add(new FormalRunBatch.FormalRun(testCase.caseId(), unit.scriptRef(),
                unit.eligibility(), record, evidence, link.evidenceRef(), link.observed(),
-               token != null, confirmationState(token, record), link.issues()));
+               token != null, confirmationState(token, record), linkedIssues));
 
             if (evidence.realRun() && RunEvidence.ORIGIN_FORMAL.equals(evidence.origin())) {
                scenarioIds.addAll(evidence.selectedScenarioStableIds());

@@ -45,7 +45,9 @@ public final class ExecutionEvidenceLinker {
          && evidence.runId().isBlank()) {
          issues.add("evidence.empty");
       }
-      if (!evidence.runId().isBlank() && !evidence.runId().equals(record.runId())) {
+      if (evidence.runId().isBlank()) {
+         issues.add("evidence.runId.missing");
+      } else if (!evidence.runId().equals(record.runId())) {
          issues.add("evidence.runId");
       }
       if (evidence.settled() != record.settled()) {

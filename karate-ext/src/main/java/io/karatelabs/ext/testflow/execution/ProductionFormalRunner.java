@@ -1,7 +1,9 @@
 package io.karatelabs.ext.testflow.execution;
 
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.max.apitest.FeatureSource;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
+import io.karatelabs.ext.testflow.automation.ChannelContext;
 import io.karatelabs.ext.testflow.automation.web.WebBrowserChannel;
 import io.karatelabs.ext.testflow.automation.web.WebDriverSession;
 import io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider;
@@ -9,6 +11,10 @@ import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.gherkin.Feature;
+import io.karatelabs.gherkin.FeatureSection;
+import io.karatelabs.gherkin.Scenario;
+import io.karatelabs.gherkin.Step;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
@@ -23,6 +29,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import tools.jackson.databind.json.JsonMapper;
@@ -30,32 +37,34 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Trusted production runner for one formal unit.
  *
- * <p>Before any gateway or driver is invoked it applies the digest-verified T execution policy:
- * the exact resolved REST request target is validated against {@code allowedHosts}/{@code
- * protocols}; destructive/write and cleanup authorizations are enforced; and any approved
- * constraint this boundary cannot enforce ({@code accountRoles}, {@code secretReferences}, an
- * unsupported mock policy, a missing/unauthorized browser) blocks the unit with a specific
- * fail-closed reason. Task 5 performs zero retries and zero repairs; {@code maxRetries} is a
- * ceiling it stays under, and {@code maxRepairs} remains Task 6's concern.</p>
+ * <p>Execution is deliberately two-phase so a settled terminal run is settled in the confirmation
+ * ledger before any auxiliary persistence. {@link #start} performs only policy prevalidation and
+ * the actual gateway/driver run, returning the {@link RunRecord}. The caller settles that record
+ * immediately; {@link Pending#complete()} then reads evidence and mirrors it into the workspace.
+ * A post-run I/O failure is recorded as an evidence/link issue, never as an unsettled interruption
+ * that would release a settled product-red key.</p>
  *
- * <p>REST features then run through {@link KarateRunGateway} with a channel-owned
- * {@link RunnerFormalObservationAdapter} that reads the actual recorded HTTP exchange. Web checks
- * run through {@link WebBrowserChannel#replayForFormal} with a provider-owned driver session and
- * the exact saved check. Both paths produce a real {@link RunRecord} and typed
- * {@link RunEvidence} with {@code origin=formal}; no request metadata is copied into proof. The
- * Web session is closed and its owned scratch removed in {@code finally}.</p>
+ * <p>Before any gateway call or driver session it applies the digest-verified T policy: exact REST
+ * request targets are resolved from the parsed Gherkin model and checked against
+ * {@code allowedHosts}/{@code protocols}; destructive/write/cleanup requirements are enforced only
+ * on cases that carry those semantics; browser provider aliases are normalized before opening a
+ * driver; raw secrets and unauthorized {@code secret://} usage fail closed. {@code accountRoles}
+ * and {@code secretReferences} are approved allowances, not requirements to use credentials. Task 5
+ * performs zero retries and zero repairs.</p>
  */
 final class ProductionFormalRunner {
 
+   private static final String WEB_SCRIPT_SUFFIX = ".js";
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
-   private static final Set<String> WRITE_METHODS =
-      Set.of("POST", "PUT", "PATCH", "DELETE");
+   private static final Set<String> WRITE_METHODS = Set.of("POST", "PUT", "PATCH");
    private static final Set<String> METHODS = Set.of(
       "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS");
    private static final Set<String> MOBILE_PROVIDERS = Set.of(
       "mobile", "appium", "native", "native-mobile", "ios", "android");
    private static final Set<String> DESKTOP_PROVIDERS = Set.of(
       "cdp", "w3c", "chrome", "chromium", "desktop");
+   private static final Pattern SECRET_REFERENCE =
+      Pattern.compile("secret://[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}");
    private static final Pattern URL_STEP = Pattern.compile(
       "(?i)^(?:given|when|then|and|but)?\\s*url\\s+(.+)$");
    private static final Pattern PATH_STEP = Pattern.compile(
@@ -72,9 +81,9 @@ final class ProductionFormalRunner {
       this.webProvider = Objects.requireNonNull(webProvider, "webProvider");
    }
 
-   Result run(Workspace workspace, CanonicalCase approvedCase, AutomationManifest manifest,
-              CaseApprovalRequest.ExecutionPolicy policy, String configVersion,
-              Map<String, String> props) {
+   Pending start(Workspace workspace, CanonicalCase approvedCase, AutomationManifest manifest,
+                 CaseApprovalRequest.ExecutionPolicy policy, String configVersion,
+                 Map<String, String> props) {
       Objects.requireNonNull(workspace, "workspace");
       Objects.requireNonNull(approvedCase, "approvedCase");
       Objects.requireNonNull(manifest, "manifest");
@@ -84,17 +93,18 @@ final class ProductionFormalRunner {
          throw new SecurityException(
             "the formal manifest does not bind the current approved case");
       }
-      enforceUnenforcedConstraints(policy);
-      if (manifest.scriptRef().endsWith(".js")) {
-         return runWeb(workspace, approvedCase, manifest, policy, configVersion);
+      enforceBasePolicy(policy);
+      enforceSourceSecrets(workspace, manifest, policy);
+      if (manifest.scriptRef().endsWith(WEB_SCRIPT_SUFFIX)) {
+         return startWeb(workspace, approvedCase, manifest, policy, configVersion);
       }
-      return runRest(workspace, approvedCase, manifest, policy, configVersion, props);
+      return startRest(workspace, approvedCase, manifest, policy, configVersion, props);
    }
 
-   private Result runRest(Workspace workspace, CanonicalCase approvedCase,
-                          AutomationManifest manifest,
-                          CaseApprovalRequest.ExecutionPolicy policy, String configVersion,
-                          Map<String, String> props) {
+   private Pending startRest(Workspace workspace, CanonicalCase approvedCase,
+                             AutomationManifest manifest,
+                             CaseApprovalRequest.ExecutionPolicy policy,
+                             String configVersion, Map<String, String> props) {
       ResolvedRequest request = resolveRestRequest(workspace, approvedCase, manifest, policy);
       enforceWriteCleanup(policy, approvedCase, request.method(), false);
       RunObservation.Adapter adapter = new RunnerFormalObservationAdapter(projectRoot,
@@ -120,14 +130,34 @@ final class ProductionFormalRunner {
          .environment(policy.targetEnvironment())
          .build();
       RunRecord record = gateway.suite(suiteRequest);
-      RunEvidence evidence = gateway.readEvidence(record.runId());
-      persistWorkspaceEvidence(workspace, record, evidence);
-      return new Result(record, evidence);
+      return new Pending(record, null, List.of(),
+         () -> completeRest(gateway, workspace, record));
    }
 
-   private Result runWeb(Workspace workspace, CanonicalCase approvedCase,
-                         AutomationManifest manifest,
-                         CaseApprovalRequest.ExecutionPolicy policy, String configVersion) {
+   private static Completed completeRest(KarateRunGateway gateway, Workspace workspace,
+                                         RunRecord record) {
+      List<String> issues = new ArrayList<>();
+      RunEvidence evidence;
+      try {
+         evidence = gateway.readEvidence(record.runId());
+      } catch (RuntimeException e) {
+         evidence = RunEvidence.empty();
+         issues.add("evidence.unreadable:" + message(e));
+      }
+      if (!evidence.runId().isBlank()) {
+         try {
+            persistWorkspaceEvidence(workspace, record, evidence);
+         } catch (RuntimeException e) {
+            issues.add("evidence.mirror:" + message(e));
+         }
+      }
+      return new Completed(evidence, issues);
+   }
+
+   private Pending startWeb(Workspace workspace, CanonicalCase approvedCase,
+                            AutomationManifest manifest,
+                            CaseApprovalRequest.ExecutionPolicy policy,
+                            String configVersion) {
       String target = approvedCase.metadataText("target").trim();
       validateAllowed(target, policy, true);
       enforceWriteCleanup(policy, approvedCase, "", true);
@@ -135,67 +165,120 @@ final class ProductionFormalRunner {
       String runId = "formal-web-" + safe(manifest.caseId()) + "-"
          + UUID.randomUUID().toString().substring(0, 8);
       WebDriverSession session = webProvider.open(projectRoot, runId);
+      RunEvidence evidence;
       try {
          enforceBrowserAuthorization(policy, session);
-         RunEvidence evidence = WebBrowserChannel.replayForFormal(workspace, runId, approvedCase,
-            manifest, policy.targetEnvironment(), session);
-         String evidenceRelative = "runs/" + runId + "/testflow-run-evidence.json";
-         byte[] evidenceBytes = evidenceBytes(evidence);
-         workspace.replaceAtomic(evidenceRelative, evidenceBytes);
-         ArtifactRef check = checkArtifact(workspace, manifest);
-         ArtifactRef evidenceRef = new ArtifactRef(evidenceRelative,
-            Sha256.a(evidenceBytes), evidenceBytes.length);
-         List<ArtifactRef> artifacts = new ArrayList<>();
-         artifacts.add(check);
-         artifacts.add(evidenceRef);
-         boolean passed = RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus());
-         boolean failed = RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus());
-         Map<String, Object> attributes = new LinkedHashMap<>();
-         attributes.put("formal", true);
-         attributes.put("channel", WebBrowserChannel.CHANNEL_ID);
-         attributes.put("formalReplay", true);
-         RunRecord record = new RunRecord(runId, RunRecord.TYPE_SUITE,
-            SuiteRequest.ORIGIN_FORMAL, SuiteRequest.MODE_FORMAL, target, session.provider(),
-            policy.targetEnvironment(), configVersion, policy.mockPolicy(),
-            first(policy.browsers()), "web", manifest.sourceDigest(), evidence.settled(),
-            evidence.terminalStatus(), false, passed ? 1 : 0, failed ? 1 : 0,
-            evidence.settled() ? 1 : 0, artifacts, attributes);
-         return new Result(record, evidence);
-      } finally {
+         evidence = WebBrowserChannel.replayForFormal(workspace, runId, approvedCase, manifest,
+            policy.targetEnvironment(), session);
+      } catch (RuntimeException e) {
+         closeQuietly(runId, session);
+         throw e;
+      }
+      RunRecord record;
+      try {
+         record = webRecord(workspace, runId, approvedCase, manifest, policy, configVersion,
+            session, evidence);
+      } catch (RuntimeException e) {
+         closeQuietly(runId, session);
+         throw e;
+      }
+      List<String> issues = new ArrayList<>();
+      try {
          webProvider.close(projectRoot, runId, session);
+      } catch (RuntimeException e) {
+         issues.add("web.close:" + message(e));
+      }
+      return new Pending(record, evidence, List.copyOf(issues),
+         () -> completeWeb(workspace, record, evidence));
+   }
+
+   private static Completed completeWeb(Workspace workspace, RunRecord record,
+                                        RunEvidence evidence) {
+      List<String> issues = new ArrayList<>();
+      try {
+         persistWorkspaceEvidence(workspace, record, evidence);
+      } catch (RuntimeException e) {
+         issues.add("evidence.mirror:" + message(e));
+      }
+      return new Completed(evidence, issues);
+   }
+
+   private RunRecord webRecord(Workspace workspace, String runId, CanonicalCase approvedCase,
+                               AutomationManifest manifest,
+                               CaseApprovalRequest.ExecutionPolicy policy, String configVersion,
+                               WebDriverSession session, RunEvidence evidence) {
+      String evidenceRelative = "runs/" + runId + "/testflow-run-evidence.json";
+      byte[] evidenceBytes = evidenceBytes(evidence);
+      ArtifactRef check = checkArtifact(workspace, manifest);
+      ArtifactRef evidenceRef = new ArtifactRef(evidenceRelative, Sha256.a(evidenceBytes),
+         evidenceBytes.length);
+      List<ArtifactRef> artifacts = new ArrayList<>();
+      artifacts.add(check);
+      artifacts.add(evidenceRef);
+      boolean passed = RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus());
+      boolean failed = RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus());
+      Map<String, Object> attributes = new LinkedHashMap<>();
+      attributes.put("formal", true);
+      attributes.put("channel", WebBrowserChannel.CHANNEL_ID);
+      attributes.put("formalReplay", true);
+      return new RunRecord(runId, RunRecord.TYPE_SUITE, SuiteRequest.ORIGIN_FORMAL,
+         SuiteRequest.MODE_FORMAL, approvedCase.metadataText("target"), session.provider(),
+         policy.targetEnvironment(), configVersion, policy.mockPolicy(), first(policy.browsers()),
+         "web", manifest.sourceDigest(), evidence.settled(), evidence.terminalStatus(), false,
+         passed ? 1 : 0, failed ? 1 : 0, evidence.settled() ? 1 : 0, artifacts, attributes);
+   }
+
+   private static ArtifactRef checkArtifact(Workspace workspace,
+                                             AutomationManifest manifest) {
+      try {
+         Path check = workspace.resolve(manifest.scriptRef());
+         byte[] bytes = Files.readAllBytes(check);
+         return new ArtifactRef(manifest.scriptRef(), Sha256.a(bytes), bytes.length);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read the saved Web check artifact", e);
       }
    }
 
-   /**
-    * Mirrors the REST run evidence into the flow workspace so the formal link document's
-    * {@code runs/<runId>/testflow-run-evidence.json} reference resolves from the workspace. The
-    * original project-root gateway artifacts remain the raw runner references.
-    */
    private static void persistWorkspaceEvidence(Workspace workspace, RunRecord record,
                                                 RunEvidence evidence) {
       String relative = "runs/" + record.runId() + "/testflow-run-evidence.json";
       workspace.replaceAtomic(relative, evidenceBytes(evidence));
    }
 
-   private static void enforceUnenforcedConstraints(
-      CaseApprovalRequest.ExecutionPolicy policy) {
+   private static void enforceBasePolicy(CaseApprovalRequest.ExecutionPolicy policy) {
       if (policy.targetEnvironment().isBlank()) {
          throw new SecurityException("policy.environment.missing");
-      }
-      if (!policy.accountRoles().isEmpty()) {
-         throw new SecurityException(
-            "policy.unenforced:accountRoles: the formal runner has no account-role injection");
-      }
-      if (!policy.secretReferences().isEmpty()) {
-         throw new SecurityException(
-            "policy.unenforced:secretReferences: the formal runner has no secret-reference "
-               + "injection");
       }
       String mock = policy.mockPolicy();
       if (!mock.isBlank() && !"none".equalsIgnoreCase(mock)
          && !"no-external-mocks".equalsIgnoreCase(mock)) {
          throw new SecurityException(
             "policy.unenforced:mockPolicy: unsupported mock policy '" + mock + "'");
+      }
+      // accountRoles and secretReferences are approved allowances, not usage requirements.
+   }
+
+   private static void enforceSourceSecrets(Workspace workspace, AutomationManifest manifest,
+                                            CaseApprovalRequest.ExecutionPolicy policy) {
+      String source;
+      try {
+         source = Files.readString(workspace.resolve(manifest.scriptRef()),
+            StandardCharsets.UTF_8);
+      } catch (IOException | RuntimeException e) {
+         throw new SecurityException("source.unreadable: " + message(e), e);
+      }
+      if (ChannelContext.containsRawSecret(source)) {
+         throw new SecurityException(
+            "policy.secret.raw: the formal source contains raw credential material");
+      }
+      Set<String> allowed = new java.util.LinkedHashSet<>(policy.secretReferences());
+      Matcher matcher = SECRET_REFERENCE.matcher(source);
+      while (matcher.find()) {
+         String reference = matcher.group();
+         if (!allowed.contains(reference)
+            && !allowed.contains(reference.substring("secret://".length()))) {
+            throw new SecurityException("policy.secret.unauthorized:" + reference);
+         }
       }
    }
 
@@ -221,25 +304,27 @@ final class ProductionFormalRunner {
 
    private static void enforceBrowserAuthorization(
       CaseApprovalRequest.ExecutionPolicy policy, WebDriverSession session) {
-      if (policy.browsers().isEmpty()) {
-         throw new SecurityException("policy.browser.missing");
-      }
-      String provider = session.provider() == null ? "" : session.provider().toLowerCase(
-         Locale.ROOT);
-      if (MOBILE_PROVIDERS.contains(provider)) {
+      String provider = session.provider() == null ? "" : session.provider();
+      if (MOBILE_PROVIDERS.contains(provider.toLowerCase(Locale.ROOT))) {
          throw new SecurityException("policy.browser.mobile:" + provider);
       }
-      boolean allowed = false;
       for (String browser : policy.browsers()) {
-         String value = browser == null ? "" : browser.toLowerCase(Locale.ROOT);
-         if (value.equals(provider) || "desktop".equals(value)) {
-            allowed = true;
-            break;
+         if (browserAllows(browser, provider)) {
+            return;
          }
       }
-      if (!allowed) {
-         throw new SecurityException("policy.browser.unauthorized:" + provider);
+      throw new SecurityException("policy.browser.unauthorized:" + provider);
+   }
+
+   /** Chrome/chromium/desktop are aliases that authorize the actual cdp/w3c provider. */
+   static boolean browserAllows(String allowed, String provider) {
+      String value = allowed == null ? "" : allowed.toLowerCase(Locale.ROOT);
+      String actual = provider == null ? "" : provider.toLowerCase(Locale.ROOT);
+      if (value.equals(actual) || "desktop".equals(value)) {
+         return true;
       }
+      return ("chrome".equals(value) || "chromium".equals(value))
+         && ("cdp".equals(actual) || "w3c".equals(actual));
    }
 
    private static void enforceWriteCleanup(CaseApprovalRequest.ExecutionPolicy policy,
@@ -247,33 +332,26 @@ final class ProductionFormalRunner {
                                             boolean web) {
       boolean destructive = Boolean.TRUE.equals(approvedCase.metadata().get("destructive"));
       String normalized = method == null ? "" : method.toUpperCase(Locale.ROOT);
-      boolean writes = destructive || WRITE_METHODS.contains(normalized);
-      if (writes && !policy.allowedWriteCaseIds().contains(approvedCase.caseId())) {
-         throw new SecurityException(
-            "policy.write.unauthorized:" + approvedCase.caseId());
-      }
       if (web) {
-         if (!policy.allowedWriteCaseIds().isEmpty()
-            && !policy.allowedWriteCaseIds().contains(approvedCase.caseId())) {
-            throw new SecurityException(
-               "policy.write.unauthorized:" + approvedCase.caseId());
+         if (destructive && !policy.allowedWriteCaseIds().contains(approvedCase.caseId())) {
+            throw new SecurityException("policy.write.unauthorized:" + approvedCase.caseId());
          }
-         if (!policy.allowedCleanupCaseIds().isEmpty()
-            && !policy.allowedCleanupCaseIds().contains(approvedCase.caseId())) {
-            throw new SecurityException(
-               "policy.cleanup.unauthorized:" + approvedCase.caseId());
+         return;
+      }
+      if (destructive || WRITE_METHODS.contains(normalized)) {
+         if (!policy.allowedWriteCaseIds().contains(approvedCase.caseId())) {
+            throw new SecurityException("policy.write.unauthorized:" + approvedCase.caseId());
          }
       } else if ("DELETE".equals(normalized)
          && !policy.allowedCleanupCaseIds().contains(approvedCase.caseId())) {
-         throw new SecurityException(
-            "policy.cleanup.unauthorized:" + approvedCase.caseId());
+         throw new SecurityException("policy.cleanup.unauthorized:" + approvedCase.caseId());
       }
    }
 
    /**
-    * Resolves the exact REST request target from the exact saved source before any network call.
-    * A variable-built/unresolvable target, zero requests or more than one request is blocked; the
-    * runner never guesses or selects one arbitrary exchange.
+    * Resolves the exact REST request target from the parsed Gherkin steps before any network call.
+    * Description/comment text is never request structure. A variable-built/unresolvable target,
+    * zero requests or more than one request is blocked; the runner never guesses.
     */
    private static ResolvedRequest resolveRestRequest(Workspace workspace,
                                                       CanonicalCase approvedCase,
@@ -288,11 +366,11 @@ final class ProductionFormalRunner {
       if (manifest.sourceDigest().isBlank() || !Sha256.a(bytes).equals(manifest.sourceDigest())) {
          throw new SecurityException("the exact REST source changed before execution");
       }
-      ParsedRequests parsed = parseRequests(new String(bytes, StandardCharsets.UTF_8));
+      ParsedRequests parsed = parseRequests(bytes);
       if (parsed.unresolved()) {
          throw new SecurityException(
             "policy.target.unresolved: the REST request target cannot be resolved from the "
-               + "exact source");
+               + "parsed exact source");
       }
       if (parsed.requests().isEmpty()) {
          throw new SecurityException(
@@ -308,47 +386,64 @@ final class ProductionFormalRunner {
       return request;
    }
 
-   private static ParsedRequests parseRequests(String source) {
+   private static ParsedRequests parseRequests(byte[] bytes) {
+      FeatureSource featureSource;
+      Feature feature;
+      try {
+         featureSource = FeatureSource.of(bytes);
+         feature = featureSource.feature();
+      } catch (RuntimeException e) {
+         return new ParsedRequests(List.of(), true);
+      }
+      if (feature == null || !featureSource.editable()) {
+         return new ParsedRequests(List.of(), true);
+      }
       boolean unresolved = false;
       String base = "";
       String path = "";
       List<ResolvedRequest> requests = new ArrayList<>();
-      for (String raw : source.split("\\R")) {
-         String line = raw.trim();
-         if (line.isEmpty() || line.startsWith("#")) {
+      for (FeatureSection section : feature.getSections()) {
+         if (section.isOutline()) {
+            unresolved = true;
             continue;
          }
-         if (line.startsWith("*")) {
-            line = line.substring(1).trim();
+         Scenario scenario = section.getScenario();
+         if (scenario == null) {
+            continue;
          }
-         Matcher url = URL_STEP.matcher(line);
-         if (url.matches()) {
-            String value = unquote(url.group(1).trim());
-            if (absolute(value)) {
-               base = value;
-               path = "";
-            } else {
-               unresolved = true;
+         for (Step step : scenario.getStepsIncludingBackground()) {
+            String line = (step.getKeyword() + " " + step.getText()).trim();
+            line = line.replaceFirst("(?i)^(given|when|then|and|but)\\s+", "");
+            line = line.replaceFirst("^\\*\\s*", "");
+            Matcher url = URL_STEP.matcher(line);
+            if (url.matches()) {
+               String value = unquote(url.group(1).trim());
+               if (absolute(value)) {
+                  base = value;
+                  path = "";
+               } else {
+                  unresolved = true;
+               }
+               continue;
             }
-            continue;
-         }
-         Matcher pathStep = PATH_STEP.matcher(line);
-         if (pathStep.matches()) {
-            String value = unquote(pathStep.group(1).trim());
-            if (!value.startsWith("/") || variableBuilt(value)) {
-               unresolved = true;
-            } else {
-               path = value;
+            Matcher pathStep = PATH_STEP.matcher(line);
+            if (pathStep.matches()) {
+               String value = unquote(pathStep.group(1).trim());
+               if (!value.startsWith("/") || variableBuilt(value)) {
+                  unresolved = true;
+               } else {
+                  path = value;
+               }
+               continue;
             }
-            continue;
-         }
-         Matcher method = METHOD_STEP.matcher(line);
-         if (method.matches()) {
-            String verb = method.group(1).toUpperCase(Locale.ROOT);
-            if (!METHODS.contains(verb) || !absolute(base) || unresolved) {
-               unresolved = true;
-            } else {
-               requests.add(new ResolvedRequest(combine(base, path), verb));
+            Matcher method = METHOD_STEP.matcher(line);
+            if (method.matches()) {
+               String verb = method.group(1).toUpperCase(Locale.ROOT);
+               if (!METHODS.contains(verb) || !absolute(base) || unresolved) {
+                  unresolved = true;
+               } else {
+                  requests.add(new ResolvedRequest(combine(base, path), verb));
+               }
             }
          }
       }
@@ -425,13 +520,11 @@ final class ProductionFormalRunner {
       return text;
    }
 
-   private static ArtifactRef checkArtifact(Workspace workspace, AutomationManifest manifest) {
+   private void closeQuietly(String runId, WebDriverSession session) {
       try {
-         Path check = workspace.resolve(manifest.scriptRef());
-         byte[] bytes = Files.readAllBytes(check);
-         return new ArtifactRef(manifest.scriptRef(), Sha256.a(bytes), bytes.length);
-      } catch (IOException e) {
-         throw new UncheckedIOException("cannot read the saved Web check artifact", e);
+         webProvider.close(projectRoot, runId, session);
+      } catch (RuntimeException ignored) {
+         // The original execution failure owns the result.
       }
    }
 
@@ -452,10 +545,31 @@ final class ProductionFormalRunner {
       return value.replaceAll("[^A-Za-z0-9._-]", "-");
    }
 
-   record Result(RunRecord record, RunEvidence evidence) {
-      Result {
+   private static String message(Throwable throwable) {
+      String message = throwable == null ? null : throwable.getMessage();
+      return message == null || message.isBlank()
+         ? throwable == null ? "unknown error" : throwable.getClass().getSimpleName() : message;
+   }
+
+   /** The result of the execution phase, before any auxiliary evidence persistence. */
+   record Pending(RunRecord record, RunEvidence evidence, List<String> issues,
+                  Supplier<Completed> completion) {
+      Pending {
          record = Objects.requireNonNull(record, "record");
+         issues = List.copyOf(Objects.requireNonNull(issues, "issues"));
+         completion = Objects.requireNonNull(completion, "completion");
+      }
+
+      Completed complete() {
+         return completion.get();
+      }
+   }
+
+   /** The optional evidence read/mirror outcome; failures are issues, never a release signal. */
+   record Completed(RunEvidence evidence, List<String> issues) {
+      Completed {
          evidence = Objects.requireNonNull(evidence, "evidence");
+         issues = List.copyOf(Objects.requireNonNull(issues, "issues"));
       }
    }
 

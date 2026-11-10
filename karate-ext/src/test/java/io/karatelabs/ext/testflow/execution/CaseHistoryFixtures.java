@@ -154,6 +154,23 @@ public final class CaseHistoryFixtures {
          .withExpectedDigests("", "");
    }
 
+   public static CaseExecutionHistory blankRunId() {
+      RunEvidence base = RunFixtures.formalGreen();
+      RunEvidence blank = new RunEvidence(base.schema(), "", base.origin(), base.mode(),
+         base.terminalStatus(), base.settled(), base.dryRun(), base.modelInvoked(),
+         base.cleanReset(), base.simulated(), base.sourceDigest(), base.approvedCaseDigest(),
+         base.target(), base.selectedUnits(), base.executedUnits(), base.assertions(),
+         base.artifacts(), base.attributes());
+      return history(List.of(blank), List.of());
+   }
+
+   public static CaseExecutionHistory productRedWithoutApprovedAssertions() {
+      return history(List.of(RunFixtures.formalProductRed("formal-red-empty-mapping")),
+         List.of())
+         .withFailureClassification("formal-red-empty-mapping", "product-defect-candidate")
+         .withRequiredMappings(REQUIRED_SCENARIOS, List.of());
+   }
+
    private static CaseExecutionHistory history(List<RunEvidence> formal,
                                                List<RunEvidence> other) {
       return new CaseExecutionHistory(RunFixtures.CASE_ID, formal, other, false, false,
