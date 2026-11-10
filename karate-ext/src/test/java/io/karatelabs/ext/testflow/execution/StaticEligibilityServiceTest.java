@@ -503,6 +503,28 @@ public class StaticEligibilityServiceTest {
       assertTrue(gateway.requests().isEmpty());
    }
 
+   @Test
+   public void performanceCandidateYesRemainsBlockedByLayerNotCandidate() {
+      CanonicalCase performance = RunFixtures.performanceCaseCandidateYes();
+      String source = RunFixtures.taggedFeature("PERF-001-main",
+         List.of("PERF-001-A1"), List.of("REQ-001/criterion-1"));
+      AutomationManifest manifest = RunFixtures.manifestForSource(performance,
+         "automation/features/PERF-001.feature", source, List.of("PERF-001-main"),
+         List.of("REQ-001/criterion-1"), List.of("PERF-001-A1"),
+         "automation/evidence/PERF-001-authoring-evidence.json");
+      RunFixtures.writeSource(workspace, manifest.scriptRef(), source);
+      RunFixtures.writeEvidence(workspace, manifest.evidenceRef(),
+         RunFixtures.greenFor(manifest));
+      gateway.dryRun(manifest.scriptRef(), RunFixtures.dryEvidence(manifest));
+
+      StaticEligibility result = service().account(
+         List.of(performance), List.of(manifest));
+
+      assertEquals(1, result.blocked());
+      assertEquals("blocked", result.caseResult("PERF-001").eligibility());
+      assertTrue(issue(result, "PERF-001", "performance.blocked"));
+   }
+
    private void assertSourceBlocked(AutomationManifest manifest, String source,
                                     String reasonFragment) {
       RunFixtures.writeSource(workspace, manifest.scriptRef(), source);

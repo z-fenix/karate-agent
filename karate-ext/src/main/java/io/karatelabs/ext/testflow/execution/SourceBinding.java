@@ -27,9 +27,13 @@ import java.util.regex.Pattern;
  * desktop Web {@code .js} check.
  *
  * <p>This is the single source of truth for the canonical {@code .js} header parse and for the
- * exact scenario/assertion/leaf-criterion mapping checks. Unknown extensions and channel/source
- * mismatches fail closed; the shared parser prevents gateway selection and static/validation
- * mapping from drifting.</p>
+ * exact scenario/assertion/leaf-criterion mapping checks. Supported eligibility is deliberately
+ * limited to a formal, explicitly candidate-yes REST {@code .feature} ({@code automation.layer=api})
+ * or desktop Web {@code .js} ({@code automation.layer=ui}); functional case types may use either
+ * automation method, performance/native/unknown layers or channels are excluded, and unknown
+ * extensions or channel/source mismatches fail closed. Scenario outlines and duplicate source ids
+ * are rejected rather than guessed. The shared parser prevents gateway selection and
+ * static/validation mapping from drifting.</p>
  */
 final class SourceBinding {
 
@@ -71,6 +75,11 @@ final class SourceBinding {
       Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:-]*");
    private static final Pattern HEADER_ANNOTATION =
       Pattern.compile("^//\\s*@(\\w+):\\s*(.+)$");
+   private static final Set<String> REST_PROTOCOLS = Set.of("rest", "http", "https");
+   private static final Set<String> WEB_PROTOCOLS = Set.of("web", "http", "https");
+   private static final Set<String> KNOWN_LAYERS = Set.of("api", "ui", "performance");
+   private static final Set<String> NATIVE = Set.of(
+      "mobile", "native", "native-mobile", "appium", "ios", "android");
 
    private SourceBinding() {
    }
@@ -95,11 +104,9 @@ final class SourceBinding {
          add(issues, "source.shape");
          return new Binding(null, issues);
       }
-      if (shape == Shape.REST_FEATURE && !restChannel(approvedCase)) {
-         add(issues, "channel.mismatch");
-      }
-      if (shape == Shape.WEB_JS && !webChannel(approvedCase)) {
-         add(issues, "channel.mismatch");
+      channelPolicy(approvedCase, shape, issues);
+      if (!issues.isEmpty()) {
+         return new Binding(shape, issues);
       }
       Path source;
       byte[] bytes;
@@ -181,16 +188,53 @@ final class SourceBinding {
       return null;
    }
 
-   static boolean restChannel(CanonicalCase testCase) {
-      String protocol = testCase.metadataText("protocol").toLowerCase(Locale.ROOT);
-      String surface = testCase.metadataText("surface").toLowerCase(Locale.ROOT);
-      return Set.of("rest", "http", "https").contains(protocol) && "api".equals(surface);
+   /**
+    * Supported channel policy: the design's explicit {@code automation.layer} selects the
+    * automation method (REST requires {@code api}, desktop Web requires {@code ui}). The case
+    * must be formal with an exact {@code automation.candidate=yes}. Performance and native or
+    * unknown layers/channels are always excluded. {@code caseType} is deliberately not required
+    * to be {@code api}/{@code ui}: a functional case may use either automation method. Protocol
+    * and surface must still agree with the source shape.
+    */
+   private static void channelPolicy(CanonicalCase approvedCase, Shape shape,
+                                     List<String> issues) {
+      String layer = automationText(approvedCase, "layer").toLowerCase(Locale.ROOT);
+      String candidate = automationText(approvedCase, "candidate");
+      String caseType = approvedCase.metadataText("caseType").toLowerCase(Locale.ROOT);
+      String protocol = approvedCase.metadataText("protocol").toLowerCase(Locale.ROOT);
+      String surface = approvedCase.metadataText("surface").toLowerCase(Locale.ROOT);
+      if (!approvedCase.formal()) {
+         add(issues, "case.notFormal");
+      }
+      if (!"yes".equals(candidate)) {
+         add(issues, "automation.candidate");
+      }
+      if ("performance".equals(caseType) || "performance".equals(layer)) {
+         add(issues, "performance.blocked");
+      }
+      String expectedLayer = shape == Shape.REST_FEATURE ? "api" : "ui";
+      if (!expectedLayer.equals(layer)) {
+         add(issues, "automation.layer");
+      }
+      if (shape == Shape.REST_FEATURE) {
+         if (!REST_PROTOCOLS.contains(protocol) || !"api".equals(surface)) {
+            add(issues, "channel.mismatch");
+         }
+      } else if (!WEB_PROTOCOLS.contains(protocol) || !"web".equals(surface)) {
+         add(issues, "channel.mismatch");
+      }
+      if (NATIVE.contains(layer) || NATIVE.contains(protocol) || NATIVE.contains(surface)
+         || NATIVE.contains(caseType)) {
+         add(issues, "channel.native");
+      }
+      if (!KNOWN_LAYERS.contains(layer)) {
+         add(issues, "channel.unknown");
+      }
    }
 
-   static boolean webChannel(CanonicalCase testCase) {
-      String protocol = testCase.metadataText("protocol").toLowerCase(Locale.ROOT);
-      String surface = testCase.metadataText("surface").toLowerCase(Locale.ROOT);
-      return Set.of("web", "http", "https").contains(protocol) && "web".equals(surface);
+   private static String automationText(CanonicalCase testCase, String key) {
+      Object value = testCase.metadataMap("automation").get(key);
+      return value instanceof String text ? text : "";
    }
 
    /** Canonical {@code // @scenario:}/{@code @assertion:}/{@code @req:} header parse. */
@@ -214,20 +258,20 @@ final class SourceBinding {
          String value = annotation.group(2).trim();
          switch (key) {
             case "scenario" -> {
-               if (!scenario.isEmpty() && !scenario.equals(value)) {
+               if (!scenario.isEmpty()) {
                   throw new IllegalArgumentException(
-                     "the check carries multiple scenario ids");
+                     "the check carries duplicate scenario ids");
                }
                scenario = value;
             }
             case "assertion" -> {
                for (String item : value.split(",")) {
-                  addUnique(assertions, item);
+                  addStrict(assertions, item, "assertion id");
                }
             }
             case "req" -> {
                for (String item : value.split(",")) {
-                  addUnique(criteria, item);
+                  addStrict(criteria, item, "requirement criterion");
                }
             }
             default -> {
@@ -252,6 +296,10 @@ final class SourceBinding {
       }
       List<ScenarioTags> scenarios = new ArrayList<>();
       for (FeatureSection section : feature.getSections()) {
+         if (section.isOutline()) {
+            throw new IllegalArgumentException(
+               "scenario outlines are not supported by restricted source binding");
+         }
          Scenario scenario = section.getScenario();
          if (scenario == null) {
             continue;
@@ -266,13 +314,13 @@ final class SourceBinding {
                String value = text.substring("scenario=".length());
                if (scenarioId.isEmpty()) {
                   scenarioId = value;
-               } else if (!scenarioId.equals(value)) {
+               } else {
                   throw new IllegalArgumentException("a scenario carries multiple ids");
                }
             } else if (text.startsWith("assertion=")) {
-               addUnique(assertionIds, text.substring("assertion=".length()));
+               addStrict(assertionIds, text.substring("assertion=".length()), "assertion id");
             } else if (text.startsWith("req=")) {
-               addUnique(criteria, text.substring("req=".length()));
+               addStrict(criteria, text.substring("req=".length()), "requirement criterion");
             }
          }
          scenarios.add(new ScenarioTags(scenarioId, assertionIds, criteria));
@@ -280,11 +328,15 @@ final class SourceBinding {
       return new SourceTags(scenarios);
    }
 
-   private static void addUnique(List<String> values, String value) {
+   private static void addStrict(List<String> values, String value, String label) {
       String text = value == null ? "" : value.trim();
-      if (!text.isEmpty() && !values.contains(text)) {
-         values.add(text);
+      if (text.isEmpty()) {
+         return;
       }
+      if (values.contains(text)) {
+         throw new IllegalArgumentException("duplicate " + label + ": " + text);
+      }
+      values.add(text);
    }
 
    private static void add(List<String> issues, String issue) {

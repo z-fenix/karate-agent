@@ -23,10 +23,14 @@ import java.util.Set;
  * the failure lands on an approved assertion with expected/actual/failed-step evidence and no
  * script/environment classification. Neither result writes a business execution result.</p>
  *
- * <p><b>Product-red exception:</b> a failed step can abort later assertions in the same scenario.
- * A terminal failed run may therefore omit later approved assertion outcomes, but every declared
- * scenario unit must still be selected and executed, and the reliable failed approved assertion
- * with its failed-step evidence must be present. Missing scenario units never become product red.</p>
+ * <p><b>Product-red exception (eligibility only):</b> a failed step can abort later assertions in
+ * the same scenario. A terminal failed run may therefore omit later approved assertion outcomes
+ * in a scenario that contains a reliable failed approved assertion, but every declared scenario
+ * unit must still be selected and executed. Missing approved assertions in any other executed
+ * scenario are inconclusive. This red is only an eligibility signal for one formal confirmation
+ * run: it writes no business failure or Bug, green still requires every approved assertion, and
+ * the formal run owns the final classification. Scenario outlines and repeated source ids remain
+ * fail-closed under the restricted source binding; outline support is not added here.</p>
  *
  * <p>The context-free public {@link #validate(AutomationManifest, RunEvidence)} never authorizes
  * eligibility; it returns {@code not-validated}. The authorized production route is

@@ -59,6 +59,31 @@ public final class RunFixtures {
          "user-service", "TP-API-001");
    }
 
+   public static CanonicalCase performanceCaseCandidateYes() {
+      return AutomationFixtures.withAutomationCandidate(
+         AutomationFixtures.performanceCase(), "yes");
+   }
+
+   public static CanonicalCase nonYesApiCase() {
+      return AutomationFixtures.withAutomationCandidate(restCase(), "no");
+   }
+
+   public static CanonicalCase nonFormalApiCase() {
+      CanonicalCase base = restCase();
+      return new CanonicalCase(base.caseId(), base.module(), base.title(), base.preconditions(),
+         base.steps(), base.expectedResult(), base.priority(), base.executionResult(),
+         CanonicalCase.CANDIDATE, base.gap(), base.metadata());
+   }
+
+   public static CanonicalCase functionalApiCase() {
+      return ApiFixtures.withMetadata(restCase(), Map.of("caseType", "functional"));
+   }
+
+   public static CanonicalCase functionalUiCase() {
+      return WebFixtures.withMetadata(AutomationFixtures.webCase(),
+         Map.of("caseType", "functional"));
+   }
+
    public static AutomationManifest greenManifest() {
       return new AutomationManifest(CASE_ID, AutomationManifest.caseDigest(nonRestCase()),
          "automation/features/USR-001.feature",

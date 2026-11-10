@@ -384,6 +384,122 @@ public class TechnicalValidationServiceTest {
       assertFalse(different.formalEligible());
    }
 
+   @Test
+   public void performanceCandidateYesIsBlockedByLayerNotCandidate() throws Exception {
+      Path project = temporary.newFolder("performance-layer-project").toPath();
+      Workspace workspace = Workspace.create(project, "flow-1");
+      CanonicalCase performance = RunFixtures.performanceCaseCandidateYes();
+      String source = RunFixtures.taggedFeature("PERF-001-main",
+         List.of("PERF-001-A1"), List.of("REQ-001/criterion-1"));
+      AutomationManifest manifest = RunFixtures.manifestForSource(performance,
+         "automation/features/PERF-001.feature", source, List.of("PERF-001-main"),
+         List.of("REQ-001/criterion-1"), List.of("PERF-001-A1"),
+         "automation/evidence/PERF-001-authoring-evidence.json");
+      workspace.replaceAtomic(manifest.scriptRef(), source.getBytes(StandardCharsets.UTF_8));
+
+      SourceBinding.Binding binding = SourceBinding.check(workspace, performance, manifest);
+      assertTrue(binding.issues().contains("performance.blocked"));
+      assertFalse(binding.issues().contains("automation.candidate"));
+   }
+
+   @Test
+   public void nonYesAndNonFormalCasesAreBlocked() throws Exception {
+      Path project = temporary.newFolder("candidate-formal-project").toPath();
+      Workspace workspace = Workspace.create(project, "flow-1");
+      String source = RunFixtures.taggedFeature("USR-001-main",
+         List.of("USR-001-A1"), List.of("REQ-001/criterion-1"));
+
+      CanonicalCase nonYes = RunFixtures.nonYesApiCase();
+      AutomationManifest nonYesManifest = RunFixtures.manifestForSource(nonYes,
+         "automation/features/USR-001-nonyes.feature", source, List.of("USR-001-main"),
+         List.of("REQ-001/criterion-1"), List.of("USR-001-A1"),
+         "automation/evidence/USR-001-nonyes-evidence.json");
+      workspace.replaceAtomic(nonYesManifest.scriptRef(), source.getBytes(StandardCharsets.UTF_8));
+      assertTrue(SourceBinding.check(workspace, nonYes, nonYesManifest).issues()
+         .contains("automation.candidate"));
+
+      CanonicalCase nonFormal = RunFixtures.nonFormalApiCase();
+      AutomationManifest nonFormalManifest = RunFixtures.manifestForSource(nonFormal,
+         "automation/features/USR-001-nonformal.feature", source, List.of("USR-001-main"),
+         List.of("REQ-001/criterion-1"), List.of("USR-001-A1"),
+         "automation/evidence/USR-001-nonformal-evidence.json");
+      workspace.replaceAtomic(nonFormalManifest.scriptRef(),
+         source.getBytes(StandardCharsets.UTF_8));
+      SourceBinding.Binding binding = SourceBinding.check(workspace, nonFormal,
+         nonFormalManifest);
+      assertTrue(binding.issues().contains("case.notFormal"));
+      assertFalse(binding.issues().contains("automation.candidate"));
+   }
+
+   @Test
+   public void functionalCaseMayUseApiOrUiAutomationLayer() throws Exception {
+      Path project = temporary.newFolder("functional-layer-project").toPath();
+      Workspace workspace = Workspace.create(project, "flow-1");
+
+      CanonicalCase api = RunFixtures.functionalApiCase();
+      String apiSource = RunFixtures.restFeature().text();
+      AutomationManifest apiManifest = RunFixtures.manifestForSource(api,
+         "automation/features/FUNC-API.feature", apiSource, List.of("USR-001-main"),
+         api.metadataStrings("requirementCriteria"), RunFixtures.REST_ASSERTIONS,
+         "automation/evidence/FUNC-API-evidence.json");
+      workspace.replaceAtomic(apiManifest.scriptRef(), apiSource.getBytes(StandardCharsets.UTF_8));
+      assertTrue(SourceBinding.check(workspace, api, apiManifest).issues().isEmpty());
+
+      CanonicalCase ui = RunFixtures.functionalUiCase();
+      String uiSource = RunFixtures.webCheckSource();
+      AutomationManifest uiManifest = RunFixtures.manifestForSource(ui,
+         "automation/checks/FUNC-UI.js", uiSource, List.of("WEB-001-main"),
+         ui.metadataStrings("requirementCriteria"), List.of("WEB-001-A1"),
+         "automation/evidence/FUNC-UI-evidence.json");
+      workspace.replaceAtomic(uiManifest.scriptRef(), uiSource.getBytes(StandardCharsets.UTF_8));
+      assertTrue(SourceBinding.check(workspace, ui, uiManifest).issues().isEmpty());
+   }
+
+   @Test
+   public void duplicateJsHeaderIdsAreRejectedBeforeRunnerInvocation() throws Exception {
+      Path project = temporary.newFolder("duplicate-js-project").toPath();
+      Path check = project.resolve("check.js");
+      Files.writeString(check, """
+         // @scenario: LOCAL-001-main
+         // @scenario: LOCAL-001-main
+         // @assertion: LOCAL-001-A1, LOCAL-001-A1
+         // @req: REQ-001/criterion-1
+         var value = 1;
+         """, StandardCharsets.UTF_8);
+      String digest = Sha256.a(Files.readAllBytes(check));
+      KarateRunGateway gateway = new KarateRunGateway(project);
+      SuiteRequest request = SuiteRequest.builder().paths("check.js").dryRun(true)
+         .origin(SuiteRequest.ORIGIN_DRY_RUN).mode(SuiteRequest.MODE_STATIC)
+         .caseId("LOCAL-001").sourceDigest(digest).build();
+
+      assertThrows(IllegalArgumentException.class, () -> gateway.suite(request));
+      assertFalse(Files.exists(project.resolve("runs")));
+   }
+
+   @Test
+   public void scenarioOutlineSourceIsRejectedByBinding() throws Exception {
+      Path project = temporary.newFolder("outline-project").toPath();
+      Workspace workspace = Workspace.create(project, "flow-1");
+      String source = """
+         Feature: outline
+           @scenario=USR-001-main @assertion=USR-001-A1 @req=REQ-001/criterion-1
+           Scenario Outline: outline
+             * match <x> == <x>
+             Examples:
+               | x |
+               | 1 |
+         """;
+      AutomationManifest manifest = RunFixtures.manifestForSource(RunFixtures.restCase(),
+         "automation/features/outline.feature", source, List.of("USR-001-main"),
+         List.of("REQ-001/criterion-1"), List.of("USR-001-A1"), RunFixtures.REST_EVIDENCE);
+      workspace.replaceAtomic(manifest.scriptRef(), source.getBytes(StandardCharsets.UTF_8));
+
+      TechnicalValidation result = validator.validateSaved(workspace, RunFixtures.restCase(),
+         manifest, RunFixtures.greenFor(manifest));
+      assertEquals("not-validated", result.status());
+      assertTrue(result.issues().contains("source.parse"));
+   }
+
    private void writeManifestFeature(Path project) throws Exception {
       Files.writeString(project.resolve("check.feature"), """
          Feature: local deterministic check

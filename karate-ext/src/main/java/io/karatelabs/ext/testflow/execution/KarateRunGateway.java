@@ -78,6 +78,14 @@ public final class KarateRunGateway implements RunGateway {
          throw new IllegalArgumentException("request is required");
       }
       SourceFile source = verifySource(request);
+      if (source.path() != null && source.path().getFileName().toString().endsWith(".js")) {
+         try {
+            SourceBinding.jsHeader(read(source.path()));
+         } catch (RuntimeException e) {
+            throw new IllegalArgumentException(
+               "invalid Web check header before execution: " + message(e), e);
+         }
+      }
       Object function = runner.jsGet("suite");
       if (!(function instanceof JavaInvokable suite)) {
          throw new IllegalStateException("the existing Runner has no suite dispatch function");
