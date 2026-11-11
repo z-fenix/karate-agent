@@ -84,11 +84,29 @@
       }
     },
     {
-      "if": { "properties": { "triggerOrigin": { "const": "user_supplied" } } },
+      "if": {
+        "properties": {
+          "triggerOrigin": { "const": "user_supplied" },
+          "workflow": { "not": { "const": "prompt" } }
+        },
+        "required": ["triggerOrigin", "workflow"]
+      },
       "then": {
         "properties": {
           "requirementApprovalRef": { "type": "null" },
           "testApprovalRef": { "type": "null" },
+          "runId": { "type": "null" },
+          "caseIds": { "maxItems": 0 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "workflow": { "const": "prompt" } },
+        "required": ["workflow"]
+      },
+      "then": {
+        "properties": {
           "runId": { "type": "null" },
           "caseIds": { "maxItems": 0 }
         }

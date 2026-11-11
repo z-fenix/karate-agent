@@ -105,8 +105,9 @@ public final class TestFlowStateMachine {
             TestFlowState.AUDITING, TestFlowState.CLARIFYING, TestFlowState.BLOCKED,
             TestFlowState.FAILED));
       map.put(TestFlowState.PROMPT_TESTING,
-         Set.of(TestFlowState.EXECUTING, TestFlowState.REPORTING, TestFlowState.AUDITING,
-            TestFlowState.CLARIFYING, TestFlowState.BLOCKED, TestFlowState.FAILED));
+         Set.of(TestFlowState.STATIC_VERIFYING, TestFlowState.EXECUTING, TestFlowState.REPORTING,
+            TestFlowState.AUDITING, TestFlowState.CLARIFYING, TestFlowState.BLOCKED,
+            TestFlowState.FAILED));
       map.put(TestFlowState.EXECUTING,
          Set.of(TestFlowState.DIAGNOSING, TestFlowState.REPORTING, TestFlowState.AUDITING,
             TestFlowState.CLARIFYING, TestFlowState.BLOCKED, TestFlowState.FAILED));

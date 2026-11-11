@@ -118,7 +118,7 @@ public final class AuxiliaryAnalysisService {
    private static final List<String> PROVENANCE_INPUT_KEYS =
       List.of("requirementApprovalRef", "testApprovalRef", "runId", "caseIds");
    private static final Set<String> ALLOWED_PROJECTION_FIELDS =
-      Set.of("regression", "log", "bug", "sql");
+      Set.of("regression", "log", "bug", "sql", "prompt");
    private static final Set<String> PROTECTED_REPORT_FIELDS = Set.of(
       "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
       "jsonPath", "linkageStatus", "businessTestVerdict", "reportDigest");
@@ -166,6 +166,14 @@ public final class AuxiliaryAnalysisService {
             SqlAnalysisWorkflow.Prepared prepared = SqlAnalysisWorkflow.prepare(current);
             return new Prepared(prepared.request(), prepared.projection());
          });
+      }
+      if (request.workflowKind() == AnalysisKind.PROMPT) {
+         // Standalone Prompt analysis may only produce a plan/NOT_RUN. It never constructs a
+         // harness or invokes a model; only the explicit post-T TestFlowService route may run
+         // controlled fresh contexts.
+         return analyzeInternal(request,
+            io.karatelabs.ext.testflow.analysis.prompt.PromptTestService.standalonePlan(request),
+            null);
       }
       return analyzeInternal(request, null, null);
    }
@@ -940,12 +948,13 @@ public final class AuxiliaryAnalysisService {
       ArtifactRef markdownRef = workspace.replaceAtomic(directory + "/report.md", markdown);
 
       AnalysisReport placeholder = new AnalysisReport(analysisId, envelope, markdownRef.path(),
-         jsonPath, ZERO_DIGEST, linkageStatus, null, null, null, null, null);
+         jsonPath, ZERO_DIGEST, linkageStatus, null, null, null, null, null, null);
       Map<String, Object> document = placeholder.toDocument(flowId, markdownRef.sha256());
       Map<String, Object> regression = null;
       Map<String, Object> log = null;
       Map<String, Object> bug = null;
       Map<String, Object> sql = null;
+      Map<String, Object> prompt = null;
       if (!extra.isEmpty()) {
          document.putAll(extra);
          if (extra.get("regression") instanceof Map<?, ?> raw) {
@@ -960,6 +969,9 @@ public final class AuxiliaryAnalysisService {
          if (extra.get("sql") instanceof Map<?, ?> raw) {
             sql = stringMap(raw);
          }
+         if (extra.get("prompt") instanceof Map<?, ?> raw) {
+            prompt = stringMap(raw);
+         }
       }
       AnalysisReport.validateDocument(document);
       byte[] json = pretty(document);
@@ -970,7 +982,7 @@ public final class AuxiliaryAnalysisService {
             "analysis report path was unexpectedly replaced: " + jsonRef.path());
       }
       return new AnalysisReport(analysisId, envelope, markdownRef.path(), jsonRef.path(),
-         digest, linkageStatus, regression, log, bug, sql, markdownText);
+         digest, linkageStatus, regression, log, bug, sql, prompt, markdownText);
    }
 
    private static void validateProjectionFields(Map<String, Object> extra) {

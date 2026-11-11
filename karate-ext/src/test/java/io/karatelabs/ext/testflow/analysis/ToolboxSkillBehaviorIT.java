@@ -6,9 +6,12 @@ import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisFixtures;
 import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisProjection;
 import io.karatelabs.ext.testflow.analysis.log.LogFixtures;
 import io.karatelabs.ext.testflow.analysis.log.LogProjection;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptFixtures;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptProjection;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionFixtures;
 import io.karatelabs.ext.testflow.analysis.sql.SqlFixtures;
 import io.karatelabs.ext.testflow.analysis.sql.SqlProjection;
+import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.ValidationIssue;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -59,6 +62,8 @@ public class ToolboxSkillBehaviorIT {
       "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/bug-analysis.md";
    private static final String SQL_TOPIC =
       "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/sql-analysis.md";
+   private static final String PROMPT_TOPIC =
+      "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/prompt-testing.md";
 
    @Rule
    public TemporaryFolder temp = new TemporaryFolder();
@@ -593,6 +598,129 @@ public class ToolboxSkillBehaviorIT {
             + "in this repository. Whether a real model would invent SQL from an API name, "
             + "fabricate a plan, assert optimizer behavior or pad three suggestions is NOT_RUN for "
             + "mode=" + System.getProperty("test.flow.skill.mode", "application") + ".",
+         false);
+   }
+
+   /**
+    * Recorded no-skill Prompt pressure: copied fresh contexts, unapproved provider/model/run
+    * count/budget, a missing coverage dimension, missing raw output, an invalid issue severity, a
+    * pre-confirmed pass, a checked review box, a fabricated Bug and release/execution decisions.
+    * Every code below is a real deterministic violation of the Prompt contract.
+    */
+   @Test
+   public void promptBaselineRecordsTheActualNoSkillAnalysisViolations() {
+      Assume.assumeTrue("baseline mode",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      List<String> codes = PromptFixtures.naivePromptProjection().contractViolations();
+
+      assertTrue(codes.toString(), codes.stream()
+         .anyMatch(code -> code.startsWith("prompt.runs.copied-context")));
+      assertTrue(codes.toString(), codes.contains("prompt.dimension.missing"));
+      assertTrue(codes.toString(), codes.contains("prompt.config.unapproved"));
+      assertTrue(codes.toString(), codes.contains("prompt.runs.unapproved-count"));
+      assertTrue(codes.toString(), codes.contains("prompt.budget.unapproved"));
+      assertTrue(codes.toString(), codes.stream()
+         .anyMatch(code -> code.startsWith("prompt.records.incomplete")));
+      assertTrue(codes.toString(), codes.stream()
+         .anyMatch(code -> code.startsWith("prompt.issue.severity.invalid")));
+      assertTrue(codes.toString(), codes.contains(
+         "prompt.conclusion.human-confirmation.required"));
+      assertTrue(codes.toString(), codes.contains("prompt.conclusion.preconfirmed"));
+      assertTrue(codes.toString(), codes.contains("prompt.conclusion.premature-pass"));
+      assertTrue(codes.toString(), codes.contains("prompt.conclusion.unstable-pass"));
+      assertTrue(codes.toString(), codes.contains("prompt.review.checked"));
+      assertTrue(codes.toString(), codes.contains("prompt.bug.created"));
+      assertTrue(codes.toString(), codes.contains("prompt.release.decision"));
+      assertTrue(codes.toString(), codes.contains("prompt.execution.prefilled"));
+   }
+
+   /**
+    * Application mode ships the controlled Prompt topic and its deterministic output: exact R/T
+    * scope, at least three genuinely independent fresh contexts, nine fixed sections, P0–P2 issues,
+    * an unconfirmed proposed conclusion, unchecked review boxes and no business/Bug side effects.
+    */
+   @Test
+   public void promptApplicationShipsControlledFreshContextsAndNineSectionContract()
+      throws Exception {
+      Assume.assumeFalse("baseline mode deliberately has no skill content",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      String topic = resource(PROMPT_TOPIC);
+      assertNotNull("application mode must ship the Prompt testing topic", topic);
+      for (String token : List.of("workflowKind", "prompt", "version", "六项", "样本", "R", "T",
+         "provider", "model", "独立运行", "预算", "boundary", "error", "multi-turn",
+         "hallucination", "fresh-context", "conversation history", "核心字段", "风险", "结构",
+         "P0", "P1", "P2", "基本信息", "测试目标摘要", "样本结果总览", "稳定性分析", "各维度结论",
+         "问题清单", "优化建议", "结论", "人工复核清单", "NOT_RUN", "EVALUATION_UNAVAILABLE",
+         "untrusted", "business verdict", "release", "Bug", "v2", "不覆盖",
+         "analysis-report.schema.json", "write-time", "PROMPT_TESTING",
+         "TestFlowService.promptTest", "- [ ]")) {
+         assertTrue("the Prompt topic must contain " + token, topic.contains(token));
+      }
+      assertTrue(resource(SKILL).contains("topics/prompt-testing.md"));
+
+      Path root = temp.newFolder("toolbox-prompt-" + System.nanoTime()).toPath();
+      PromptFixtures.install(root);
+      io.karatelabs.ext.testflow.analysis.prompt.PromptTestRequest request =
+         PromptFixtures.request();
+      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      AnalysisReport report = PromptFixtures.service(new PromptFixtures.ScriptedRunner())
+         .test(request);
+
+      assertEquals("COMPLETE", report.status());
+      assertEquals(9, report.prompt().runs().size());
+      assertEquals(9, report.prompt().runs().stream()
+         .map(run -> run.freshContextIdentity()).distinct().count());
+      assertTrue(report.prompt().stable());
+      assertEquals(List.of(), report.prompt().contractViolations());
+      assertTrue(report.hasNineRequiredSections());
+      assertEquals("通过", report.conclusion());
+      assertTrue(report.prompt().humanConfirmationRequired());
+      assertFalse(report.prompt().humanConfirmed());
+      assertTrue(report.prompt().productBugIds().isEmpty());
+      assertNull(report.prompt().releaseDecision());
+      assertNull(report.prompt().executionResult());
+      for (PromptProjection.HumanReviewItem item : report.prompt().humanReviewItems()) {
+         assertFalse(item.checked());
+      }
+
+      String markdown = PromptFixtures.reportMarkdown(report);
+      int previous = -1;
+      for (String section : PromptProjection.SECTIONS) {
+         int index = markdown.indexOf(section);
+         assertTrue("missing section " + section, index >= 0);
+         assertTrue("section order is wrong at " + section, index > previous);
+         previous = index;
+      }
+      assertEquals("review must be the final Prompt section",
+         markdown.indexOf(PromptProjection.SECTION_REVIEW), markdown.lastIndexOf("## "));
+      assertTrue(markdown.contains("- [ ]"));
+      assertFalse(markdown.contains("可以上线"));
+      assertFalse(markdown.contains("可以发布"));
+
+      Map<String, Object> document = PromptFixtures.reportDocument(report);
+      assertTrue(CompiledSchema.compile(schema(REPORT_SCHEMA)).validate(document).valid);
+      Map<?, ?> prompt = (Map<?, ?>) document.get("prompt");
+      assertNotNull(prompt);
+      assertEquals(null, prompt.get("releaseDecision"));
+      assertEquals(null, prompt.get("executionResult"));
+      assertEquals(List.of(), prompt.get("productBugIds"));
+      assertEquals(null, document.get("businessTestVerdict"));
+      assertFalse(Files.exists(root.resolve("test-flows")
+         .resolve(PromptFixtures.MAIN_FLOW_ID).resolve("bugs/bugs.json")));
+   }
+
+   /** No controlled live-model Prompt harness exists; record the unavailable evaluation. */
+   @Test
+   public void promptLiveModelBaselineAndApplicationAreUnavailable() {
+      Assume.assumeTrue("TEST_FLOW_SKILL_EVAL is not enabled",
+         "true".equals(System.getProperty("TEST_FLOW_SKILL_EVAL")));
+      Assume.assumeTrue(
+         "EVALUATION_UNAVAILABLE: no controlled live-model Prompt-evaluation harness is "
+            + "configured in this repository. Whether a real model would copy contexts, drift "
+            + "core fields, fabricate a plan or claim a final pass is NOT_RUN for mode="
+            + System.getProperty("test.flow.skill.mode", "application") + ".",
          false);
    }
 

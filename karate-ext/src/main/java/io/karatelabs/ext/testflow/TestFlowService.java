@@ -4,12 +4,17 @@ import io.karatelabs.common.Json;
 import io.karatelabs.ext.agent.runtime.AgentExtension;
 import io.karatelabs.ext.common.MaxPaths;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.analysis.AnalysisReport;
 import io.karatelabs.ext.testflow.analysis.AnalysisRequest;
 import io.karatelabs.ext.testflow.analysis.AnalysisResult;
 import io.karatelabs.ext.testflow.analysis.AnalysisReviewService;
 import io.karatelabs.ext.testflow.analysis.AuxiliaryAnalysisService;
 import io.karatelabs.ext.testflow.analysis.ReviewRecord;
 import io.karatelabs.ext.testflow.analysis.ReviewRequest;
+import io.karatelabs.ext.testflow.analysis.prompt.FreshContextRunner;
+import io.karatelabs.ext.testflow.analysis.prompt.HarnessFreshContextRunner;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptTestRequest;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptTestService;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionImport;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionLink;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionScopeImporter;
@@ -101,6 +106,7 @@ public final class TestFlowService {
    private final ApprovalService approvals;
    private final AuxiliaryAnalysisService analysisService;
    private final AnalysisReviewService analysisReviews;
+   private final PromptTestService promptTests;
    private final io.karatelabs.ext.testflow.automation.web.WebAuthoringService webAuthoring;
 
    public TestFlowService(Path projectRoot) {
@@ -108,7 +114,16 @@ public final class TestFlowService {
    }
 
    public TestFlowService(Path projectRoot, TestFlowStageExecutor stageExecutor) {
-      this(projectRoot, stageExecutor, null);
+      this(projectRoot, stageExecutor, null, null);
+   }
+
+   /**
+    * Provider seam for approved embedders and deterministic integration tests that already own a
+    * controlled fresh-context runner. The production path always constructs the real AgentHarness
+    * runner; no external model call is implicit.
+    */
+   public TestFlowService(Path projectRoot, FreshContextRunner promptRunner) {
+      this(projectRoot, new TestFlowStageRunner(), null, promptRunner);
    }
 
    /**
@@ -118,6 +133,12 @@ public final class TestFlowService {
     */
    TestFlowService(Path projectRoot, TestFlowStageExecutor stageExecutor,
                    io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider sessions) {
+      this(projectRoot, stageExecutor, sessions, null);
+   }
+
+   TestFlowService(Path projectRoot, TestFlowStageExecutor stageExecutor,
+                   io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider sessions,
+                   FreshContextRunner promptRunner) {
       Objects.requireNonNull(projectRoot, "projectRoot");
       Path absolute = projectRoot.toAbsolutePath().normalize();
       if (!Files.isDirectory(absolute)) {
@@ -128,6 +149,8 @@ public final class TestFlowService {
       this.approvals = new ApprovalService(projectRoot);
       this.analysisService = new AuxiliaryAnalysisService(projectRoot);
       this.analysisReviews = new AnalysisReviewService(projectRoot);
+      this.promptTests = new PromptTestService(absolute, promptRunner == null
+         ? new HarnessFreshContextRunner() : promptRunner);
       this.webAuthoring = sessions == null
          ? new io.karatelabs.ext.testflow.automation.web.WebAuthoringService(absolute)
          : new io.karatelabs.ext.testflow.automation.web.WebAuthoringService(absolute, sessions);
@@ -184,6 +207,16 @@ public final class TestFlowService {
     */
    public AnalysisResult analyze(AnalysisRequest request) {
       return analysisService.analyze(request);
+   }
+
+   /**
+    * Runs controlled Prompt stability testing on an already T-approved main flow. This is the only
+    * route that may enter {@code PROMPT_TESTING}, save independent fresh-context records and return
+    * to the saved main state or {@code REPORTING}. It never changes R/T approvals, business case
+    * results, Bugs or a release decision. Standalone {@code analyze(prompt)} only plans/`NOT_RUN`.
+    */
+   public AnalysisReport promptTest(PromptTestRequest request) {
+      return promptTests.test(request);
    }
 
    /**

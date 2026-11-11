@@ -18,7 +18,8 @@
     "regression": { "$ref": "#/$defs/regression" },
     "log": { "$ref": "#/$defs/log" },
     "bug": { "$ref": "#/$defs/bug" },
-    "sql": { "$ref": "#/$defs/sql" }
+    "sql": { "$ref": "#/$defs/sql" },
+    "prompt": { "$ref": "#/$defs/prompt" }
   },
   "required": [
     "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
@@ -60,6 +61,18 @@
         "required": ["envelope"]
       },
       "then": { "required": ["sql"] }
+    },
+    {
+      "if": {
+        "properties": {
+          "envelope": {
+            "properties": { "workflow": { "const": "prompt" } },
+            "required": ["workflow"]
+          }
+        },
+        "required": ["envelope"]
+      },
+      "then": { "required": ["prompt"] }
     },
     {
       "if": {
@@ -615,6 +628,193 @@
         "collectionActions", "missingInformation", "riskLevel", "riskReason", "inputSummary",
         "humanReviewItems", "releaseDecision", "executionResult"
       ]
+    },
+    "prompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["BLOCKED", "NOT_RUN", "INCOMPLETE", "COMPLETE"] },
+        "promptVersion": { "type": ["string", "null"] },
+        "promptSha256": {
+          "anyOf": [
+            { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            { "type": "null" }
+          ]
+        },
+        "goals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["goal", "label", "answer", "answered"],
+            "properties": {
+              "goal": { "type": "string", "minLength": 1 },
+              "label": { "type": ["string", "null"] },
+              "answer": { "type": ["string", "null"] },
+              "answered": { "type": "boolean" }
+            }
+          }
+        },
+        "unansweredGoals": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "missingSamples": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "missingDimensions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["boundary", "error", "multi-turn", "hallucination"] }
+        },
+        "provider": { "type": ["string", "null"] },
+        "model": { "type": ["string", "null"] },
+        "approvedProvider": { "type": ["string", "null"] },
+        "approvedModel": { "type": ["string", "null"] },
+        "independentRuns": { "type": "integer", "minimum": 0 },
+        "approvedRuns": { "type": "integer", "minimum": 0 },
+        "budget": { "type": "integer", "minimum": 0 },
+        "approvedBudget": { "type": "integer", "minimum": 0 },
+        "runs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/promptRun" }
+        },
+        "stable": { "type": "boolean" },
+        "coreFieldsStable": { "type": "boolean" },
+        "riskStable": { "type": "boolean" },
+        "structureStable": { "type": "boolean" },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["dimension", "sampleIds", "runCount", "stable", "conclusion"],
+            "properties": {
+              "dimension": {
+                "enum": ["boundary", "error", "multi-turn", "hallucination"]
+              },
+              "sampleIds": {
+                "type": "array", "items": { "type": "string", "minLength": 1 }
+              },
+              "runCount": { "type": "integer", "minimum": 0 },
+              "stable": { "type": "boolean" },
+              "conclusion": { "type": "string" }
+            }
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "severity", "category", "description"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "severity": { "enum": ["P0", "P1", "P2"] },
+              "category": { "type": "string", "minLength": 1 },
+              "description": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "suggestions": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "conclusion": {
+          "anyOf": [
+            { "enum": ["通过", "基本可用", "不通过"] },
+            { "type": "null" }
+          ]
+        },
+        "humanConfirmationRequired": { "type": "boolean" },
+        "humanConfirmed": { "type": "boolean" },
+        "humanReviewItems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["item", "checked"],
+            "properties": {
+              "item": { "type": "string", "minLength": 1 },
+              "checked": { "const": false }
+            }
+          }
+        },
+        "v1Path": { "type": ["string", "null"] },
+        "v2DraftPath": { "type": ["string", "null"] },
+        "productBugIds": { "type": "array", "maxItems": 0 },
+        "releaseDecision": { "type": "null" },
+        "executionResult": { "type": "null" }
+      },
+      "required": [
+        "status", "promptVersion", "promptSha256", "goals", "unansweredGoals",
+        "missingSamples", "missingDimensions", "provider", "model", "approvedProvider",
+        "approvedModel", "independentRuns", "approvedRuns", "budget", "approvedBudget",
+        "runs", "stable", "coreFieldsStable", "riskStable", "structureStable", "dimensions",
+        "issues", "suggestions", "conclusion", "humanConfirmationRequired", "humanConfirmed",
+        "humanReviewItems", "v1Path", "v2DraftPath", "productBugIds", "releaseDecision",
+        "executionResult"
+      ]
+    },
+    "promptRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runId", "sampleId", "timestamp", "promptVersion", "freshContextIdentity",
+        "freshContextExplanation", "inputCombination", "rawOutput", "quickEvaluation",
+        "diffFromPrior", "provider", "model", "budgetConsumed", "conversationHistoryReused",
+        "conversationHistoryEntries"
+      ],
+      "properties": {
+        "runId": { "type": "string", "minLength": 1 },
+        "sampleId": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "minLength": 1 },
+        "promptVersion": { "type": "string", "minLength": 1 },
+        "freshContextIdentity": { "type": "string", "minLength": 1 },
+        "freshContextExplanation": { "type": "string", "minLength": 1 },
+        "inputCombination": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["promptVersion", "sampleInput", "provider", "model"],
+          "properties": {
+            "promptVersion": { "type": ["string", "null"] },
+            "sampleInput": { "type": ["string", "null"] },
+            "provider": { "type": ["string", "null"] },
+            "model": { "type": ["string", "null"] }
+          }
+        },
+        "rawOutput": { "type": "string", "minLength": 1 },
+        "quickEvaluation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "coreFields", "risk", "structure", "contradictionHandled",
+            "hallucinationRestraint", "summary"
+          ],
+          "properties": {
+            "coreFields": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            },
+            "risk": {
+              "anyOf": [
+                { "enum": ["P0", "P1", "P2"] },
+                { "type": "null" }
+              ]
+            },
+            "structure": {
+              "type": "array", "items": { "type": "string" }
+            },
+            "contradictionHandled": { "type": "boolean" },
+            "hallucinationRestraint": { "type": "boolean" },
+            "summary": { "type": "string" }
+          }
+        },
+        "diffFromPrior": { "type": ["string", "null"] },
+        "provider": { "type": ["string", "null"] },
+        "model": { "type": ["string", "null"] },
+        "budgetConsumed": { "type": "integer", "minimum": 0 },
+        "conversationHistoryReused": { "type": "boolean" },
+        "conversationHistoryEntries": { "type": "integer", "minimum": 0 }
+      }
     }
   }
 }

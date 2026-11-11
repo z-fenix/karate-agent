@@ -324,6 +324,50 @@ public class TestFlowTest {
    }
 
    @Test
+   public void standalonePromptAnalyzeExposesOnlyTheTypedNotRunPlanFromTheAdapter()
+      throws Exception {
+      Path root = temp.newFolder("prompt-plan").toPath();
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
+
+      Map<String, Object> inputs = new LinkedHashMap<>();
+      inputs.put("workflowVersion", "1.0");
+      inputs.put("environment", "staging");
+      inputs.put("version", "2.1.0");
+      inputs.put("verificationStatus", "insufficient_evidence");
+      inputs.put("prompt", "controlled prompt");
+      inputs.put("promptVersion", "v1");
+      inputs.put("goals", Map.of(
+         "prompt_purpose", "stability",
+         "input_output_contract", "markdown",
+         "success_criteria", "stable core fields",
+         "failure_boundary", "pending verification",
+         "usage_context", "test engineer",
+         "unacceptable_behavior", "no hallucination"));
+      inputs.put("samples", List.of());
+      inputs.put("sampleMatrix", List.of());
+      inputs.put("provider", "scripted");
+      inputs.put("model", "scripted-model");
+      inputs.put("independentRuns", 3);
+      inputs.put("budget", 1000);
+      inputs.put("evidenceRefs", List.of());
+      inputs.put("libraryMatches", List.of());
+      Map<String, Object> analyzed = asMap(analyze.call(null, Map.of(
+         "flowId", "prompt-plan-api",
+         "workflowKind", "prompt",
+         "triggerOrigin", "user_supplied",
+         "inputs", inputs)));
+
+      assertEquals("prompt", analyzed.get("workflow"));
+      assertEquals("NOT_RUN", analyzed.get("status"));
+      assertNotNull(analyzed.get("prompt"));
+      assertNull(analyzed.get("businessTestVerdict"));
+      assertNull(analyzed.get("conclusion"));
+      assertEquals(List.of("boundary", "error", "multi-turn", "hallucination"),
+         analyzed.get("missingDimensions"));
+   }
+
+   @Test
    public void analyzeBlockedReturns409WithExactFlowIdAndBlockers() throws Exception {
       Path root = temp.newFolder("analysis-blocked").toPath();
       TestFlow api = new TestFlow(TestFlowService.at(root));

@@ -351,6 +351,10 @@ public final class TestFlow extends JsDispatch {
          value.put("regression", result.report().regressionDocument());
          value.put("log", result.report().logDocument());
          value.put("bug", result.report().bugDocument());
+         value.put("prompt", result.report().promptDocument());
+         value.put("status", result.report().status());
+         value.put("conclusion", result.report().conclusion());
+         value.put("missingDimensions", result.report().missingDimensions());
          value.put("bugId", result.report().bugId());
          value.put("envelope", result.report().envelope().toMap());
          value.put("businessTestVerdict", result.businessTestVerdict());

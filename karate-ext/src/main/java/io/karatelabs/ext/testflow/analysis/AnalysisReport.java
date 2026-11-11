@@ -4,6 +4,7 @@ import io.karatelabs.common.Json;
 import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
 import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisProjection;
 import io.karatelabs.ext.testflow.analysis.log.LogProjection;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptProjection;
 import io.karatelabs.ext.testflow.analysis.regression.HistoricalSearchResult;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionProjection;
 import io.karatelabs.ext.testflow.analysis.sql.SqlProjection;
@@ -38,6 +39,7 @@ public record AnalysisReport(
    Map<String, Object> logProjection,
    Map<String, Object> bugProjection,
    Map<String, Object> sqlProjection,
+   Map<String, Object> promptProjection,
    String markdown
 ) {
 
@@ -70,6 +72,9 @@ public record AnalysisReport(
       sqlProjection = sqlProjection == null
          ? null : java.util.Collections.unmodifiableMap(
             new LinkedHashMap<>(sqlProjection));
+      promptProjection = promptProjection == null
+         ? null : java.util.Collections.unmodifiableMap(
+            new LinkedHashMap<>(promptProjection));
    }
 
    /**
@@ -97,6 +102,9 @@ public record AnalysisReport(
       }
       if (sqlProjection != null) {
          document.put("sql", sqlProjection);
+      }
+      if (promptProjection != null) {
+         document.put("prompt", promptProjection);
       }
       // Analysis-only reports never carry a business verdict or a release decision.
       document.put("businessTestVerdict", null);
@@ -163,6 +171,24 @@ public record AnalysisReport(
                "a workflow=sql report violates the typed SQL contract: " + violations);
          }
       }
+      if (document.get("prompt") != null && !"prompt".equals(envelope.get("workflow"))) {
+         throw new IllegalStateException(
+            "a typed Prompt projection is only valid for workflow=prompt, not "
+               + envelope.get("workflow"));
+      }
+      if ("prompt".equals(envelope.get("workflow"))) {
+         Map<String, Object> typed = optionalObject(document.get("prompt"));
+         if (typed == null) {
+            throw new IllegalStateException(
+               "a workflow=prompt report requires the typed Prompt projection");
+         }
+         PromptProjection projection = PromptProjection.fromMap(typed);
+         List<String> violations = projection.contractViolations();
+         if (!violations.isEmpty()) {
+            throw new IllegalStateException(
+               "a workflow=prompt report violates the typed Prompt contract: " + violations);
+         }
+      }
    }
 
    private static void validateWith(String resource, Object value, String label) {
@@ -206,7 +232,8 @@ public record AnalysisReport(
          optionalObject(document.get("regression")),
          optionalObject(document.get("log")),
          optionalObject(document.get("bug")),
-         optionalObject(document.get("sql")), null);
+         optionalObject(document.get("sql")),
+         optionalObject(document.get("prompt")), null);
    }
 
    /** The typed log projection, or {@code null} for another workflow. */
@@ -347,6 +374,39 @@ public record AnalysisReport(
    public boolean hasEightRequiredSections() {
       SqlProjection projection = sql();
       return projection != null && projection.hasEightSections();
+   }
+
+   /** The typed Prompt stability-test projection, or {@code null} for another workflow. */
+   public PromptProjection prompt() {
+      return promptProjection == null ? null : PromptProjection.fromMap(promptProjection);
+   }
+
+   public Map<String, Object> promptDocument() {
+      return promptProjection;
+   }
+
+   /** The typed Prompt workflow status, or {@code null} for another workflow. */
+   public String status() {
+      PromptProjection projection = prompt();
+      return projection == null ? null : projection.status();
+   }
+
+   /** The proposed Prompt conclusion; always requires human confirmation. */
+   public String conclusion() {
+      PromptProjection projection = prompt();
+      return projection == null ? null : projection.conclusion();
+   }
+
+   /** Coverage dimensions not proven by the approved sample matrix. */
+   public List<String> missingDimensions() {
+      PromptProjection projection = prompt();
+      return projection == null ? List.of() : projection.missingDimensions();
+   }
+
+   /** True when the typed Prompt report carries the nine fixed sections plus final review. */
+   public boolean hasNineRequiredSections() {
+      PromptProjection projection = prompt();
+      return projection != null && projection.hasNineSections();
    }
 
    private static void validateTarget(Map<String, Object> envelope, String name,

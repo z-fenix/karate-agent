@@ -119,6 +119,9 @@ historical similarity and formal-only Bug handoff are detailed in `topics/bug-an
 The SQL workflow's static-only signal detection, evidence-gated P0–P2 risk, eight fixed sections
 and no-execution/no-index-application contract are detailed in `topics/sql-analysis.md`.
 
+The Prompt workflow's exact R/T-approved scope, genuinely independent fresh-context runs, nine
+fixed sections and human-confirmed P0–P2 conclusion are detailed in `topics/prompt-testing.md`.
+
 ## Honest evaluation
 
 Template values (trace IDs, table volumes, DDL, API responses, sample severity) must never be
