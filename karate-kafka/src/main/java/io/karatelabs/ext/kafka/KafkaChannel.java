@@ -28,6 +28,7 @@ public class KafkaChannel implements Channel, SimpleObject {
    final Map<String, WireCodec> codecs = new ConcurrentHashMap<>();
    private Path root;
    private Path classpathRoot;
+   private io.karatelabs.ext.common.NativeProtocolCapture.Handle capture;
    final List<Closeable> closeables = new ArrayList<>();
 
    public KafkaChannel(Map<String, Object> config) {
@@ -35,6 +36,7 @@ public class KafkaChannel implements Channel, SimpleObject {
    }
 
    public Object init(ScenarioRuntime runtime) {
+      capture = io.karatelabs.ext.common.NativeProtocolCapture.open(runtime, "kafka");
       FeatureRuntime fr = runtime == null ? null : runtime.getFeatureRuntime();
       Suite suite = fr == null ? null : fr.getSuite();
       if (suite != null) {
@@ -63,6 +65,7 @@ public class KafkaChannel implements Channel, SimpleObject {
    }
 
    public void register(Map<String, Object> data) {
+      if (capture != null) throw new SecurityException("custom Kafka codecs unsupported for captured source");
       String name = (String)data.get("name");
       if (data.get("codec") instanceof WireCodec codec) {
          this.codecs.put(name, codec);
@@ -96,12 +99,13 @@ public class KafkaChannel implements Channel, SimpleObject {
    }
 
    public io.karatelabs.ext.kafka.KarateKafkaConsumer consumer() {
-      io.karatelabs.ext.kafka.KarateKafkaConsumer consumer = new io.karatelabs.ext.kafka.KarateKafkaConsumer(this.config, this.codecs);
+      io.karatelabs.ext.kafka.KarateKafkaConsumer consumer = new io.karatelabs.ext.kafka.KarateKafkaConsumer(this.config, this.codecs, capture);
       this.closeables.add(consumer);
       return consumer;
    }
 
    public io.karatelabs.ext.kafka.KarateKafkaProducer producer() {
+      if (capture != null) throw new SecurityException("direct Kafka production cannot satisfy SUT evidence");
       io.karatelabs.ext.kafka.KarateKafkaProducer producer = new io.karatelabs.ext.kafka.KarateKafkaProducer(this.config, this.codecs);
       this.closeables.add(producer);
       return producer;

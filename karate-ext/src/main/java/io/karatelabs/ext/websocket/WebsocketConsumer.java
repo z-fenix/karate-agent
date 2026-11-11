@@ -41,6 +41,7 @@ public class WebsocketConsumer implements SimpleObject {
    WireCodec codec;
    private JavaCallable filterFunction;
    private WsClient client;
+   io.karatelabs.ext.common.NativeProtocolCapture.Handle capture;
    private final Object lock = new Object();
    private final List<Object> results = new ArrayList<>();
    private volatile CompletableFuture<List<Object>> resultsFuture = new CompletableFuture<>();
@@ -53,6 +54,12 @@ public class WebsocketConsumer implements SimpleObject {
             this.codec = new RawCodec();
          }
 
+         if (capture != null) {
+            if (codec.getClass() != RawCodec.class || filterFunction != null
+               || (headers != null && !headers.isEmpty()) || subProtocol != null || messageCount != 1)
+               throw new SecurityException("unsupported captured WebSocket boot configuration");
+            capture.configure(url, Map.of("codec", "raw", "count", messageCount));
+         }
          WsClientOptions.Builder var1 = WsClientOptions.builder(this.url);
          if (this.headers != null) {
             var1.headers(stringHeaders(this.headers));
@@ -71,6 +78,7 @@ public class WebsocketConsumer implements SimpleObject {
 
          try {
             this.client = WsClient.connect(var2);
+            if (capture != null) capture.connected(client.connectionSnapshot());
          } catch (Exception var5) {
             String var4 = io.karatelabs.ext.websocket.WebsocketConnectionDiagnostics.a(var2, var5);
             logger.error(var4);
@@ -93,7 +101,16 @@ public class WebsocketConsumer implements SimpleObject {
 
       Object var2 = this.codec.encode(var1);
       logger.debug(">> send: {}", var2);
-      if (var2 instanceof byte[] var3) {
+      if (capture != null) {
+         try {
+            WsFrame frame = var2 instanceof byte[] bytes ? WsFrame.binary(bytes) : WsFrame.text(String.valueOf(var2));
+            client.sendAsync(frame).get(5000, TimeUnit.MILLISECONDS);
+            capture.sent(var2);
+         } catch (Exception e) {
+            capture.failed("native-send-failed");
+            throw new RuntimeException("native WebSocket send failed", e);
+         }
+      } else if (var2 instanceof byte[] var3) {
          this.client.send(var3);
       } else {
          this.client.send(String.valueOf(var2));
@@ -105,6 +122,10 @@ public class WebsocketConsumer implements SimpleObject {
    private void onFrame(WsFrame var1) {
       Object var2 = var1.isText() ? var1.getText() : var1.getBytes();
       Object var3 = this.codec.decode(var2);
+      if (capture != null) {
+         try { capture.received(var3, Map.of("frameType", var1.getType().name())); }
+         catch (RuntimeException e) { resultsFuture.completeExceptionally(e); return; }
+      }
       if (this.codec instanceof WebsocketLifecycle var4) {
          var4.onMessage(this, var3);
       } else {
@@ -140,6 +161,7 @@ public class WebsocketConsumer implements SimpleObject {
 
       if (this.client != null) {
          this.client.close();
+         if (capture != null) capture.closed(client.awaitClosed(5000));
          this.client = null;
       }
 
@@ -205,7 +227,12 @@ public class WebsocketConsumer implements SimpleObject {
 
    public Object pop() {
       var var1 = this.collect();
-      return var1.isEmpty() ? null : var1.get(0);
+      Object value = var1.isEmpty() ? null : var1.get(0);
+      if (capture != null) {
+         capture.consumed(value);
+         capture.completed(value == null ? "EMPTY" : "OK");
+      }
+      return value;
    }
 
    public void header(String var1, String var2) {

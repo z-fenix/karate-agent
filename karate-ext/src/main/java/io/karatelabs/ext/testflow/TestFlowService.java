@@ -303,6 +303,12 @@ public final class TestFlowService {
       return new io.karatelabs.ext.testflow.automation.ConditionalAuthoringService(projectRoot).author(flowId);
    }
 
+   /** Explicit live verification of the exact approved conditional sources through native Runner. */
+   public io.karatelabs.ext.testflow.execution.ProtocolExecutionBridge.Summary verifyConditional(String flowId) {
+      validateFlowId(flowId);
+      return io.karatelabs.ext.testflow.execution.ProtocolExecutionBridge.verifyAuthoring(projectRoot, flowId);
+   }
+
    /** Offline indexed-asset preparation. A caller context never replaces current persisted R/T. */
    public io.karatelabs.ext.testflow.automation.AssetPreparationResult prepareAssets(
       io.karatelabs.ext.testflow.automation.AssetWorkflowRequest request) {

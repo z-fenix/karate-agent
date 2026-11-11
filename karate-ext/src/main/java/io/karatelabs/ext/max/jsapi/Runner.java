@@ -1733,8 +1733,18 @@ public class Runner extends JsDispatch {
       }
    }
 
+   private io.karatelabs.core.RunListener nativeRunListener;
+
+   /** Java-only trusted native instrumentation; deliberately not a JS dispatch member. */
+   public Runner withRunListener(io.karatelabs.core.RunListener listener) {
+      this.nativeRunListener = java.util.Objects.requireNonNull(listener);
+      return this;
+   }
+
    private io.karatelabs.core.Runner.Builder anchored(io.karatelabs.core.Runner.Builder var1, ConsoleState.Kickoff var2) {
-      return var2.apply(var1.configDir(this.workingDir.toString()).workingDir(this.workingDir)).listener(io.karatelabs.ext.coverage.HttpExchangeEvidenceRecorder.nonCoverageListener());
+      var builder = var2.apply(var1.configDir(this.workingDir.toString()).workingDir(this.workingDir))
+         .listener(io.karatelabs.ext.coverage.HttpExchangeEvidenceRecorder.nonCoverageListener());
+      return nativeRunListener == null ? builder : builder.listener(nativeRunListener);
    }
 
    public Runner withDraftGuard(Supplier<Boolean> var1) {

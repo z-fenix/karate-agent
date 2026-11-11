@@ -100,6 +100,14 @@ final class ProductionFormalRunner {
       }
       enforceBasePolicy(policy);
       enforceSourceSecrets(workspace, manifest, policy);
+      if (io.karatelabs.ext.testflow.automation.ProtocolSource.PROTOCOLS.contains(approvedCase.metadataText("protocol"))) {
+         var started = ProtocolExecutionBridge.start(workspace, approvedCase, manifest, policy,
+            "formal", configVersion, props);
+         return new Pending(started.record(), null, List.of(), () -> {
+            var executed = started.complete().get();
+            return new Completed(executed.evidence(), List.of());
+         });
+      }
       if (manifest.scriptRef().endsWith(WEB_SCRIPT_SUFFIX)) {
          return startWeb(workspace, approvedCase, manifest, policy, configVersion);
       }

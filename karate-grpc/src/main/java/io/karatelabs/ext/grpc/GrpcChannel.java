@@ -23,6 +23,7 @@ public class GrpcChannel implements Channel {
 
    public io.karatelabs.ext.grpc.GrpcConsumer init(ScenarioRuntime scenarioRuntime) {
       io.karatelabs.ext.grpc.GrpcConsumer consumer = new io.karatelabs.ext.grpc.GrpcConsumer(this.config);
+      consumer.capture = io.karatelabs.ext.common.NativeProtocolCapture.open(scenarioRuntime, "grpc");
       FeatureRuntime fr = scenarioRuntime == null ? null : scenarioRuntime.getFeatureRuntime();
       Suite suite = fr == null ? null : fr.getSuite();
       if (suite != null) {

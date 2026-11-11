@@ -38,6 +38,41 @@ public class ConditionalChannelTest {
          "io.karatelabs.ext.testflow.automation." + type).getConstructor().newInstance());
    }
 
+   @Test public void verificationWithOnlyBlockedAssignmentsStillRequiresCurrentAuthoringState() throws Exception {
+      var context = ProtocolFixtures.approved(root, "grpc", Map.of("rpcKind", "unary"), ChannelContext.empty());
+      var service = new TestFlowService(root); service.authorConditional(context.workspace().flowId());
+      byte[] before = Files.readAllBytes(context.workspace().resolve("automation/manifest.json"));
+      new io.karatelabs.ext.testflow.core.FlowStore(context.workspace()).update(flow -> flow.withState(io.karatelabs.ext.testflow.core.TestFlowState.COMPLETED));
+      assertThrows(SecurityException.class, () -> service.verifyConditional(context.workspace().flowId()));
+      assertArrayEquals(before, Files.readAllBytes(context.workspace().resolve("automation/manifest.json")));
+   }
+
+   @Test public void kafkaDeleteTriggerRequiresTheSeparateApprovedCleanupAllowance() {
+      var testCase = ProtocolFixtures.testCase("kafka", Map.of("asyncapi", "assets/orders.yaml", "topic", "orders",
+         "sutTrigger", Map.of("url", "http://localhost:9000/trigger", "method", "DELETE"), "expected", Map.of("state", "deleted"),
+         "correlation", Map.of("triggerHeader", "X-Request-Id", "recordHeader", "request-id", "value", "approved-unique-id")));
+      var policy = new io.karatelabs.ext.testflow.core.CaseApprovalRequest.ExecutionPolicy("local", List.of("localhost"),
+         List.of("kafka", "http"), List.of(), List.of(), List.of(), List.of("USR-001"), List.of(), "none", 0, 0);
+      var fixture = ApiFixtures.installAuthoringWorkspace(root, testCase, policy, workspace -> assertDoesNotThrow(() -> {
+         AssetFixtures.index(workspace, Map.of("assets/orders.yaml", "asyncapi: '2.6.0'\nchannels: {orders: {subscribe: {}}}\n")); return null;
+      }));
+      assertThrows(SecurityException.class, () -> ProtocolSource.authorize(fixture.workspace(), testCase, policy));
+   }
+
+   @Test public void kafkaTimingWithoutExplicitApprovedEventCorrelationIsBlocked() {
+      var testCase = ProtocolFixtures.testCase("kafka", Map.of("asyncapi", "assets/orders.yaml", "topic", "orders",
+         "sutTrigger", Map.of("url", "http://localhost:9000/trigger", "method", "GET"), "expected", Map.of("state", "created")));
+      assertThrows(SecurityException.class, () -> ProtocolSource.render(testCase));
+   }
+
+   @Test public void kafkaRendersApprovedCorrelationInTheActualSutRequest() {
+      var testCase = ProtocolFixtures.testCase("kafka", Map.of("asyncapi", "assets/orders.yaml", "topic", "orders",
+         "sutTrigger", Map.of("url", "http://localhost:9000/trigger", "method", "GET"), "expected", Map.of("state", "created"),
+         "correlation", Map.of("triggerHeader", "X-Request-Id", "recordHeader", "request-id", "value", "approved-unique-id")));
+      String source = ProtocolSource.render(testCase);
+      assertTrue(source.contains("header X-Request-Id = \"approved-unique-id\""));
+   }
+
    @Test
    public void grpcWithoutProtoCannotClaimPersistentDeclaredCoverage() {
       var caps = channel("grpc").capabilities(ProtocolFixtures.reflectionOnlyWithoutProto());
@@ -159,11 +194,11 @@ public class ConditionalChannelTest {
       assertThrows(SecurityException.class, () -> ProtocolSource.authorize(fixture.workspace(), testCase, policy));
    }
 
-   @Test public void installedWebsocketClassAndCompleteHintsAreNotExecutionReadiness() {
-      var caps = channel("websocket").capabilities(ChannelContext.of(ProtocolFixtures.webEvidence(),
-         Map.of("target", "ws://localhost:9000/echo"), Set.of("websocket"), List.of()));
-      assertFalse(caps.readyForExecution());
-      assertTrue(caps.limitations().containsKey("execution"));
+   @Test public void installedWebsocketExposesNativeExecutionCapabilityNotProviderOrApprovalFacts() {
+      var caps = channel("websocket").capabilities(ChannelContext.empty());
+      assertTrue(caps.execution());
+      assertTrue(caps.evidence());
+      assertTrue(caps.limitations().get("authority").contains("hints-not-authorization"));
    }
 
    @Test public void unsupportedProtocolEvidenceClaimsCannotAcquireFormalEligibility() {
@@ -179,7 +214,7 @@ public class ConditionalChannelTest {
          List.of(unit), List.of(unit), assertions, List.of(), Map.of());
       var validation = new TechnicalValidationService().validateSaved(context.workspace(), context.testCase(), manifest, claims);
       assertFalse(validation.formalEligible());
-      assertTrue(validation.issues().contains("protocol.observation-adapter-unavailable"));
+      assertTrue(validation.issues().contains("protocol.native-proof-untrusted"));
       assertNull(validation.businessExecutionResult());
    }
 

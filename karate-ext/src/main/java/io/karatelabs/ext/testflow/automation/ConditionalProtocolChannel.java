@@ -49,7 +49,7 @@ public abstract class ConditionalProtocolChannel implements AutomationChannel {
                && hints.targetEvidence().containsKey("broker") && hints.targetEvidence().containsKey("sutTrigger");
             if (!prerequisites) limitations.put("prerequisites", "asyncapi-topic-broker-sut-trigger-required");
             limitations.put("trigger", "expected-event-must-be-triggered-through-SUT");
-            limitations.put("execution", "broker-boot-binding-and-protocol-observation-required");
+            limitations.put("execution", "single-plaintext-broker;approved-correlation-and-native-baseline-required;no-negotiated-TLS-or-full-socket-destination-proof");
          }
          default -> {
             prerequisites = hints.targetEvidence().containsKey("target")
@@ -61,10 +61,12 @@ public abstract class ConditionalProtocolChannel implements AutomationChannel {
       }
       // Presence is eligibility, not availability of a real service or permission to contact it.
       limitations.put("authority", "hints-not-authorization-or-real-provider-proof");
-      limitations.putIfAbsent("execution", "protocol-observation-adapter-unavailable");
+      limitations.putIfAbsent("execution", "native-capture;approved-exact-source-and-effective-boot-required");
+      limitations.put("receipt", "process-bound;reverify-after-process-restart");
+      if (protocol.equals("websocket")) limitations.put("tls", "strict-wss-native-tls-proof-unsupported");
       return new ChannelCapabilities(id(), protocol, List.of("api"), protocol, extension,
-         extension && prerequisites, extension, false,
-         false, declared, false, declared, limitations);
+         extension && prerequisites, extension, extension,
+         extension, declared, false, declared, limitations);
    }
    @Override public final AuthoringResult author(AuthoringContext context) {
       try {
@@ -85,8 +87,8 @@ public abstract class ConditionalProtocolChannel implements AutomationChannel {
                List.of(ProtocolSource.scenarioId(current)), current.metadataStrings("requirementCriteria"),
                ProtocolSource.assertionIds(current), Sha256.a(bytes), AutomationManifest.IMPLEMENTED,
                AutomationManifest.NOT_VALIDATED, "", List.of(), protocol.equals("websocket")
-                  ? List.of("observed-coverage-weaker-than-kafka", "feature-DSL-only", "protocol-observation-adapter-unavailable")
-                  : List.of("protocol-observation-adapter-unavailable"), AutomationManifest.RunProjection.empty());
+                  ? List.of("observed-coverage-weaker-than-kafka", "feature-DSL-only", "native-observation-required", "strict-wss-native-tls-proof-unsupported", "process-bound-receipt")
+                  : List.of("native-observation-required", "process-bound-receipt"), AutomationManifest.RunProjection.empty());
             if (!new AutomationManifestValidator().validate(manifest).isEmpty()) throw new IllegalStateException("invalid conditional manifest");
             var saved = context.workspace().replaceAtomic(relative, bytes);
             if (!saved.sha256().equals(Sha256.a(ApprovedAuthoring.read(context.workspace(), relative))))

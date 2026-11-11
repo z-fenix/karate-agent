@@ -67,4 +67,19 @@
         </dependency>
     </dependencies>
 
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- Reactor-only real R/T fixtures, never a production dependency. -->
+                    <additionalClasspathElements>
+                        <additionalClasspathElement>${project.basedir}/../karate-ext/target/test-classes</additionalClasspathElement>
+                    </additionalClasspathElements>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
 </project>

@@ -48,6 +48,8 @@ public class GrpcClient {
          logger.debug("connected: {}", this.channel);
          logger.debug(">> {}", caller.service + "/" + caller.method);
          io.karatelabs.ext.grpc.GrpcCatalog catalog = caller.catalog();
+         var kind = catalog.methodType(caller.service, caller.method);
+         caller.capturedServerStreaming = kind.serverStreaming();
          this.requestDescriptor = catalog.requestType(caller.service, caller.method);
          Descriptor responseDescriptor = catalog.responseType(caller.service, caller.method);
          this.methodDescriptor = MethodDescriptor.<DynamicMessage, DynamicMessage>newBuilder()
@@ -65,6 +67,7 @@ public class GrpcClient {
 
    private void initCall() {
       if (this.call == null) {
+         var terminalCompletion = caller.beginGrpcCall();
          Metadata headers = new Metadata();
          if (this.caller.metadataRequest != null && !this.caller.metadataRequest.isEmpty()) {
             for (Entry<String, String> entry : this.caller.metadataRequest.entrySet()) {
@@ -78,6 +81,7 @@ public class GrpcClient {
                return new SimpleForwardingClientCall<ReqT, RespT>(next.newCall(method, callOptions)) {
                   public void start(Listener<RespT> responseListener, Metadata headersx) {
                      final long startedMs = System.currentTimeMillis();
+                     ClientCall<ReqT, RespT> nativeCall = this;
                      Listener<RespT> wrappedListener = new SimpleForwardingClientCallListener<RespT>(responseListener) {
                         public void onHeaders(Metadata headers) {
                            Map<String, String> headerMap = new LinkedHashMap<>();
@@ -97,6 +101,16 @@ public class GrpcClient {
                            }
 
                            GrpcClient.this.caller.metadataResponse = headerMap;
+                           if (caller.capture != null) {
+                              var attributes = nativeCall.getAttributes();
+                              Object peer = attributes.get(io.grpc.Grpc.TRANSPORT_ATTR_REMOTE_ADDR);
+                              var kind = caller.catalog().methodType(caller.service, caller.method);
+                              String rpcKind = kind.clientStreaming() ? (kind.serverStreaming() ? "bidi" : "client-streaming")
+                                 : (kind.serverStreaming() ? "server-streaming" : "unary");
+                              caller.capture.connected(Map.of("peer", String.valueOf(peer), "tls", attributes.get(io.grpc.Grpc.TRANSPORT_ATTR_SSL_SESSION) != null,
+                                 "fullMethod", methodDescriptor.getFullMethodName(), "rpcKind", rpcKind,
+                                 "descriptorSha256", io.karatelabs.ext.common.Sha256.a(requestDescriptor.getFile().toProto().toByteArray())));
+                           }
                            super.onHeaders(headers);
                         }
 
@@ -125,7 +139,7 @@ public class GrpcClient {
                               GrpcClient.this.caller.metadataResponse.putAll(trailerMap);
                            }
 
-                           GrpcClient.this.caller.recordGrpcCompletion(status.getCode().name(), System.currentTimeMillis() - startedMs);
+                           GrpcClient.this.caller.recordGrpcCompletion(status.getCode().name(), System.currentTimeMillis() - startedMs, terminalCompletion);
                            GrpcClient.this.caller.recordStatusDetails(io.karatelabs.ext.grpc.GrpcStatusDetails.decode(status, trailers));
                            super.onClose(status, trailers);
                         }
@@ -143,7 +157,8 @@ public class GrpcClient {
             public void onNext(DynamicMessage response) {
                try {
                   String json = JsonFormat.printer().print(response);
-                  GrpcClient.this.caller.receive(json);
+                  GrpcClient.this.caller.receive(json, Map.of("protobuf", java.util.Base64.getEncoder().encodeToString(response.toByteArray()),
+                     "fullMethod", methodDescriptor.getFullMethodName()));
                } catch (Exception var3) {
                   if (!GrpcClient.this.closed.get()) {
                      io.karatelabs.ext.grpc.GrpcClient.logger.error("<< error: {}", var3.getMessage());
@@ -172,6 +187,10 @@ public class GrpcClient {
    public void close() {
       this.closed.set(true);
       this.channel.shutdownNow();
+      if (caller.capture != null) {
+         try { caller.capture.closed(channel.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)); }
+         catch (InterruptedException e) { Thread.currentThread().interrupt(); caller.capture.closed(false); }
+      }
    }
 
    public void send(Object payload) {
@@ -186,6 +205,8 @@ public class GrpcClient {
       DynamicMessage request = builder.build();
       this.initCall();
       this.requestObserver.onNext(request);
+      if (caller.capture != null) caller.capture.sent(Map.of("protobuf", java.util.Base64.getEncoder().encodeToString(request.toByteArray()),
+         "value", io.karatelabs.common.Json.parseStrict(payload.toString())));
       if (!this.caller.stream) {
          this.flush();
       }

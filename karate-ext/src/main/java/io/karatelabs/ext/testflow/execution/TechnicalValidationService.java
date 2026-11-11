@@ -294,11 +294,10 @@ public final class TechnicalValidationService {
          }
       }
       TechnicalValidation validation = classify(manifest, evidence);
-      if (binding.shape() == SourceBinding.Shape.PROTOCOL_FEATURE && validation.formalEligible()) {
-         // There is no installed channel-owned observation adapter in the base TestFlow runner.
-         // Well-shaped caller/provider claims must not manufacture real-provider conformance.
+      if (binding.shape() == SourceBinding.Shape.PROTOCOL_FEATURE && validation.formalEligible()
+         && !ProtocolProof.verify(workspace, manifest, evidence)) {
          return result(manifest, AutomationManifest.NOT_VALIDATED, false, evidence,
-            List.of("protocol.observation-adapter-unavailable"));
+            List.of("protocol.native-proof-untrusted"));
       }
       return validation;
    }

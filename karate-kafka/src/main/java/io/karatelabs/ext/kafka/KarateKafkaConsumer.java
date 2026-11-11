@@ -70,8 +70,23 @@ public class KarateKafkaConsumer implements SimpleObject, Closeable {
    private final List<String> errors = new ArrayList<>();
    public final CompletableFuture<List<Object>> resultsFuture = new CompletableFuture<>();
    private final AtomicBoolean closed = new AtomicBoolean(false);
+   private final io.karatelabs.ext.common.NativeProtocolCapture.Handle capture;
+   private final Map<TopicPartition, Long> baseline = new HashMap<>();
+   private final List<String> leaders = new ArrayList<>();
+   private volatile boolean nativeClosed;
+   private volatile boolean pollStarted;
 
-   public KarateKafkaConsumer(Map<String, Object> config, Map<String, WireCodec> codecs) {
+   public KarateKafkaConsumer(Map<String, Object> config, Map<String, WireCodec> codecs) { this(config, codecs, null); }
+
+   KarateKafkaConsumer(Map<String, Object> config, Map<String, WireCodec> codecs, io.karatelabs.ext.common.NativeProtocolCapture.Handle capture) {
+      this.capture = capture;
+      if (capture != null) {
+         if (config == null || !(config.get("bootstrap.servers") instanceof String bootstrap) || bootstrap.isBlank()
+            || bootstrap.contains(",") || !"PLAINTEXT".equals(config.getOrDefault("security.protocol", "PLAINTEXT"))
+            || config.keySet().stream().anyMatch(k -> !Set.of("bootstrap.servers", "security.protocol").contains(k))
+            || !codecs.isEmpty()) throw new SecurityException("unsupported captured Kafka bootstrap/security/codec configuration");
+         capture.configure("kafka://" + config.get("bootstrap.servers"), Map.of("securityProtocol", "PLAINTEXT"));
+      }
       this.codecs = codecs;
       this.consumerProps = new Properties();
       this.consumerProps.put("bootstrap.servers", "127.0.0.1:29092");
@@ -90,6 +105,11 @@ public class KarateKafkaConsumer implements SimpleObject, Closeable {
          this.consumerProps.put("value.deserializer", io.karatelabs.ext.kafka.ByteArrayDeserializer.class.getName());
       }
 
+      if (capture != null) {
+         this.consumerProps.put("request.timeout.ms", 5000);
+         this.consumerProps.put("default.api.timeout.ms", 5000);
+         this.consumerProps.put("enable.auto.commit", false);
+      }
       this.executor = Executors.newSingleThreadExecutor(r -> {
          Thread t = new Thread(r, "karate-kafka-consumer-" + consumerGroupId.substring(0, 8));
          t.setDaemon(true);
@@ -131,10 +151,23 @@ public class KarateKafkaConsumer implements SimpleObject, Closeable {
    }
 
    public Void start() {
+      if (capture != null) {
+         if (filterFunction != null || schemaName != null || !headers.isEmpty() || messageCount != 1)
+            throw new SecurityException("unsupported captured Kafka consumer configuration");
+         capture.configure("kafka://" + consumerProps.get("bootstrap.servers"), Map.of("topic", topic));
+      }
       logger.debug("preflight: fetching partition info for topic: {}", this.topic);
 
       try {
-         List<PartitionInfo> partitions = this.kafka.partitionsFor(this.topic, PREFLIGHT_TIMEOUT);
+         List<PartitionInfo> partitions = this.kafka.partitionsFor(this.topic, capture == null ? PREFLIGHT_TIMEOUT : Duration.ofSeconds(5));
+         if (capture != null && partitions != null) {
+            for (PartitionInfo partition : partitions) {
+               if (partition.leader() == null) throw new SecurityException("Kafka partition leader unavailable");
+               String leader = partition.leader().host() + ":" + partition.leader().port();
+               if (!leader.equals(consumerProps.get("bootstrap.servers"))) throw new SecurityException("Kafka metadata leader outside approved single-broker target");
+               leaders.add(leader);
+            }
+         }
          if (partitions == null || partitions.isEmpty()) {
             throw new RuntimeException("topic '" + this.topic + "' has no partitions or does not exist");
          }
@@ -149,6 +182,7 @@ public class KarateKafkaConsumer implements SimpleObject, Closeable {
       logger.debug("attempting to subscribe to topic: {}", this.topic);
       this.kafka.subscribe(Collections.singletonList(this.topic));
       logger.debug("subscribed to topic: {}", this.topic);
+      pollStarted = true;
       this.executor
          .submit(
             () -> {
@@ -156,11 +190,31 @@ public class KarateKafkaConsumer implements SimpleObject, Closeable {
 
                try {
                   while (!this.closed.get()) {
-                     ConsumerRecords<String, Object> records = this.kafka.poll(Duration.ofMillis(1000L));
+                     ConsumerRecords<String, Object> records = this.kafka.poll(Duration.ofMillis(capture == null ? 1000L : 100L));
+                     if (capture != null && !partitionFuture.isDone() && !kafka.assignment().isEmpty()) {
+                        var assigned = kafka.assignment();
+                        kafka.seekToEnd(assigned);
+                        Map<String, Object> positions = new LinkedHashMap<>();
+                        for (TopicPartition partition : assigned) {
+                           long position = kafka.position(partition, Duration.ofSeconds(5));
+                           baseline.put(partition, position); positions.put(partition.toString(), position);
+                        }
+                        capture.connected(Map.of("leaders", List.copyOf(leaders), "baseline", positions));
+                        partitionFuture.complete(true);
+                        continue; // Discard the initial poll, before the approved SUT trigger.
+                     }
                      if (records != null && !records.isEmpty()) {
                         for (ConsumerRecord<String, Object> record : records) {
                            try {
                               Map<String, Object> message = this.toMap(record);
+                              if (capture != null) {
+                                 Long startOffset = baseline.get(new TopicPartition(record.topic(), record.partition()));
+                                 if (startOffset == null || record.offset() < startOffset) throw new SecurityException("Kafka record precedes captured assignment baseline");
+                                 Map<String, Object> identity = new LinkedHashMap<>();
+                                 identity.put("topic", record.topic()); identity.put("partition", record.partition()); identity.put("offset", record.offset());
+                                 identity.put("baseline", startOffset); identity.put("key", record.key()); identity.put("headers", message.get("headers"));
+                                 capture.received(message.get("value"), identity);
+                              }
                               if (this.test(message)) {
                                  this.results.add(message);
                                  logger.debug("<< consumed: {}", message);
@@ -217,7 +271,10 @@ public class KarateKafkaConsumer implements SimpleObject, Closeable {
                   try {
                      this.kafka.close(Duration.ofSeconds(5L));
                      logger.debug("kafka consumer closed");
+                     nativeClosed = true;
+                     if (capture != null) capture.closed(true);
                   } catch (Exception var17) {
+                     if (capture != null) capture.closed(false);
                      logger.warn("error closing kafka consumer: {}", var17.getMessage());
                   }
 
@@ -228,7 +285,7 @@ public class KarateKafkaConsumer implements SimpleObject, Closeable {
          );
 
       try {
-         this.partitionFuture.get(60L, TimeUnit.SECONDS);
+         this.partitionFuture.get(capture == null ? 60L : 5L, TimeUnit.SECONDS);
          logger.debug("partition ready");
          return null;
       } catch (TimeoutException var4) {
@@ -251,6 +308,11 @@ public class KarateKafkaConsumer implements SimpleObject, Closeable {
    public void close() {
       if (this.closed.compareAndSet(false, true)) {
          logger.debug("closing consumer");
+         if (!pollStarted) {
+            try { kafka.close(Duration.ofSeconds(5)); nativeClosed = true; if (capture != null) capture.closed(true); }
+            finally { executor.shutdown(); }
+            return;
+         }
          this.kafka.wakeup();
 
          try {
@@ -299,13 +361,19 @@ public class KarateKafkaConsumer implements SimpleObject, Closeable {
             list = this.resultsFuture.get();
          }
 
+         if (capture != null) pollThreadDone.await(5, TimeUnit.SECONDS);
+         if (capture != null && (list.isEmpty() || !errors.isEmpty() || !nativeClosed)) {
+            capture.failed("native-kafka-empty-error-or-incomplete-cleanup");
+            throw new IllegalStateException("native Kafka observation did not complete");
+         }
          logger.debug("<< collect {}", list);
          this.emitCoverageMatch("subscribe", "ok", System.currentTimeMillis() - start);
          return list;
       } catch (Exception var4) {
          if (var4 instanceof TimeoutException) {
             logger.warn("consumer timed out after {} ms, collected {} of {} messages", new Object[]{this.timeout, this.results.size(), this.messageCount});
-            this.emitCoverageMatch("subscribe", "ok", System.currentTimeMillis() - start);
+            this.emitCoverageMatch("subscribe", "timeout", System.currentTimeMillis() - start);
+            if (capture != null) { capture.failed("native-kafka-timeout"); throw new IllegalStateException("native Kafka observation timed out", var4); }
             return this.results;
          } else {
             throw new RuntimeException(var4);
@@ -334,7 +402,11 @@ public class KarateKafkaConsumer implements SimpleObject, Closeable {
          logger.warn("no messages collected");
          return null;
       } else {
-         return list.get(0);
+         Object value = list.get(0);
+         if (capture != null) {
+            capture.consumed(((Map<?, ?>) value).get("value")); capture.completed("OK");
+         }
+         return value;
       }
    }
 

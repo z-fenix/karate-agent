@@ -18,6 +18,7 @@ public class WebsocketChannel implements Channel {
 
    public WebsocketConsumer init(ScenarioRuntime var1) {
       WebsocketConsumer var2 = new WebsocketConsumer();
+      var2.capture = io.karatelabs.ext.common.NativeProtocolCapture.open(var1, "websocket");
       if (this.ext != null) {
          this.ext.seedDefaults(var2);
       }

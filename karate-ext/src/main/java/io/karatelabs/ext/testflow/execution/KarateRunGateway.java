@@ -78,6 +78,7 @@ public final class KarateRunGateway implements RunGateway {
       this.runner = new io.karatelabs.ext.max.jsapi.Runner(this.projectRoot);
       this.observationAdapter = java.util.Objects.requireNonNull(observationAdapter,
          "observationAdapter");
+      if (observationAdapter instanceof ProtocolRunCapture capture) runner.withRunListener(capture);
    }
 
    @Override
@@ -139,6 +140,9 @@ public final class KarateRunGateway implements RunGateway {
 
       RunObservation observation = RunObservation.from(observationAdapter, request, runId,
          source.digest());
+      if (observationAdapter instanceof ProtocolRunCapture capture) {
+         writeAtomic(runsRoot.resolve(runId).resolve("testflow-native-protocol.json"), MAPPER.writeValueAsBytes(capture.proof(runId)));
+      }
       RunEvidence evidence = buildEvidence(request, runId, terminalStatus, source, observation);
       writeAtomic(runsRoot.resolve(runId).resolve(EVIDENCE_FILE), evidenceBytes(evidence));
       mergeMeta(request, runId, source, observation);
@@ -263,7 +267,8 @@ public final class KarateRunGateway implements RunGateway {
          terminalStatus, true, request.dryRun(), false,
          observation.observed() && observation.cleanReset(), false, source.digest(),
          approvedCaseDigest, target, events.selected(), events.executed(),
-         events.assertions(), artifacts(runId), attributes);
+         observationAdapter instanceof ProtocolRunCapture capture ? capture.assertions() : events.assertions(),
+         artifacts(runId), attributes);
    }
 
    /**
@@ -577,6 +582,7 @@ public final class KarateRunGateway implements RunGateway {
       addArtifact(artifacts, "runs/" + runId + "/" + META_FILE);
       addArtifact(artifacts, "runs/" + runId + "/" + EVENTS_FILE);
       addArtifact(artifacts, "runs/" + runId + "/" + EVIDENCE_FILE);
+      addArtifact(artifacts, "runs/" + runId + "/testflow-native-protocol.json");
       for (String name : NATIVE_REPORT_FILES) {
          addArtifact(artifacts, "runs/" + runId + "/" + name);
       }

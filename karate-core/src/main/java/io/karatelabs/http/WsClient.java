@@ -290,6 +290,24 @@ public class WsClient implements Stoppable {
       this.cleanup();
    }
 
+   /** Read-only facts from the connected native channel, not requested options. */
+   public java.util.Map<String, Object> connectionSnapshot() {
+      if (channel == null || !channel.isActive()) return java.util.Map.of();
+      return java.util.Map.of("peer", String.valueOf(channel.remoteAddress()),
+         "tls", channel.pipeline().get(io.netty.handler.ssl.SslHandler.class) != null,
+         "open", isOpen());
+   }
+
+   /** Bounded cleanup acknowledgement for finite native observation sessions. */
+   public boolean awaitClosed(long timeoutMillis) {
+      try {
+         return channel == null || (channel.closeFuture().await(timeoutMillis) && !channel.isActive());
+      } catch (InterruptedException e) {
+         Thread.currentThread().interrupt();
+         return false;
+      }
+   }
+
    public void waitSync() {
       if (this.channel != null) {
          try {

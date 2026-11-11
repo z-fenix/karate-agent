@@ -64,6 +64,9 @@ public class GrpcConsumer implements SimpleObject {
    private io.karatelabs.ext.grpc.GrpcClient client;
    private final List<Object> results = new ArrayList<>();
    private CompletableFuture<List<Object>> resultsFuture = new CompletableFuture<>();
+   private volatile CompletableFuture<String> terminal = new CompletableFuture<>();
+   io.karatelabs.ext.common.NativeProtocolCapture.Handle capture;
+   boolean capturedServerStreaming;
    final List<Map<String, Object>> exchanges = new ArrayList<>();
    volatile String lastStatus;
    private volatile long lastDurationMs;
@@ -123,9 +126,17 @@ public class GrpcConsumer implements SimpleObject {
       return this.catalog;
    }
 
-   void recordGrpcCompletion(String status, long durationMs) {
+   CompletableFuture<String> beginGrpcCall() {
+      this.lastStatus = null;
+      terminal = new CompletableFuture<>();
+      return terminal;
+   }
+
+   void recordGrpcCompletion(String status, long durationMs, CompletableFuture<String> completion) {
       this.lastStatus = status;
       this.lastDurationMs = durationMs;
+      if (capture != null) capture.completed(status);
+      completion.complete(status);
    }
 
    void recordStatusDetails(Map<String, Object> details) {
@@ -133,6 +144,12 @@ public class GrpcConsumer implements SimpleObject {
    }
 
    public Void start() {
+      if (capture != null) {
+         if (proto == null || (protoRoots != null && !protoRoots.isEmpty()) || filterFunction != null
+            || clientCert != null || clientKey != null || trustCert != null || (metadataRequest != null && !metadataRequest.isEmpty()))
+            throw new SecurityException("unsupported captured gRPC boot configuration");
+         capture.configure("grpc://" + host + ":" + port, Map.of("protoPath", ref(proto), "service", service, "method", method, "stream", stream));
+      }
       this.started = true;
       this.client = new io.karatelabs.ext.grpc.GrpcClient(this);
       return null;
@@ -151,8 +168,11 @@ public class GrpcConsumer implements SimpleObject {
       return null;
    }
 
-   public void receive(Object raw) {
+   public void receive(Object raw) { receive(raw, Map.of()); }
+
+   void receive(Object raw, Map<String, Object> identity) {
       Map<String, Object> message = Json.of(raw).asMap();
+      if (capture != null) capture.received(message, identity);
       if (this.shouldConsume(message)) {
          logger.debug("<< {}", raw);
          this.results.add(message);
@@ -202,8 +222,12 @@ public class GrpcConsumer implements SimpleObject {
 
    public List<Object> collect() {
       try {
+         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout == null ? 30000 : timeout);
          List<Object> list = this.timeout != null ? this.resultsFuture.get(this.timeout, TimeUnit.MILLISECONDS) : this.resultsFuture.get();
+         String status = terminal.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+         if (!"OK".equals(status)) throw new IllegalStateException("native RPC closed with " + status);
          List<Object> clone = new ArrayList<>(list);
+         if (capture != null && capturedServerStreaming) capture.consumed(clone);
          this.resultsFuture = new CompletableFuture<>();
          this.results.clear();
          logger.debug("<< collect {}", clone);
@@ -245,7 +269,9 @@ public class GrpcConsumer implements SimpleObject {
 
    public Object pop() {
       List<Object> list = this.collect();
-      return list.get(0);
+      Object value = list.get(0);
+      if (capture != null) capture.consumed(value);
+      return value;
    }
 
    public Void applyConfig(Map<String, Object> map) {

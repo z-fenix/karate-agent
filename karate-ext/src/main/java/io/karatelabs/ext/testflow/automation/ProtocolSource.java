@@ -86,6 +86,7 @@ public final class ProtocolSource {
             if (!Set.of("GET", "POST", "PUT", "PATCH", "DELETE").contains(method))
                throw new SecurityException("unsupported-sut-trigger");
             URI.create(required(trigger, "url"));
+            var correlation = correlation(plan);
             commands.add("def channel = karate.channel('kafka')");
             commands.add("def consumer = channel.consumer()");
             commands.add("consumer.topic = " + literal(required(plan, "topic")));
@@ -93,6 +94,7 @@ public final class ProtocolSource {
             commands.add("consumer.timeout = 5000");
             commands.add("consumer.start()");
             commands.add("url " + literal(required(trigger, "url")));
+            commands.add("header " + correlation.get("triggerHeader") + " = " + literal(correlation.get("value")));
             if (trigger.containsKey("body")) commands.add("request " + literal(trigger.get("body")));
             commands.add("method " + method.toLowerCase(java.util.Locale.ROOT));
             commands.add("def observed = consumer.pop().value");
@@ -133,6 +135,7 @@ public final class ProtocolSource {
       }
       if (protocol.equals("kafka")) {
          rejectDirectProduction(plan);
+         correlation(plan);
          IndexedAsset.read(workspace, required(plan, "asyncapi"));
          var trigger = ApprovedAuthoring.map(plan.get("sutTrigger"));
          if (trigger.isEmpty()) throw new SecurityException("sut-trigger-required");
@@ -140,9 +143,22 @@ public final class ProtocolSource {
          String scheme = URI.create(url).getScheme();
          if (!Set.of("http", "https").contains(scheme)) throw new SecurityException("http-sut-trigger-required");
          checkTarget(url, scheme, policy);
+         if ("DELETE".equals(trigger.get("method")) && !policy.allowedCleanupCaseIds().contains(testCase.caseId()))
+            throw new SecurityException("sut-trigger-cleanup-not-authorized");
          if (!"GET".equals(trigger.get("method")) && !policy.allowedWriteCaseIds().contains(testCase.caseId()))
             throw new SecurityException("sut-trigger-write-not-authorized");
       }
+   }
+
+   public static Map<String, Object> correlation(Map<String, Object> plan) {
+      var value = ApprovedAuthoring.map(plan.get("correlation"));
+      if (!(value.get("triggerHeader") instanceof String trigger) || !trigger.matches("[A-Za-z][A-Za-z0-9-]{0,63}")
+         || !(value.get("recordHeader") instanceof String record) || !record.matches("[A-Za-z][A-Za-z0-9._-]{0,63}")
+         || !(value.get("value") instanceof String id) || !id.matches("[A-Za-z0-9][A-Za-z0-9._-]{7,127}"))
+         throw new SecurityException("approved-kafka-event-correlation-required");
+      if (Set.of("authorization", "cookie", "host", "connection", "content-length").contains(trigger.toLowerCase(java.util.Locale.ROOT)))
+         throw new SecurityException("unsafe-kafka-correlation-header");
+      return value;
    }
 
    public static void rejectDirectProduction(Map<String, Object> plan) {
