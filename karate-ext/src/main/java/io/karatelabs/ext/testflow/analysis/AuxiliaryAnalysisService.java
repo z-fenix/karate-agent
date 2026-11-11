@@ -651,7 +651,12 @@ public final class AuxiliaryAnalysisService {
             if (!Boolean.TRUE.equals(run.get("settled"))
                || !"failed".equals(string(run.get("terminalStatus")))
                || !Boolean.TRUE.equals(run.get("observed"))
-               || !runEvidencePath(failure.runId()).equals(string(run.get("evidenceRef")))) {
+               || !(runEvidencePath(failure.runId()).equals(string(run.get("evidenceRef")))
+                  // Production batches carry the link receipt; historical batches carried the
+                  // run artifact itself. Both must name this exact run; verifyReceipt below still
+                  // verifies the canonical receipt and its exact evidence/artifact inventory.
+                  || (ExecutionEvidenceLinker.DIRECTORY + "/" + failure.runId() + ".json")
+                     .equals(string(run.get("evidenceRef"))))) {
                throw blocked(flowId, "formal.failure.ownership",
                   "the flow-bound formal batch run is not the exact settled failed run");
             }

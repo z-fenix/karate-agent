@@ -835,8 +835,10 @@ public final class ExecutionReportService {
             recordedRuns.add(runId);
          }
       }
+      Set<String> selectedCaseIds = cases.stream().map(value -> value.approvedCase().caseId())
+         .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
       Map<String, String> runEvidenceDigests = verifiedRunEvidenceDigests(workspace,
-         links.values());
+         links.values(), selectedCaseIds);
       int mock = 0;
       int oracle = 0;
       int model = 0;
@@ -909,15 +911,18 @@ public final class ExecutionReportService {
          disclosures);
    }
 
-   /** Digest the exact verified evidence receipt used by each case, never a conventional-path side
-    * copy or an unverified link claim. Missing/conflicting receipts cannot supply coverage READY. */
+   /** Digest exact verified receipts for T-selected owners only. Filter by owner, not by available
+    * coverage keys: alternate evidence for a selected owner must still participate in exact-set
+    * equality. Missing/conflicting receipts cannot supply coverage READY. */
    private static Map<String, String> verifiedRunEvidenceDigests(Workspace workspace,
-                                                                  Iterable<LinkInfo> links) {
+                                                                  Iterable<LinkInfo> links,
+                                                                  Set<String> selectedCaseIds) {
       Map<String, String> values = new LinkedHashMap<>();
       Set<String> conflicts = new LinkedHashSet<>();
       for (LinkInfo link : links) {
          String runId = link.runId();
-         if (runId.isBlank() || link.evidence() == null || !link.inventoryTrusted()
+         if (!selectedCaseIds.contains(link.caseId()) || runId.isBlank()
+            || link.evidence() == null || !link.inventoryTrusted()
             || conflicts.contains(runId)) {
             continue;
          }

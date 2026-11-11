@@ -8,6 +8,7 @@ import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.LinkedHashMap;
@@ -20,9 +21,12 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.UnaryOperator;
 
 /**
- * Durable storage for a single flow. All mutations are serialized through an in-process lock plus
- * an exclusive workspace file lock so two threads or two CLI processes cannot modify the same flow
- * concurrently. Reads see only complete atomic replacements.
+ * Durable storage for a single flow. Project admission precedes every per-flow lock, including
+ * committed read-only reads and nested analysis / source Bug writes. Admission serializes flows in
+ * one canonical project (a deliberate throughput tradeoff), not independent projects. Both levels
+ * use same-thread reentrant JVM locks plus OS file locks, released on exit or process death.
+ * Reads of individual atomic snapshots remain available through {@link #load()}.
+ * Privileged coherent local filesystem writers remain within the existing workspace trust boundary.
  */
 public final class FlowStore {
 
@@ -124,18 +128,29 @@ public final class FlowStore {
    }
 
    /**
-    * Runs an action while holding the in-process and exclusive workspace file locks. Nested calls
-    * on the same thread are re-entrant and do not re-acquire the file lock.
+    * Acquires canonical project admission before any flow lock. Nested calls across stores/flows
+    * in that project retain admission until the outermost action returns; no source lock is dropped
+    * and no cross-flow snapshot can be changed by another coordinated writer before commit.
+    * Waiting is interruptible. The stable coordination files must never be deleted as cleanup.
     */
    public <T> T withLock(Callable<T> action) throws Exception {
       Objects.requireNonNull(action, "action");
-      ReentrantLock lock = lockFor(workspace.root());
+      Path projectLock = io.karatelabs.ext.common.MaxPaths.resolveSandboxed(
+         workspace.projectRoot(), ".test-flow.lock");
+      return withFileLock(projectLock, () -> withFileLock(workspace.resolve(LOCK_FILE), action));
+   }
+
+   private static <T> T withFileLock(Path path, Callable<T> action) throws Exception {
+      if (Files.isSymbolicLink(path)) {
+         throw new SecurityException("coordination lock must not be a symbolic link: " + path);
+      }
+      ReentrantLock lock = lockFor(path);
       if (lock.isHeldByCurrentThread()) {
          return action.call();
       }
-      lock.lock();
-      try (FileChannel channel = FileChannel.open(workspace.resolve(LOCK_FILE),
-         StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+      lock.lockInterruptibly();
+      try (FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE,
+         StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
          FileLock fileLock = acquireFileLock(channel);
          try {
             return action.call();

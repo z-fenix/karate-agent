@@ -53,6 +53,16 @@ public final class ProtocolExecutionBridge {
       catch (Exception e) { throw new IllegalStateException("native conditional verification failed", e); }
    }
 
+   /** Preserve the gateway's exact receipt-owned bytes, not a semantically equal reserialization. */
+   private static void mirrorEvidence(Workspace workspace, RunRecord record) {
+      String relative = "runs/" + record.runId() + "/testflow-run-evidence.json";
+      ArtifactRef receipt = record.artifacts().stream().filter(ref -> relative.equals(ref.path()))
+         .findFirst().orElseThrow(() -> new SecurityException("native evidence artifact missing"));
+      try {
+         workspace.replaceAtomic(relative, ProtocolProof.projectBytes(workspace, receipt));
+      } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+   }
+
    record Executed(RunRecord record, RunEvidence evidence) { }
    record Started(RunRecord record, java.util.function.Supplier<Executed> complete) { }
    static Started start(Workspace workspace, CanonicalCase testCase, AutomationManifest manifest,
@@ -84,7 +94,7 @@ public final class ProtocolExecutionBridge {
             if (record.attributes().containsKey(KarateRunGateway.PROTOCOL_PERSISTENCE_FAILURE))
                throw new IllegalStateException("native protocol evidence persistence failed: " + record.attributes().get(KarateRunGateway.PROTOCOL_PERSISTENCE_FAILURE));
             RunEvidence evidence = gateway.readEvidence(record.runId());
-            workspace.replaceAtomic("runs/" + record.runId() + "/testflow-run-evidence.json", JsonMapper.builder().build().writeValueAsBytes(evidence));
+            mirrorEvidence(workspace, record);
             ProtocolProof.commit(workspace, manifest, record, capture, approval, requirements);
             if (evidence.realRun() && !ProtocolProof.verify(workspace, manifest, evidence))
                throw new SecurityException("native protocol completion receipt/inventory mismatch");

@@ -158,14 +158,14 @@ final class ProtocolProof {
    private static byte[] workspaceBytes(Workspace workspace, ArtifactRef ref) throws Exception {
       return checkDigest(checkedFile(workspace.root(), ref.path()), ref);
    }
-   private static byte[] projectBytes(Workspace workspace, ArtifactRef ref) throws Exception {
+   static byte[] projectBytes(Workspace workspace, ArtifactRef ref) throws java.io.IOException {
       return checkDigest(checkedFile(workspace.projectRoot(), ref.path()), ref);
    }
    private static byte[] checkDigest(byte[] bytes, ArtifactRef ref) {
       if (bytes.length != ref.size() || !Sha256.a(bytes).equals(ref.sha256())) throw new SecurityException("native committed artifact changed");
       return bytes;
    }
-   private static byte[] checkedFile(Path root, String relative) throws Exception {
+   private static byte[] checkedFile(Path root, String relative) throws java.io.IOException {
       Path part = Path.of(relative);
       if (part.isAbsolute() || relative.contains("\\") || !part.normalize().toString().equals(relative)) throw new SecurityException("non-confined native artifact path");
       Path path = root.resolve(part).normalize();

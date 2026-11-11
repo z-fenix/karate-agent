@@ -1659,6 +1659,28 @@ public class AutomationEvidenceIT {
    }
 
    @Test
+   public void selectedReadinessIgnoresUnrelatedUnselectedHistoricalRunLinks() throws Exception {
+      List<String> cases = new ArrayList<>(formalCaseIds().subList(0, 2));
+      cases.sort(String::compareTo);
+      approveSelected(List.of(cases.get(0)));
+      // Both links have real persisted receipt inventories; only the first case is T-selected.
+      installGreenFormalEvidence(cases);
+      writeOwnedCoverageProjection(List.of("formal-it-1"));
+
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals(result.integrityIssues().toString(), "PASS", result.testVerdict());
+      var json = MAPPER.readTree(workspace.resolve("reports/test-report.json"));
+      assertEquals(1, json.get("counts").get("uniqueApprovedCases").asInt());
+      assertEquals(1, json.get("counts").get("runs").asInt());
+      assertFalse(json.toString().contains("report.gap.readiness.unverified"));
+      assertEquals("READY", json.get("sections").get("7-coverage").get("readiness").asText());
+      writeOwnedCoverageProjection(List.of("formal-it-1", "formal-it-2"));
+      TestFlowService.ExportResult overOwned = service.export(FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", overOwned.testVerdict());
+      assertTrue(overOwned.integrityIssues().toString().contains("integrity.coverage.unverified"));
+   }
+
+   @Test
    public void readinessOwnershipCannotOmitAnAlternateEvidenceRun() throws Exception {
       List<String> selected = new ArrayList<>(formalCaseIds().subList(0, 2));
       selected.sort(String::compareTo);
@@ -1698,7 +1720,97 @@ public class AutomationEvidenceIT {
       String caseId = formalCaseIds().get(0);
       String runId = "bug-wrong-pair-run";
       approveSelected(List.of(caseId));
-      installPairRun(caseId, runId, true);
+      BugEvidence bugEvidence = pairBugEvidence(caseId, runId, true);
+      List<String> gateCodes = BugEvidenceGate.codes(new BugEvidenceGate().validate(bugEvidence));
+      assertTrue(gateCodes.toString(), gateCodes.contains("assertion-scenario.not-approved"));
+      assertTrue(new BugDraftService().createTrusted(workspace, bugEvidence).isEmpty());
+   }
+
+   @Test
+   public void bugVerifyAndSaveRejectAnIndividuallyApprovedButWrongPair() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      BugDraftService bugs = new BugDraftService();
+      BugDraft valid = bugs.createTrusted(workspace,
+         pairBugEvidence(caseId, "bug-save-pair", false)).orElseThrow();
+      assertTrue(bugs.verifySaved(workspace, valid).toString(), bugs.verifySaved(workspace, valid).isEmpty());
+      bugs.save(workspace, valid);
+      byte[] before = Files.readAllBytes(workspace.resolve(BugDraftService.BUGS_FILE));
+      Map<String, Object> changed = new LinkedHashMap<>(valid.toMap());
+      changed.put("scenarioStableId", caseId + "-S2"); // S2 and A1 are each approved, not together.
+      BugDraft wrong = BugDraft.fromMap(changed);
+      assertTrue(bugs.verifySaved(workspace, wrong).toString(),
+         bugs.verifySaved(workspace, wrong).stream().anyMatch(issue ->
+            "bug.assertion-scenario.not-approved".equals(issue.code())));
+      org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> bugs.save(workspace, wrong));
+      org.junit.Assert.assertArrayEquals(before,
+         Files.readAllBytes(workspace.resolve(BugDraftService.BUGS_FILE)));
+   }
+
+   @Test
+   public void reportDoesNotSelectABugWithTheWrongApprovedScenarioAssertionPair() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      approveSelected(List.of(caseId));
+      BugDraft valid = new BugDraftService().createTrusted(workspace,
+         pairBugEvidence(caseId, "bug-select-pair", false)).orElseThrow();
+      new BugDraftService().save(workspace, valid);
+      service.export(FLOW_ID, "reports");
+      assertEquals("positive control: exact failed pair is selectable", 1,
+         MAPPER.readTree(workspace.resolve("reports/test-report.json")).get("bugs").size());
+      Map<String, Object> changed = new LinkedHashMap<>(valid.toMap());
+      changed.put("scenarioStableId", caseId + "-S2");
+      workspace.replaceAtomic(BugDraftService.BUGS_FILE,
+         io.karatelabs.common.Json.toBytes(Map.of("schema", BugDraftService.BUGS_SCHEMA,
+            "bugs", List.of(changed))));
+      service.export(FLOW_ID, "reports");
+      var json = MAPPER.readTree(workspace.resolve("reports/test-report.json"));
+      assertEquals(0, json.get("bugs").size());
+      assertTrue(json.get("notCreatedBugs").toString().contains("untrusted Bug sidecar"));
+      assertFalse(json.get("cases").toString().contains(valid.bugId()));
+   }
+
+   @Test
+   public void bugSaveAndSelectionRejectAnApprovedPairThatDidNotActuallyFail() throws Exception {
+      String caseId = formalCaseIds().get(0), runId = "bug-passed-pair";
+      approveSelected(List.of(caseId));
+      BugDraftService bugs = new BugDraftService();
+      BugDraft valid = bugs.createTrusted(workspace, pairBugEvidence(caseId, runId, false)).orElseThrow();
+      String path = "runs/" + runId + "/testflow-run-evidence.json";
+      Map<String, Object> evidence = readObject(workspace.resolve(path));
+      List<Map<String, Object>> outcomes = new ArrayList<>();
+      for (Object item : (List<?>) evidence.get("assertions")) {
+         Map<String, Object> outcome = new LinkedHashMap<>((Map<String, Object>) item);
+         if ((caseId + "-A2").equals(outcome.get("assertionId"))) outcome.put("status", "passed");
+         outcomes.add(outcome);
+      }
+      evidence.put("assertions", outcomes);
+      byte[] bytes = io.karatelabs.common.Json.toBytes(evidence);
+      workspace.replaceAtomic(path, bytes);
+      syncEvidenceArtifactDigest(runId, bytes);
+      Map<String, Object> changed = new LinkedHashMap<>(valid.toMap());
+      changed.put("scenarioStableId", caseId + "-S2"); changed.put("assertionId", caseId + "-A2");
+      List<Map<String, Object>> refs = new ArrayList<>();
+      for (Object item : (List<?>) changed.get("evidence")) {
+         Map<String, Object> ref = new LinkedHashMap<>((Map<String, Object>) item);
+         ref.put("sha256", Sha256.a(bytes)); refs.add(ref);
+      }
+      changed.put("evidence", refs);
+      BugDraft wrong = BugDraft.fromMap(changed);
+      var issues = bugs.verifySaved(workspace, wrong);
+      assertTrue(issues.toString(), issues.stream().anyMatch(issue -> "bug.run.outcome".equals(issue.code())));
+      assertFalse(issues.toString(), issues.stream().anyMatch(issue -> "bug.assertion-scenario.not-approved".equals(issue.code())));
+      org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> bugs.save(workspace, wrong));
+      workspace.replaceAtomic(BugDraftService.BUGS_FILE, io.karatelabs.common.Json.toBytes(
+         Map.of("schema", BugDraftService.BUGS_SCHEMA, "bugs", List.of(changed))));
+      service.export(FLOW_ID, "reports");
+      var json = MAPPER.readTree(workspace.resolve("reports/test-report.json"));
+      assertEquals(0, json.get("bugs").size());
+      assertFalse(json.get("cases").toString().contains(wrong.bugId()));
+   }
+
+   private BugEvidence pairBugEvidence(String caseId, String runId, boolean wrongPair)
+      throws Exception {
+      installPairRun(caseId, runId, wrongPair);
       String evidenceRef = "runs/" + runId + "/testflow-run-evidence.json";
       byte[] evidenceBytes = Files.readAllBytes(workspace.resolve(evidenceRef));
       RunEvidence evidence = MAPPER.readValue(evidenceBytes, RunEvidence.class);
@@ -1725,13 +1837,9 @@ public class AutomationEvidenceIT {
             evidenceRef, sha, "application/json", "failed assertion"),
          new BugEvidence.Evidence("EV-RUN", "terminal-run", "formal_run", runId, evidenceRef,
             sha, "application/json", "terminal run"));
-      BugEvidence bugEvidence = new BugEvidence(BugEvidence.SCHEMA, approved, manifest, evidence,
+      return new BugEvidence(BugEvidence.SCHEMA, approved, manifest, evidence,
          diagnosis, required, BugEvidence.AuxiliaryView.empty(), "2026-11-10T00:00:00Z",
          "2026-11-10T00:00:00Z", List.of(), List.of(), scriptRef);
-
-      List<String> gateCodes = BugEvidenceGate.codes(new BugEvidenceGate().validate(bugEvidence));
-      assertTrue(gateCodes.toString(), gateCodes.contains("assertion-scenario.not-approved"));
-      assertTrue(new BugDraftService().createTrusted(workspace, bugEvidence).isEmpty());
    }
 
    @Test
