@@ -28,12 +28,22 @@ public record ReportRequest(
    FlowSummary summary,
    List<RepairSummary> repairs,
    List<AnalysisSummary> analyses,
-   List<String> integrityIssues
+   List<String> integrityIssues,
+   List<Map<String, Object>> helperHistory
 ) {
 
    public static final String DEFAULT_OUTPUT_DIR = "reports";
 
+   /** Compatibility constructor; helper history is a separate read-only observation, never a case. */
+   public ReportRequest(String flowId, Workspace workspace, String outputDir, List<CaseInput> cases,
+                        List<BugDraft> bugs, List<BugRejection> notCreatedBugs, FlowSummary summary,
+                        List<RepairSummary> repairs, List<AnalysisSummary> analyses, List<String> integrityIssues) {
+      this(flowId, workspace, outputDir, cases, bugs, notCreatedBugs, summary, repairs, analyses,
+         integrityIssues, List.of());
+   }
+
    public ReportRequest {
+      helperHistory = helperHistory.stream().map(Map::copyOf).toList();
       if (flowId == null || flowId.isBlank()) {
          throw new IllegalArgumentException("flowId must not be blank");
       }

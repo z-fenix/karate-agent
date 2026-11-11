@@ -111,17 +111,41 @@ public class StaleWaitRepairIT {
          assertEquals(1, sessions.faultInvocations);
          assertEquals(2, jsonFiles(flow.workspace().resolve("execution/formal/batches")).size());
          var report = FlowProbe.read(flow.workspace().resolve("reports/test-report.json"));
+         List<?> reportIssues = (List<?>)report.get("integrityIssues");
+         assertFalse("authentic helper history must not require a fabricated failed assertion: " + reportIssues,
+            reportIssues.stream().anyMatch(value -> value.toString().startsWith("diagnosis.binding.repair:")
+               || value.toString().startsWith("diagnosis.persistence.outcome:")));
+         var history = (List<?>)FlowProbe.map(FlowProbe.map(report.get("sections")).get("9-failures-repairs")).get("helperHistory");
+         assertEquals(1, history.size());
+         var helper = FlowProbe.map(history.getFirst());
+         assertEquals("stale-wait-helper", helper.get("kind"));
+         assertEquals(failedId, helper.get("runId"));
+         assertEquals(attempt.get("attemptId"), helper.get("attemptId"));
+         assertEquals(attempt.get("beforeSourceDigest"), helper.get("beforeSourceDigest"));
+         assertEquals(attempt.get("afterSourceDigest"), helper.get("afterSourceDigest"));
+         assertEquals(completion.get("formalRunId"), helper.get("repairedRunId"));
+         assertEquals(completion.get("regressionBatchId"), helper.get("regressionBatchId"));
+         assertEquals(1, ((Number)helper.get("repairsUsed")).intValue());
+         assertEquals(0, ((Number)helper.get("assertionCount")).intValue());
+         assertEquals("PENDING", helper.get("businessResult"));
+         assertTrue(((List<?>)report.get("disclosures")).contains("report.gap.readiness.not-evaluated"));
+         assertTrue(((List<?>)report.get("disclosures")).contains("report.gap.regression-scope"));
          assertTrue(((List<?>)report.get("bugs")).isEmpty());
          assertEquals(1, ((Number)FlowProbe.map(report.get("counts")).get("passed")).intValue());
          assertEquals(0, ((Number)FlowProbe.map(report.get("counts")).get("failed")).intValue());
-         // Report gaps are retained, not cleared to turn this narrow slice into overall acceptance.
-         assertEquals("INCOMPLETE", report.get("testVerdict"));
+         // Business counts and genuine report gaps are asserted separately. Eliminating false
+         // metadata errors must not invent a gap just to force an INCOMPLETE business verdict.
+         assertTrue(((List<?>)report.get("disclosures")).contains("report.gap.not-asserted.unavailable"));
+         assertTrue(((List<?>)FlowProbe.map(((List<?>)report.get("cases")).getFirst()).get("disclosures")).contains("count.gap.steps"));
+         reportHistoryNegatives(flow, sessions, failedId,
+            attemptFiles.stream().filter(p -> !p.toString().endsWith(".completion.json")).findFirst().orElseThrow(),
+            attemptFiles.stream().filter(p -> p.toString().endsWith(".completion.json")).findFirst().orElseThrow());
          flow.recordRepairObservation(List.of("controlled real-host stale wait; canonical original and immutable R/T",
             "original runtime complete, zero business assertions and PENDING business result",
             "authenticated native detached-node request and same-session stable unique replacement",
             "one shared-budget repair; only two redundant wait lines removed",
             "real final-source authoring/static/formal regression, returned batch adopted without rerun",
-            "actual ASSERT-TOTAL passed; no Bug; final report retains INCOMPLETE/gap disclosures"));
+            "actual ASSERT-TOTAL passed; no Bug; authenticated nonbusiness helper history; genuine coverage/readiness gaps retained"));
       }
    }
 
@@ -202,6 +226,77 @@ public class StaleWaitRepairIT {
             }
          }
       }
+   }
+
+   private static void reportHistoryNegatives(FlowProbe flow, StaleWaitFaultSessions sessions,
+                                             String failedId, Path attemptPath, Path completionPath) throws Exception {
+      List<String> requests = flow.sut.requests();
+      String attemptHash = Sha256.a(Files.readAllBytes(attemptPath));
+      String completionHash = Sha256.a(Files.readAllBytes(completionPath));
+      for (String variant : List.of("wrong-run", "source", "receipt", "repair-binding", "completion", "budget", "formal-history", "product-no-assertion")) {
+         Path input = switch (variant) {
+            case "source" -> flow.workspace().resolve("runs/" + failedId + "/check.js");
+            case "receipt" -> flow.workspace().resolve("runs/" + failedId + "/wait-failure.json");
+            case "repair-binding", "budget" -> attemptPath;
+            case "completion" -> completionPath;
+            case "formal-history" -> flow.workspace().resolve("flow.json");
+            default -> flow.workspace().resolve("failures/" + failedId + ".json");
+         };
+         byte[] original = Files.readAllBytes(input);
+         try {
+            if (variant.equals("source")) Files.writeString(input, "// changed historical source copy\n");
+            else {
+               var value = FlowProbe.read(input);
+               switch (variant) {
+                  case "wrong-run" -> value.put("runId", "foreign-run");
+                  case "receipt" -> value.put("schema", "unsupported-helper-proof");
+                  case "repair-binding" -> value.put("beforeSourceDigest", "0".repeat(64));
+                  case "completion" -> value.put("formalRunId", "foreign-regression");
+                  case "budget" -> { value.put("repairsUsed", 2); value.put("repairsRemaining", 0); }
+                  case "formal-history" -> {
+                     var data = FlowProbe.map(value.get("data"));
+                     var entries = new java.util.ArrayList<Object>((List<?>)data.get("formalBatchHistory"));
+                     var originalHistory = FlowProbe.map(entries.getFirst());
+                     originalHistory.put("batchSha256", "0".repeat(64));
+                     entries.set(0, originalHistory);
+                     data.put("formalBatchHistory", entries);
+                     value.put("data", data);
+                  }
+                  case "product-no-assertion" -> value.put("classification", "product-defect-candidate");
+                  default -> throw new AssertionError(variant);
+               }
+               Files.writeString(input, Json.of(value).toStringPretty());
+            }
+            Files.write(flow.retained.resolve("report-tampered-" + variant + ".txt"), Files.readAllBytes(input));
+            flow.service.export(FlowProbe.FLOW_ID);
+            var report = FlowProbe.read(flow.workspace().resolve("reports/test-report.json"));
+            var issues = (List<?>)report.get("integrityIssues");
+            assertTrue(variant + ": " + issues, issues.stream().anyMatch(value -> value.toString().startsWith("diagnosis.helper-history.invalid:")));
+            var history = (List<?>)FlowProbe.map(FlowProbe.map(report.get("sections")).get("9-failures-repairs")).get("helperHistory");
+            assertTrue(variant, history.isEmpty());
+            assertEquals("INCOMPLETE", report.get("testVerdict"));
+            assertTrue(((List<?>)report.get("bugs")).isEmpty());
+            if (variant.equals("product-no-assertion"))
+               assertTrue(issues.toString(), issues.contains("diagnosis.persistence.outcome:" + failedId));
+            assertEquals(2, sessions.formalSessions);
+            assertEquals(1, sessions.faultInvocations);
+            assertEquals(1, flow.model.repairRequests());
+            assertEquals(2, jsonFiles(flow.workspace().resolve("execution/formal/batches")).size());
+            assertEquals(requests, flow.sut.requests());
+            Files.writeString(flow.retained.resolve("report-negative-" + variant + ".json"), Json.of(Map.of(
+               "variant", variant, "integrityIssues", issues, "helperHistory", history,
+               "formalSessions", sessions.formalSessions, "faultInvocations", sessions.faultInvocations)).toStringPretty());
+         } finally { Files.write(input, original); }
+      }
+      flow.service.export(FlowProbe.FLOW_ID);
+      var finalReport = FlowProbe.read(flow.workspace().resolve("reports/test-report.json"));
+      assertTrue(((List<?>)finalReport.get("integrityIssues")).toString(), ((List<?>)finalReport.get("integrityIssues")).isEmpty());
+      assertEquals(1, ((List<?>)FlowProbe.map(FlowProbe.map(finalReport.get("sections")).get("9-failures-repairs")).get("helperHistory")).size());
+      assertEquals(attemptHash, Sha256.a(Files.readAllBytes(attemptPath)));
+      assertEquals(completionHash, Sha256.a(Files.readAllBytes(completionPath)));
+      assertEquals(2, sessions.formalSessions);
+      assertEquals(1, sessions.faultInvocations);
+      assertEquals(1, flow.model.repairRequests());
    }
 
    private static FlowProbe ready(String scenario, StaleWaitFaultSessions sessions) throws Exception {

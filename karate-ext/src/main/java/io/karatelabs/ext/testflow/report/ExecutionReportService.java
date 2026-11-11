@@ -4,6 +4,7 @@ import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.MaxPaths;
 import io.karatelabs.ext.common.ReportHtmlBuilder;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.automation.ApprovedAuthoring;
 import io.karatelabs.ext.requirements.jsapi.Requirement;
 import io.karatelabs.ext.testflow.automation.web.WebBrowserChannel;
 import io.karatelabs.ext.testflow.bug.BugDraft;
@@ -217,7 +218,7 @@ public final class ExecutionReportService {
       }
       ReportRequest sanitized = new ReportRequest(request.flowId(), request.workspace(),
          request.outputDir(), request.cases(), bugs, rejections, request.summary(),
-         request.repairs(), request.analyses(), List.of());
+         request.repairs(), request.analyses(), List.of(), request.helperHistory());
       Map<String, Object> sections = sections(sanitized, cases, passed, failed, pending, notRun,
          blocked, unimplemented, scenarios, steps, assertions, runIds.size(), mockOnly,
          executedUnique);
@@ -352,7 +353,7 @@ public final class ExecutionReportService {
             "followUps", repair.followUps(), "disclosures", repair.disclosures()));
       }
       sections.put("9-failures-repairs", section(TestReport.SECTION_TITLES.get(8),
-         map("failures", failures, "repairs", repairs)));
+         map("failures", failures, "repairs", repairs, "helperHistory", request.helperHistory())));
       List<Map<String, Object>> analyses = new ArrayList<>();
       for (ReportRequest.AnalysisSummary analysis : request.analyses()) {
          analyses.add(map("kind", analysis.kind(), "path", analysis.path(),
@@ -462,8 +463,9 @@ public final class ExecutionReportService {
       Map<String, LinkInfo> links = latestLinks(workspace, issues);
       Map<String, String> eligibility = readEligibility(workspace, selected, true, issues);
       List<ReportRequest.RepairSummary> repairs = readRepairs(workspace, issues);
+      var helperHistory = io.karatelabs.ext.testflow.automation.StaleWaitProof.readCompletedHistory(workspace, issues);
       Map<String, List<DurableClassification>> durableClassifications =
-         readDurableClassifications(workspace, bugs, repairs, approvedIndex, issues);
+         readDurableClassifications(workspace, bugs, repairs, approvedIndex, issues, helperHistory);
       Map<String, Map<String, Object>> runsByCase = batch == null
          ? Map.of() : batch.runs();
       List<ReportRequest.CaseInput> caseInputs = new ArrayList<>();
@@ -493,7 +495,7 @@ public final class ExecutionReportService {
          issues, approval, approvals.requirementsApproval(workspace.flowId()));
       return new ReportRequest(workspace.flowId(), workspace, outputDir, caseInputs,
          new ArrayList<>(bugs.values()), rejections, summary, repairs,
-         readAnalyses(workspace, issues), issues);
+         readAnalyses(workspace, issues), issues, helperHistory);
    }
 
    private static Set<String> verifyApprovedScripts(Workspace workspace,
@@ -1934,7 +1936,7 @@ public final class ExecutionReportService {
    private static Map<String, List<DurableClassification>> readDurableClassifications(
       Workspace workspace, Map<String, BugDraft> bugs,
       List<ReportRequest.RepairSummary> repairs, ApprovedEvidenceIndex approvedIndex,
-      List<String> issues) {
+      List<String> issues, List<Map<String, Object>> helperHistory) {
       Map<String, List<DurableClassification>> values = new LinkedHashMap<>();
       for (BugDraft bug : bugs.values()) {
          if (!bug.caseId().isBlank() && !bug.runId().isBlank()
@@ -1967,6 +1969,16 @@ public final class ExecutionReportService {
             || repair.classification().isBlank()) {
             continue;
          }
+         // Only exact independently authenticated non-business history takes this separate
+         // presentation path. It is never inserted into the failed-assertion classification map.
+         if (helperHistory.stream().anyMatch(history -> repair.accepted() && "accepted".equals(repair.decision())
+            && "formal".equals(repair.phase()) && "automation-defect".equals(repair.classification())
+            && repair.failedAssertionId().isEmpty() && repair.expected().isEmpty() && repair.actual().isEmpty()
+            && repair.caseId().equals(history.get("caseId")) && repair.scriptRef().equals(history.get("scriptRef"))
+            && repair.attemptId().equals(history.get("attemptId")) && repair.diagnosisRunId().equals(history.get("runId"))
+            && repair.beforeSourceDigest().equals(history.get("beforeSourceDigest"))
+            && repair.afterSourceDigest().equals(history.get("afterSourceDigest"))
+            && repair.evidenceRefs().equals(List.of(history.get("diagnosisRef"), history.get("candidateRef"))))) continue;
          // Repair classifications use the same canonical parser as failure analyses. Case and
          // whitespace variants of the product wire value are still product; unknown values are a
          // diagnosis-integrity failure and are never carried into joining/reporting.
@@ -2010,6 +2022,9 @@ public final class ExecutionReportService {
                   || !DiagnosisRequest.PHASE_FORMAL.equals(string(value.get("phase")))) {
                   continue;
                }
+               if (helperHistory.stream().anyMatch(history -> ("failures/" + file.getFileName()).equals(history.get("diagnosisRef"))
+                  && Sha256.a(ApprovedAuthoring.read(workspace, "failures/" + file.getFileName())).equals(history.get("diagnosisSha256"))))
+                  continue; // Authenticated helper history is presentation only, never business proof.
                String caseId = string(value.get("caseId"));
                String runId = string(value.get("runId"));
                String classification = string(value.get("classification"));
@@ -2671,7 +2686,7 @@ public final class ExecutionReportService {
    private static ReportRequest withIssues(ReportRequest request, List<String> issues) {
       return new ReportRequest(request.flowId(), request.workspace(), request.outputDir(),
          request.cases(), request.bugs(), request.notCreatedBugs(), request.summary(),
-         request.repairs(), request.analyses(), issues);
+         request.repairs(), request.analyses(), issues, request.helperHistory());
    }
 
    /** Case/Bug evidence identities are workspace-relative; never substitute a project file. */

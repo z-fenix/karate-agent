@@ -193,7 +193,16 @@ public final class FormalExecutionService {
       return io.karatelabs.ext.common.Sha256.a(MAPPER.writeValueAsBytes(binding));
    }
 
-   private FormalRunBatch loadOwnedBatch(Workspace workspace, String batchId) {
+   /** Read-only original history, not current-source execution or replay authorization. */
+   public static FormalRunBatch readOwnedHistory(Workspace workspace, String batchId) {
+      var approvals = new ApprovalService(workspace.projectRoot());
+      var approval = approvals.casesApproval(workspace.flowId());
+      if (approval == null || !approvals.isCurrentCasesReadOnly(approval))
+         throw new SecurityException("historical presentation requires current R/T");
+      return loadOwnedBatch(workspace, batchId);
+   }
+
+   private static FormalRunBatch loadOwnedBatch(Workspace workspace, String batchId) {
       Object historyValue = new FlowStore(workspace).load().data().get(FormalRunBatch.HISTORY_DATA_KEY);
       if (!(historyValue instanceof List<?> entries)) throw new SecurityException("formal batch ownership missing");
       var history = entries.stream().map(value -> FormalRunBatch.BatchHistory.fromMap(map(value)))

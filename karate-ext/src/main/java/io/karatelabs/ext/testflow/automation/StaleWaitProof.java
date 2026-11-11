@@ -6,6 +6,7 @@ import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalService;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.execution.ApprovedEvidenceIndex;
 import io.karatelabs.ext.testflow.execution.FormalRunBatch;
 import io.karatelabs.ext.testflow.execution.RunEvidence;
 import java.nio.charset.StandardCharsets;
@@ -17,12 +18,28 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-/** ONE closed-world proof predicate, used only after current formal-owner reconciliation. */
-final class StaleWaitProof {
+/** Shared native predicate; execution and read-only history retain separate owning gates. */
+public final class StaleWaitProof {
+   private static final tools.jackson.databind.json.JsonMapper MAPPER = tools.jackson.databind.json.JsonMapper.builder().build();
    private StaleWaitProof() { }
 
    static Optional<Proof> authenticate(Workspace workspace, ApprovalRecord approval,
                                       AutomationManifest manifest, FormalRunBatch.FormalRun run) {
+      try {
+         // The execution/repair entry ALWAYS requires the current saved source. Historical
+         // presentation below has its own owner/linkage validation and never returns this proof.
+         require(new ApprovalService(workspace.projectRoot()).isCurrentCases(approval));
+         byte[] saved = ApprovedAuthoring.read(workspace, manifest.scriptRef());
+         require(Sha256.a(saved).equals(manifest.sourceDigest()));
+         return authenticateOriginal(workspace, approval, manifest, run)
+            .filter(proof -> Arrays.equals(saved, proof.source));
+      } catch (RuntimeException unavailable) {
+         return Optional.empty();
+      }
+   }
+
+   private static Optional<Proof> authenticateOriginal(Workspace workspace, ApprovalRecord approval,
+                                                       AutomationManifest manifest, FormalRunBatch.FormalRun run) {
       try {
          var evidence = run.evidence();
          require(!run.incomplete() && run.issues().isEmpty() && run.observed());
@@ -37,7 +54,7 @@ final class StaleWaitProof {
             && manifest.approvedCaseDigest().equals(evidence.approvedCaseDigest()));
          require(run.runId().equals(evidence.runId()) && manifest.caseId().equals(run.caseId()));
          var current = new ApprovalService(workspace.projectRoot());
-         require(current.isCurrentCases(approval));
+         require(current.isCurrentCasesReadOnly(approval));
          require(current.casesApproval(workspace.flowId()).approvalId().equals(approval.approvalId()));
 
          String base = "runs/" + run.runId() + "/";
@@ -54,7 +71,6 @@ final class StaleWaitProof {
             && base.concat("dom.html").equals(receipt.get("domRef")));
          byte[] source = artifact(workspace, run, (String) receipt.get("sourceRef"), false);
          require(Sha256.a(source).equals(manifest.sourceDigest()));
-         require(Arrays.equals(source, ApprovedAuthoring.read(workspace, manifest.scriptRef())));
          byte[] dom = artifact(workspace, run, (String) receipt.get("domRef"), true);
          require(dom.length > 0 && Sha256.a(dom).equals(receipt.get("domSha256")));
 
@@ -153,6 +169,212 @@ final class StaleWaitProof {
       } catch (RuntimeException unsupported) {
          return Optional.empty();
       }
+   }
+
+   /**
+    * Read-only non-business presentation. No caller evidence, source-mode flag or execution
+    * proof is accepted/returned. A historical before-source is admitted only through the exact
+    * completed repair journal, original formal owner and adopted regression linkage.
+    */
+   public static List<Map<String, Object>> readCompletedHistory(Workspace workspace, List<String> issues) {
+      List<Map<String, Object>> result = new ArrayList<>();
+      java.nio.file.Path directory = workspace.resolve("journal");
+      if (!java.nio.file.Files.isDirectory(directory)) return List.of();
+      try (var paths = java.nio.file.Files.list(directory)) {
+         for (var path : paths.filter(p -> p.getFileName().toString().startsWith("post-repairing-")
+               && p.getFileName().toString().endsWith(".json")).sorted().toList()) {
+            try {
+               var journal = read(workspace, "journal/" + path.getFileName());
+               if (!"completed".equals(journal.get("status"))) continue;
+               result.add(completedHistory(workspace, journal));
+            } catch (RuntimeException unavailable) {
+               issues.add("diagnosis.helper-history.invalid:" + path.getFileName());
+            }
+         }
+      } catch (java.io.IOException unavailable) {
+         issues.add("diagnosis.helper-history.unreadable");
+      }
+      return List.copyOf(result);
+   }
+
+   private static Map<String, Object> completedHistory(Workspace workspace, Map<?, ?> journal) {
+      var approvals = new ApprovalService(workspace.projectRoot());
+      var approval = approvals.casesApproval(workspace.flowId());
+      require(approval != null && approvals.isCurrentCasesReadOnly(approval));
+      require("post-REPAIRING".equals(journal.get("stage")));
+      var inputs = map(journal.get("inputs"));
+      var outputs = map(journal.get("outputs"));
+      require(approval.approvalId().equals(inputs.get("approvalId"))
+         && approval.digest().equals(inputs.get("approvalDigest")));
+      require("EXECUTING".equals(outputs.get("nextState")));
+      var completionRef = ((List<?>) outputs.get("artifacts")).stream().map(StaleWaitProof::map)
+         .filter(ref -> text(ref.get("path")).startsWith("analyses/repairs/")
+            && text(ref.get("path")).endsWith(".json.completion.json")).toList();
+      require(completionRef.size() == 1);
+      String completionPath = text(completionRef.getFirst().get("path"));
+      verifyRef(workspace, completionRef.getFirst());
+      String attemptPath = completionPath.substring(0, completionPath.length() - ".completion.json".length());
+      var attempt = read(workspace, attemptPath);
+      var completion = read(workspace, completionPath);
+      String attemptId = text(attempt.get("attemptId"));
+      String caseId = text(attempt.get("caseId"));
+      String script = text(attempt.get("scriptRef"));
+      String before = text(attempt.get("beforeSourceDigest"));
+      String after = text(attempt.get("afterSourceDigest"));
+      String runId = text(attempt.get("diagnosisRunId"));
+      require(attemptId.equals(text(journal.get("id")) + "-candidate"));
+      require("karate-test-flow-repair-attempt/v1".equals(attempt.get("schema"))
+         && "formal".equals(attempt.get("phase")) && "automation-defect".equals(attempt.get("classification"))
+         && "accepted".equals(attempt.get("decision")) && Boolean.TRUE.equals(attempt.get("accepted"))
+         && Boolean.TRUE.equals(attempt.get("budgetConsumed")) && ((List<?>) attempt.get("issues")).isEmpty());
+      require("".equals(attempt.get("failedAssertionId")) && "".equals(attempt.get("expected")) && "".equals(attempt.get("actual")));
+      require(before.equals(map(inputs.get("sources")).get(script)) && after.equals(map(outputs.get("sources")).get(script)));
+      require("karate-test-flow-repair-completion/v1".equals(completion.get("schema"))
+         && "completed".equals(completion.get("decision")) && Boolean.TRUE.equals(completion.get("complete"))
+         && attemptId.equals(completion.get("attemptId")) && caseId.equals(completion.get("caseId"))
+         && script.equals(completion.get("scriptRef")) && after.equals(completion.get("afterSourceDigest"))
+         && "verified-green".equals(completion.get("validationStatus"))
+         && "passed".equals(completion.get("formalTerminalStatus"))
+         && Boolean.FALSE.equals(completion.get("regressionIncomplete")) && ((List<?>) completion.get("issues")).isEmpty());
+
+      var snapshot = ApprovedAuthoring.snapshot(workspace, approval);
+      require(ApprovedAuthoring.strings(snapshot.get("selectedCaseIds")).contains(caseId));
+      var manifests = (List<?>) read(workspace, ApprovedEvidenceIndex.MANIFEST_FILE).get("manifests");
+      var manifest = manifests.stream().map(value -> MAPPER.convertValue(value, AutomationManifest.class))
+         .filter(value -> caseId.equals(value.caseId()) && script.equals(value.scriptRef())).findFirst().orElseThrow();
+      require(after.equals(manifest.sourceDigest()));
+      require(manifest.approvedCaseDigest().equals(AutomationManifest.caseDigest(ApprovedAuthoring.cases(workspace)
+         .stream().filter(value -> caseId.equals(value.caseId())).findFirst().orElseThrow())));
+      var originalBatch = originalBatch(workspace, caseId, runId);
+      var original = originalBatch.runs().stream().filter(value -> caseId.equals(value.caseId()) && runId.equals(value.runId())).findFirst().orElseThrow();
+      require(script.equals(original.scriptRef()) && before.equals(original.evidence().sourceDigest())
+         && original.evidence().assertions().isEmpty());
+      var originalProof = authenticateOriginal(workspace, approval, manifest.withSourceDigest(before), original).orElseThrow();
+      ownedOperation(workspace, approval, originalBatch.batchId(), script, before);
+
+      String regressionId = text(completion.get("regressionBatchId"));
+      var regression = io.karatelabs.ext.testflow.execution.FormalExecutionService.readOwnedHistory(workspace, regressionId);
+      ownedOperation(workspace, approval, regressionId, script, after);
+      journalArtifact(workspace, journal, "execution/formal/batches/" + regressionId + ".json");
+      require(!regression.incomplete() && regression.issues().isEmpty()
+         && regression.approvedCases() == number(completion.get("regressionApprovedCases"))
+         && regression.executed() == number(completion.get("regressionExecuted"))
+         && regression.blocked() == number(completion.get("regressionBlocked"))
+         && regression.unimplemented() == number(completion.get("regressionUnimplemented")));
+      String repairedId = text(completion.get("formalRunId"));
+      var repaired = regression.runs().stream().filter(value -> caseId.equals(value.caseId()) && repairedId.equals(value.runId())).findFirst().orElseThrow();
+      require(repaired.observed() && !repaired.incomplete() && repaired.issues().isEmpty()
+         && "passed".equals(repaired.terminalStatus()) && repaired.evidence().realRun()
+         && repaired.evidence().cleanReset() && script.equals(repaired.scriptRef())
+         && after.equals(repaired.evidence().sourceDigest())
+         && manifest.approvedCaseDigest().equals(repaired.evidence().approvedCaseDigest())
+         && repaired.evidence().executedAssertionIds().containsAll(manifest.assertionIds()));
+      byte[] repairedSource = artifact(workspace, repaired, "runs/" + repairedId + "/check.js", true);
+      require(originalProof.permits(originalProof.source, repairedSource));
+      require(Arrays.equals(repairedSource, ApprovedAuthoring.read(workspace, script)));
+
+      String diagnosisPath = "failures/" + runId + ".json";
+      var diagnosisJournal = completedJournal(workspace, "post-DIAGNOSING", diagnosisPath);
+      require(approval.approvalId().equals(map(diagnosisJournal.get("inputs")).get("approvalId"))
+         && before.equals(map(map(diagnosisJournal.get("inputs")).get("sources")).get(script)));
+      var refs = new ArrayList<String>();
+      refs.add("runs/" + runId + "/testflow-run-evidence.json");
+      refs.addAll(originalProof.evidenceRefs());
+      var corroboration = new io.karatelabs.ext.testflow.diagnosis.DiagnosisRequest.Corroboration(
+         "", "", "", manifest.assertionIds(), original.observed(), original.evidence().realRun(),
+         false, true, false, false, false, original.incomplete());
+      var analysis = new io.karatelabs.ext.testflow.diagnosis.FailureDiagnosisService().diagnose(
+         new io.karatelabs.ext.testflow.diagnosis.DiagnosisRequest(caseId, "formal", runId, original.evidence(),
+            "", List.of(), corroboration, refs));
+      Map<String, Object> expectedDiagnosis = new java.util.LinkedHashMap<>(MAPPER.convertValue(analysis, Map.class));
+      expectedDiagnosis.put("classification", analysis.classification().wire());
+      expectedDiagnosis.put("approvalId", approval.approvalId());
+      require(expectedDiagnosis.equals(read(workspace, diagnosisPath)));
+
+      var candidateRefs = ((List<?>) outputs.get("artifacts")).stream().map(StaleWaitProof::map)
+         .filter(ref -> text(ref.get("path")).endsWith("/repair-candidate.json")).toList();
+      require(candidateRefs.size() == 1);
+      verifyRef(workspace, candidateRefs.getFirst());
+      String candidatePath = text(candidateRefs.getFirst().get("path"));
+      require(List.of(diagnosisPath, candidatePath).equals(attempt.get("evidenceRefs")));
+      require(Arrays.equals(repairedSource, text(read(workspace, candidatePath).get("source")).getBytes(StandardCharsets.UTF_8)));
+      String budgetPath = "analyses/repair-budgets/" + java.nio.file.Path.of(attemptPath).getParent().getFileName() + ".json";
+      var budget = read(workspace, budgetPath);
+      int limit = number(map(snapshot.get("executionPolicy")).get("maxRepairs"));
+      int used = number(attempt.get("repairsUsed"));
+      require("karate-test-flow-repair-budget/v1".equals(budget.get("schema")) && caseId.equals(budget.get("caseId"))
+         && script.equals(budget.get("scriptRef")) && limit == number(budget.get("maxRepairs"))
+         && limit == number(attempt.get("repairsLimit")) && used > 0 && used <= limit
+         && limit - used == number(attempt.get("repairsRemaining")));
+      try (var files = java.nio.file.Files.list(workspace.resolve(attemptPath).getParent())) {
+         long consumed = files.filter(path -> path.getFileName().toString().endsWith(".json")
+               && !path.getFileName().toString().endsWith(".completion.json"))
+            .map(path -> read(workspace, workspace.root().relativize(path).toString()))
+            .filter(value -> Boolean.TRUE.equals(value.get("budgetConsumed"))).count();
+         require(consumed == used);
+      } catch (java.io.IOException unavailable) { throw new IllegalStateException(unavailable); }
+
+      Map<String, Object> row = new java.util.LinkedHashMap<>();
+      row.put("kind", "stale-wait-helper"); row.put("caseId", caseId); row.put("scriptRef", script);
+      row.put("classification", "automation-defect"); row.put("runId", runId); row.put("originalBatchId", originalBatch.batchId());
+      row.put("beforeSourceDigest", before); row.put("afterSourceDigest", after); row.put("attemptId", attemptId);
+      row.put("attemptRef", attemptPath); row.put("completionRef", completionPath); row.put("diagnosisRef", diagnosisPath);
+      row.put("diagnosisSha256", Sha256.a(ApprovedAuthoring.read(workspace, diagnosisPath)));
+      row.put("candidateRef", candidatePath); row.put("repairedRunId", repairedId); row.put("regressionBatchId", regressionId);
+      row.put("repairsUsed", used); row.put("repairsLimit", limit); row.put("assertionCount", 0);
+      row.put("businessResult", "PENDING"); row.put("evidenceRefs", List.copyOf(refs));
+      return Map.copyOf(row);
+   }
+
+   private static FormalRunBatch originalBatch(Workspace workspace, String caseId, String runId) {
+      var history = (List<?>) new io.karatelabs.ext.testflow.core.FlowStore(workspace).load().data().get(FormalRunBatch.HISTORY_DATA_KEY);
+      var matches = history.stream().map(value -> FormalRunBatch.BatchHistory.fromMap(ApprovedAuthoring.map(value)))
+         .filter(value -> workspace.flowId().equals(value.flowId()) && value.runs().stream()
+            .anyMatch(run -> caseId.equals(run.caseId()) && runId.equals(run.runId()))).toList();
+      require(matches.size() == 1);
+      return io.karatelabs.ext.testflow.execution.FormalExecutionService.readOwnedHistory(workspace, matches.getFirst().batchId());
+   }
+
+   private static void ownedOperation(Workspace workspace, ApprovalRecord approval, String batchId, String script, String source) {
+      var journal = completedJournal(workspace, "post-EXECUTING", "execution/formal/batches/" + batchId + ".json");
+      var inputs = map(journal.get("inputs"));
+      require(approval.approvalId().equals(inputs.get("approvalId")) && approval.digest().equals(inputs.get("approvalDigest"))
+         && source.equals(map(inputs.get("sources")).get(script)));
+      var operation = map(map(new io.karatelabs.ext.testflow.core.FlowStore(workspace).load().data().get("formalOperations")).get(journal.get("id")));
+      require("completed".equals(operation.get("status")) && batchId.equals(operation.get("batchId")));
+   }
+
+   private static Map<?, ?> completedJournal(Workspace workspace, String stage, String artifact) {
+      List<Map<?, ?>> matches = new ArrayList<>();
+      try (var files = java.nio.file.Files.list(workspace.resolve("journal"))) {
+         for (var path : files.filter(p -> p.getFileName().toString().endsWith(".json")).toList()) {
+            var value = read(workspace, "journal/" + path.getFileName());
+            if (!stage.equals(value.get("stage")) || !"completed".equals(value.get("status"))) continue;
+            var refs = (List<?>) map(value.get("outputs")).get("artifacts");
+            if (refs.stream().map(StaleWaitProof::map).anyMatch(ref -> artifact.equals(ref.get("path")))) {
+               journalArtifact(workspace, value, artifact);
+               matches.add(value);
+            }
+         }
+      } catch (java.io.IOException unavailable) { throw new IllegalStateException(unavailable); }
+      require(matches.size() == 1);
+      return matches.getFirst();
+   }
+
+   private static void journalArtifact(Workspace workspace, Map<?, ?> journal, String path) {
+      var refs = ((List<?>) map(journal.get("outputs")).get("artifacts")).stream().map(StaleWaitProof::map)
+         .filter(value -> path.equals(value.get("path"))).toList();
+      require(refs.size() == 1);
+      verifyRef(workspace, refs.getFirst());
+   }
+
+   private static void verifyRef(Workspace workspace, Map<?, ?> ref) {
+      byte[] bytes = ApprovedAuthoring.read(workspace, text(ref.get("path")));
+      require(bytes.length == number(ref.get("size")) && Sha256.a(bytes).equals(ref.get("sha256")));
+   }
+
+   private static Map<?, ?> read(Workspace workspace, String path) {
+      return map(Json.parseStrict(new String(ApprovedAuthoring.read(workspace, path), StandardCharsets.UTF_8)));
    }
 
    private static byte[] artifact(Workspace workspace, FormalRunBatch.FormalRun run, String path, boolean both) {
