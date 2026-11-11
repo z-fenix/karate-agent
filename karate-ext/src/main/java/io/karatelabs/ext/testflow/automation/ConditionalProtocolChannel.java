@@ -62,7 +62,7 @@ public abstract class ConditionalProtocolChannel implements AutomationChannel {
       // Presence is eligibility, not availability of a real service or permission to contact it.
       limitations.put("authority", "hints-not-authorization-or-real-provider-proof");
       limitations.putIfAbsent("execution", "native-capture;approved-exact-source-and-effective-boot-required");
-      limitations.put("receipt", "process-bound;reverify-after-process-restart");
+      limitations.put("receipt", "flow-owned-committed-index;exact-current-approval-source-and-artifact-inventory");
       if (protocol.equals("websocket")) limitations.put("tls", "strict-wss-native-tls-proof-unsupported");
       return new ChannelCapabilities(id(), protocol, List.of("api"), protocol, extension,
          extension && prerequisites, extension, extension,
@@ -87,8 +87,8 @@ public abstract class ConditionalProtocolChannel implements AutomationChannel {
                List.of(ProtocolSource.scenarioId(current)), current.metadataStrings("requirementCriteria"),
                ProtocolSource.assertionIds(current), Sha256.a(bytes), AutomationManifest.IMPLEMENTED,
                AutomationManifest.NOT_VALIDATED, "", List.of(), protocol.equals("websocket")
-                  ? List.of("observed-coverage-weaker-than-kafka", "feature-DSL-only", "native-observation-required", "strict-wss-native-tls-proof-unsupported", "process-bound-receipt")
-                  : List.of("native-observation-required", "process-bound-receipt"), AutomationManifest.RunProjection.empty());
+                  ? List.of("observed-coverage-weaker-than-kafka", "feature-DSL-only", "native-observation-required", "strict-wss-native-tls-proof-unsupported", "durable-flow-owned-receipt")
+                  : List.of("native-observation-required", "durable-flow-owned-receipt"), AutomationManifest.RunProjection.empty());
             if (!new AutomationManifestValidator().validate(manifest).isEmpty()) throw new IllegalStateException("invalid conditional manifest");
             var saved = context.workspace().replaceAtomic(relative, bytes);
             if (!saved.sha256().equals(Sha256.a(ApprovedAuthoring.read(context.workspace(), relative))))

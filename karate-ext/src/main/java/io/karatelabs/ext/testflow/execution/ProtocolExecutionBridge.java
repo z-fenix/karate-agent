@@ -59,6 +59,7 @@ public final class ProtocolExecutionBridge {
                        CaseApprovalRequest.ExecutionPolicy policy, String purpose, String configVersion, Map<String, String> props) {
       var approvals = new ApprovalService(workspace.projectRoot());
       var approval = approvals.casesApproval(workspace.flowId());
+      var requirements = approvals.requirementsApproval(workspace.flowId());
       if (approval == null || !approvals.isCurrentCases(approval)) throw new SecurityException("current R/T required");
       var snapshot = ApprovedAuthoring.snapshot(workspace, approval);
       if (!ApprovedAuthoring.policy(ApprovedAuthoring.map(snapshot.get("executionPolicy"))).equals(policy)
@@ -81,10 +82,10 @@ public final class ProtocolExecutionBridge {
          RunRecord record = gateway.suite(request);
          return new Started(record, () -> {
             RunEvidence evidence = gateway.readEvidence(record.runId());
-            ProtocolProof.issue(workspace, record, capture);
+            workspace.replaceAtomic("runs/" + record.runId() + "/testflow-run-evidence.json", JsonMapper.builder().build().writeValueAsBytes(evidence));
+            ProtocolProof.commit(workspace, manifest, record, capture, approval, requirements);
             if (evidence.realRun() && !ProtocolProof.verify(workspace, manifest, evidence))
                throw new SecurityException("native protocol completion receipt/inventory mismatch");
-            workspace.replaceAtomic("runs/" + record.runId() + "/testflow-run-evidence.json", JsonMapper.builder().build().writeValueAsBytes(evidence));
             return new Executed(record, evidence);
          });
       }

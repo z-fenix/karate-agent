@@ -48,6 +48,195 @@ public class ConditionalObservationTest {
    }
    private static String target(HttpServer server) { return "ws://127.0.0.1:" + server.getPort() + "/echo"; }
 
+   /** Launched with java, not a shell; it cannot access the parent JVM's static proof state. */
+   public static final class FreshJvm {
+      public static void main(String[] args) throws Exception {
+         Path root = Path.of(args[0]); Workspace workspace = Workspace.open(root, args[1]);
+         var mapper = tools.jackson.databind.json.JsonMapper.builder().build();
+         var document = (Map<?, ?>) io.karatelabs.common.Json.parseStrict(Files.readString(workspace.resolve("automation/manifest.json")));
+         var entries = (List<?>) document.get("manifests");
+         AutomationManifest manifest = entries.stream().map(item -> mapper.convertValue(item, AutomationManifest.class))
+            .filter(item -> item.caseId().equals("USR-001")).findFirst().orElseThrow();
+         CanonicalCase testCase = ApprovedAuthoring.cases(workspace).stream().filter(item -> item.caseId().equals("USR-001")).findFirst().orElseThrow();
+         RunEvidence evidence = mapper.readValue(Files.readAllBytes(workspace.resolve(manifest.evidenceRef())), RunEvidence.class);
+         var validation = new TechnicalValidationService().validateSaved(workspace, testCase, manifest, evidence);
+         boolean expected = Boolean.parseBoolean(args[2]);
+         if (validation.formalEligible() != expected) throw new AssertionError("fresh JVM eligibility=" + validation.formalEligible() + " issues=" + validation.issues());
+         if (expected) {
+            var eligibility = new StaticEligibilityService(new KarateRunGateway(root), workspace).account(List.of(testCase), List.of(manifest));
+            if (eligibility.formalEligibleGreen() != 1) throw new AssertionError("fresh JVM static resume=" + eligibility);
+         }
+         System.out.println(expected ? "DURABLE-ELIGIBLE" : "DURABLE-BLOCKED");
+      }
+   }
+   private static void inFreshJvm(Setup setup, boolean expected) throws Exception {
+      Path output = Files.createTempFile(setup.root, "fresh-jvm-", ".log");
+      String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+      byte[] flowBefore = Files.readAllBytes(setup.workspace.resolve(FlowStore.FLOW_FILE));
+      Process process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", classpath,
+         FreshJvm.class.getName(), setup.root.toString(), setup.workspace.flowId(), String.valueOf(expected))
+         .redirectErrorStream(true).redirectOutput(output.toFile()).start();
+      try {
+         assertTrue("fresh JVM did not finish", process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS));
+         assertEquals(Files.readString(output), 0, process.exitValue());
+         assertArrayEquals("persisted proof reads must not rewrite approval/lifecycle state", flowBefore,
+            Files.readAllBytes(setup.workspace.resolve(FlowStore.FLOW_FILE)));
+      } finally { if (process.isAlive()) process.destroyForcibly(); }
+   }
+
+   @Test public void savedNativeProofAndStaticEligibilitySurviveAFreshJvmInLaterFlowState() throws Exception {
+      AtomicInteger frames = new AtomicInteger(); HttpServer server = echo(frames);
+      Setup setup;
+      try { setup = install(target(server), "hello"); assertTrue(setup.verify().validation().formalEligible()); }
+      finally { server.stop(); }
+      new FlowStore(setup.workspace).update(flow -> flow.withState(TestFlowState.STATIC_VERIFYING));
+      inFreshJvm(setup, true);
+      assertEquals("validation/static resume must not re-execute the source", 1, frames.get());
+      assertEquals(TestFlowState.STATIC_VERIFYING, new FlowStore(setup.workspace).load().state());
+   }
+
+   private static ArtifactRef committedIndex(Setup setup) {
+      return tools.jackson.databind.json.JsonMapper.builder().build().convertValue(
+         new FlowStore(setup.workspace).load().data().get("nativeProtocolEvidence"), ArtifactRef.class);
+   }
+   private static Map<String, Object> object(Path file) throws Exception {
+      return new LinkedHashMap<>(ApprovedAuthoring.map(io.karatelabs.common.Json.parseStrict(Files.readString(file))));
+   }
+   /** Deliberately model a privileged partial rewrite, to exercise semantic ownership checks too. */
+   private static void replaceCommittedIndex(Setup setup, Map<String, Object> index) {
+      ArtifactRef written = setup.workspace.replaceAtomic(committedIndex(setup).path(), io.karatelabs.common.Json.toBytes(index));
+      new FlowStore(setup.workspace).update(flow -> {
+         var data = new LinkedHashMap<>(flow.data());
+         data.put("nativeProtocolEvidence", tools.jackson.databind.json.JsonMapper.builder().build().convertValue(written, Map.class));
+         return flow.withData(data);
+      });
+   }
+   private static void rewriteReceipt(Setup setup, String runId, java.util.function.Consumer<Map<String, Object>> change) throws Exception {
+      String path = "automation/protocol-receipts/" + runId + ".json";
+      var receipt = object(setup.workspace.resolve(path)); change.accept(receipt);
+      ArtifactRef saved = setup.workspace.replaceAtomic(path, io.karatelabs.common.Json.toBytes(receipt));
+      var index = object(setup.workspace.resolve(committedIndex(setup).path()));
+      var entries = new java.util.ArrayList<Object>((List<?>) index.get("entries"));
+      for (int i = 0; i < entries.size(); i++) {
+         var entry = new LinkedHashMap<>(ApprovedAuthoring.map(entries.get(i)));
+         if (runId.equals(entry.get("runId"))) {
+            entry.put("receipt", tools.jackson.databind.json.JsonMapper.builder().build().convertValue(saved, Map.class)); entries.set(i, entry);
+         }
+      }
+      index.put("entries", entries); replaceCommittedIndex(setup, index);
+   }
+
+   @Test public void orphanNativeSidecarsAndCallerDtoDoNotSurviveWithoutFlowCommit() throws Exception {
+      HttpServer server = echo(new AtomicInteger());
+      try {
+         Setup setup = install(target(server), "hello"); var run = setup.verify();
+         var original = new FlowStore(setup.workspace).load();
+         new FlowStore(setup.workspace).update(flow -> {
+            var data = new LinkedHashMap<>(flow.data()); data.remove("nativeProtocolEvidence"); return flow.withData(data);
+         });
+         assertFalse(new TechnicalValidationService().validateSaved(setup.workspace, setup.testCase, run.manifest(), run.evidence()).formalEligible());
+         inFreshJvm(setup, false);
+         new FlowStore(setup.workspace).update(flow -> flow.withData(original.data()));
+         inFreshJvm(setup, true);
+      } finally { server.stop(); }
+   }
+
+   @Test public void missingOrTamperedCommittedIndexReceiptAndNativeArtifactsFailInFreshJvm() throws Exception {
+      HttpServer server = echo(new AtomicInteger());
+      try {
+         Setup setup = install(target(server), "hello"); var run = setup.verify();
+         List<Path> artifacts = List.of(setup.workspace.resolve(committedIndex(setup).path()),
+            setup.workspace.resolve("automation/protocol-receipts/" + run.record().runId() + ".json"),
+            setup.root.resolve("runs/" + run.record().runId() + "/testflow-native-protocol.json"),
+            setup.root.resolve("runs/" + run.record().runId() + "/karate-summary.html"));
+         for (Path artifact : artifacts) {
+            byte[] saved = Files.readAllBytes(artifact);
+            try {
+               Files.delete(artifact); inFreshJvm(setup, false);
+               Files.write(artifact, "tampered committed artifact".getBytes(java.nio.charset.StandardCharsets.UTF_8)); inFreshJvm(setup, false);
+            } finally { Files.write(artifact, saved); }
+         }
+         inFreshJvm(setup, true);
+      } finally { server.stop(); }
+   }
+
+   @Test public void foreignRunPurposeFlowScenarioAssertionAndApprovalCannotRebindCommittedProof() throws Exception {
+      HttpServer server = echo(new AtomicInteger());
+      try {
+         Setup setup = install(target(server), "hello"); var run = setup.verify();
+         Path receipt = setup.workspace.resolve("automation/protocol-receipts/" + run.record().runId() + ".json");
+         Path index = setup.workspace.resolve(committedIndex(setup).path());
+         byte[] savedReceipt = Files.readAllBytes(receipt), savedIndex = Files.readAllBytes(index);
+         var savedFlow = new FlowStore(setup.workspace).load();
+         var changes = List.<java.util.function.Consumer<Map<String, Object>>>of(
+            value -> value.put("flowId", "another-flow"), value -> value.put("caseId", "FOREIGN-CASE"),
+            value -> value.put("approvedCaseDigest", "b".repeat(64)), value -> value.put("scenarios", List.of("foreign-scenario")),
+            value -> value.put("assertions", List.of("foreign-assertion")), value -> {
+               var record = new LinkedHashMap<>(ApprovedAuthoring.map(value.get("record"))); record.put("runId", "foreign-run"); value.put("record", record);
+            }, value -> {
+               var record = new LinkedHashMap<>(ApprovedAuthoring.map(value.get("record"))); record.put("origin", "formal"); value.put("record", record);
+            }, value -> {
+               var record = new LinkedHashMap<>(ApprovedAuthoring.map(value.get("record"))); record.put("target", "ws://foreign.example/echo"); value.put("record", record);
+            }, value -> {
+               var record = new LinkedHashMap<>(ApprovedAuthoring.map(value.get("record"))); record.put("environment", "unapproved-environment"); value.put("record", record);
+            }, value -> {
+               var record = new LinkedHashMap<>(ApprovedAuthoring.map(value.get("record"))); record.put("protocol", "rest"); value.put("record", record);
+            }, value -> {
+               var record = new LinkedHashMap<>(ApprovedAuthoring.map(value.get("record"))); record.put("provider", "mock"); value.put("record", record);
+            }, value -> {
+               var record = new LinkedHashMap<>(ApprovedAuthoring.map(value.get("record"))); record.put("mockPolicy", "mock-only"); value.put("record", record);
+            }, value -> {
+               var approval = new LinkedHashMap<>(ApprovedAuthoring.map(value.get("casesApproval"))); approval.put("approvalId", "foreign-approval"); value.put("casesApproval", approval);
+            });
+         for (var change : changes) {
+            try { rewriteReceipt(setup, run.record().runId(), change); inFreshJvm(setup, false); }
+            finally {
+               Files.write(receipt, savedReceipt); Files.write(index, savedIndex);
+               new FlowStore(setup.workspace).update(flow -> flow.withData(savedFlow.data()));
+            }
+         }
+         inFreshJvm(setup, true);
+      } finally { server.stop(); }
+   }
+
+   @Test public void duplicateOrForeignCommittedOwnershipAndSymlinkedArtifactsFailClosed() throws Exception {
+      HttpServer server = echo(new AtomicInteger());
+      try {
+         Setup setup = install(target(server), "hello"); var run = setup.verify();
+         Path indexPath = setup.workspace.resolve(committedIndex(setup).path()); byte[] saved = Files.readAllBytes(indexPath);
+         var flow = new FlowStore(setup.workspace).load(); var index = object(indexPath);
+         var entry = ((List<?>) index.get("entries")).get(0); index.put("entries", List.of(entry, entry));
+         replaceCommittedIndex(setup, index); inFreshJvm(setup, false);
+         Files.write(indexPath, saved); new FlowStore(setup.workspace).update(value -> value.withData(flow.data()));
+         index = object(indexPath); index.put("flowId", "foreign-flow"); replaceCommittedIndex(setup, index); inFreshJvm(setup, false);
+         Files.write(indexPath, saved); new FlowStore(setup.workspace).update(value -> value.withData(flow.data()));
+         String foreignPath = "automation/protocol-receipts/foreign-run.json";
+         byte[] receiptBytes = Files.readAllBytes(setup.workspace.resolve("automation/protocol-receipts/" + run.record().runId() + ".json"));
+         Files.write(setup.workspace.resolve(foreignPath), receiptBytes);
+         var foreignRef = new ArtifactRef(foreignPath, io.karatelabs.ext.common.Sha256.a(receiptBytes), receiptBytes.length);
+         index = object(indexPath);
+         index.put("entries", List.of(entry, Map.of("runId", "foreign-run", "purpose", "authoring", "receipt", tools.jackson.databind.json.JsonMapper.builder().build().convertValue(foreignRef, Map.class))));
+         replaceCommittedIndex(setup, index); inFreshJvm(setup, false);
+         Files.write(indexPath, saved); new FlowStore(setup.workspace).update(value -> value.withData(flow.data()));
+         Path proof = setup.root.resolve("runs/" + run.record().runId() + "/testflow-native-protocol.json");
+         byte[] proofBytes = Files.readAllBytes(proof); Path sameBytes = setup.root.resolve("same-proof.json"); Files.write(sameBytes, proofBytes);
+         Files.delete(proof); Files.createSymbolicLink(proof, sameBytes); inFreshJvm(setup, false);
+         Files.delete(proof); Files.write(proof, proofBytes); inFreshJvm(setup, true);
+      } finally { server.stop(); }
+   }
+
+   @Test public void changedSourceAndApprovalCannotBeRecoveredByFreshJvmReclassification() throws Exception {
+      HttpServer server = echo(new AtomicInteger());
+      try {
+         Setup setup = install(target(server), "hello"); var run = setup.verify();
+         Path source = setup.workspace.resolve(run.manifest().scriptRef()); byte[] saved = Files.readAllBytes(source);
+         Files.writeString(source, Files.readString(source).replace("USR-001-protocol", "foreign-scenario")); inFreshJvm(setup, false);
+         Files.write(source, saved);
+         ApiFixtures.changeCurrentExpectedResult(setup.workspace, "changed unapproved expectation");
+         inFreshJvm(setup, false);
+      } finally { server.stop(); }
+   }
+
    @Test public void finalApprovedWebsocketSourceProducesConsumedNativeAssertionEvidenceAndIndependentFormal() throws Exception {
       AtomicInteger frames = new AtomicInteger(); HttpServer server = echo(frames);
       try {
