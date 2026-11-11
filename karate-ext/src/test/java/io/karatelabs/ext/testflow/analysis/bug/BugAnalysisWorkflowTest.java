@@ -486,6 +486,121 @@ public class BugAnalysisWorkflowTest {
    }
 
    @Test
+   public void compatibleParaphraseWithUnrelatedNegationStaysCompleteWithNote() {
+      AnalysisReport report = BugAnalysisFixtures.workflow()
+         .analyze(BugAnalysisFixtures.paraphraseWithUnrelatedNegationInput());
+
+      assertTrue(report.hasTenRequiredSections());
+      assertTrue(report.bug().requiredInputsPresent());
+      assertTrue(report.bug().clarificationItems().stream()
+         .anyMatch(item -> item.contains("表述不同") || item.contains("已按兼容")));
+      assertNull(report.bugId());
+   }
+
+   @Test
+   public void failureThenRetrySuccessStaysCompleteWithNote() {
+      AnalysisReport report = BugAnalysisFixtures.workflow()
+         .analyze(BugAnalysisFixtures.failureThenRetrySuccessInput());
+
+      assertTrue(report.hasTenRequiredSections());
+      assertTrue(report.bug().clarificationItems().stream()
+         .anyMatch(item -> item.contains("表述不同") || item.contains("已按兼容")));
+   }
+
+   @Test
+   public void explicitFalseOverridesContradictionHeuristics() {
+      AnalysisReport report = BugAnalysisFixtures.workflow()
+         .analyze(BugAnalysisFixtures.explicitFalseContradictionInput());
+
+      assertTrue("an explicit false flag is authoritative", report.hasTenRequiredSections());
+      assertTrue(report.bug().requiredInputsPresent());
+      assertTrue(report.bug().clarificationItems().stream()
+         .anyMatch(item -> item.contains("表述不同") || item.contains("已按兼容")));
+   }
+
+   @Test
+   public void omittedHistoricalRiskPersistsNullInTheDirectWorkflow() {
+      AnalysisReport report = BugAnalysisFixtures.workflow()
+         .analyze(BugAnalysisFixtures.completeExternalWithOmittedHistoricalOptionalFields());
+
+      BugAnalysisProjection.HistoricalMatch omitted = null;
+      for (BugAnalysisProjection.HistoricalMatch match : report.bug().historicalBugs()) {
+         if ("HIST-OMITTED-OPTIONAL".equals(match.bugId())) {
+            omitted = match;
+         }
+      }
+      assertNotNull(omitted);
+      assertNull("an omitted historical risk must stay null, never \"\"", omitted.historicalRisk());
+      assertNull(omitted.title());
+      assertNull(omitted.historicalRootCauseHypothesis());
+      assertTrue(report.hasTenRequiredSections());
+      assertTrue(BugAnalysisFixtures.reportDocument(report).get("bug") instanceof Map);
+   }
+
+   @Test
+   public void omittedAndNullHistoricalRiskPersistNullThroughPublicRequest() throws Exception {
+      for (String mode : List.of("omitted", "null")) {
+         String flowId = "bug-request-risk-" + mode;
+         Map<String, Object> inputs = BugAnalysisFixtures.baseInputs();
+         inputs.put("symptom_tags", List.of("超时", "500"));
+         inputs.put("modules", List.of("支付"));
+         Map<String, Object> history = new LinkedHashMap<>();
+         history.put("bugId", "H-REQUEST-OMIT");
+         history.put("symptomTags", List.of("超时"));
+         history.put("modules", List.of("支付"));
+         if ("null".equals(mode)) {
+            history.put("risk", null);
+         }
+         inputs.put("historical_bugs", List.of(history));
+         AnalysisRequest request = new AnalysisRequest(flowId, AnalysisKind.BUG, inputs,
+            "user_supplied", null);
+         AnalysisReport report = AnalysisFixtures.analyses().analyze(request).report();
+
+         assertTrue(report.hasTenRequiredSections());
+         BugAnalysisProjection.HistoricalMatch match = report.bug().historicalBugs().stream()
+            .filter(value -> "H-REQUEST-OMIT".equals(value.bugId())).findFirst().orElse(null);
+         assertNotNull(match);
+         assertNull(match.historicalRisk());
+      }
+   }
+
+   @Test
+   public void wrongTypedHistoricalRiskIsTypedBlocked() throws Exception {
+      Map<String, Object> inputs = BugAnalysisFixtures.baseInputs();
+      inputs.put("historical_bugs", List.of(Map.of(
+         "bugId", "H-1", "title", "x", "symptomTags", List.of("超时"),
+         "modules", List.of("支付"), "risk", 42)));
+      assertTypedBlocked("bug-bad-risk-type", inputs, "analysis.bug.historicalRisk");
+   }
+
+   @Test
+   public void wrongTypedHistoricalOptionalTextIsTypedBlocked() throws Exception {
+      assertWrongTypedHistoryField("title", 42, "bug-bad-history-title");
+      assertWrongTypedHistoryField("rootCause", List.of("x"), "bug-bad-history-root-cause");
+      assertWrongTypedHistoryField("logSignature", Map.of("x", 1),
+         "bug-bad-history-signature");
+   }
+
+   private void assertWrongTypedHistoryField(String field, Object value, String flowId)
+      throws Exception {
+      Map<String, Object> history = new LinkedHashMap<>();
+      history.put("bugId", "H-1");
+      history.put("symptomTags", List.of("超时"));
+      history.put("modules", List.of("支付"));
+      history.put(field, value);
+      Map<String, Object> inputs = BugAnalysisFixtures.baseInputs();
+      inputs.put("historical_bugs", List.of(history));
+      assertTypedBlocked(flowId, inputs, "analysis.bug.historicalBugs");
+   }
+
+   @Test
+   public void scalarBlankEvidenceGapsIsTypedBlocked() throws Exception {
+      Map<String, Object> inputs = BugAnalysisFixtures.baseInputs();
+      inputs.put("evidence_gaps", "   ");
+      assertTypedBlocked("bug-scalar-blank-gap", inputs, "analysis.bug.evidenceGaps");
+   }
+
+   @Test
    public void malformedHistoricalBugWithoutIdUsesTheTypedBlockedContract() throws Exception {
       Map<String, Object> inputs = BugAnalysisFixtures.baseInputs();
       inputs.put("historical_bugs", List.of(Map.of(

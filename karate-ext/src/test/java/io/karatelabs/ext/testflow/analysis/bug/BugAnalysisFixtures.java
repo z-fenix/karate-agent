@@ -114,11 +114,11 @@ public final class BugAnalysisFixtures {
          List.of(), List.of(), "user_supplied", null, List.of());
    }
 
-   /** A supplied business expectation contradicts the supplied expected result. */
+   /** A supplied business expectation unambiguously contradicts the supplied expected result. */
    public static BugAnalysisInput contradictoryExpectationInput() {
       return new BugAnalysisInput("bug-analysis-contradiction", TITLE, "staging", "2.1.0",
          List.of("1. 创建订单", "2. 触发支付回调"),
-         ACTUAL, EXPECTED, "支付回调无需返回成功，只要记录日志即可",
+         ACTUAL, EXPECTED, "不应" + EXPECTED,
          List.of(), List.of("超时"), List.of("支付"), null, null, null, null, null,
          List.of(), List.of(), "user_supplied", null, List.of());
    }
@@ -179,12 +179,52 @@ public final class BugAnalysisFixtures {
    public static BugAnalysisInput negationContradictionInput() {
       return new BugAnalysisInput("bug-analysis-negation-contradiction", TITLE, "staging",
          "2.1.0", List.of("1. 创建订单", "2. 触发支付回调"), ACTUAL, EXPECTED,
-         "支付回调不应返回 200，订单状态也不应更新为已支付", List.of(), List.of("超时"),
+         "不应" + EXPECTED, List.of(), List.of("超时"),
          List.of("支付"), null, null, null, null, null, List.of(), List.of(),
          "user_supplied", null, List.of());
    }
 
-   /** Complete formal input whose auxiliary text contains hostile HTML. */
+   /** Compatible paraphrase whose wording contains an unrelated negation. */
+   public static BugAnalysisInput paraphraseWithUnrelatedNegationInput() {
+      return new BugAnalysisInput("bug-analysis-unrelated-negation", TITLE, "staging", "2.1.0",
+         List.of("1. 创建订单", "2. 触发支付回调"), ACTUAL, EXPECTED,
+         "支付回调应返回 200 并更新订单状态为已支付，无需人工干预", List.of(),
+         List.of("超时"), List.of("支付"), null, null, null, null, null, List.of(), List.of(),
+         "user_supplied", null, List.of());
+   }
+
+   /** Compatible paraphrase describing a failure followed by a successful retry. */
+   public static BugAnalysisInput failureThenRetrySuccessInput() {
+      return new BugAnalysisInput("bug-analysis-retry-success", TITLE, "staging", "2.1.0",
+         List.of("1. 创建订单", "2. 触发支付回调"), ACTUAL,
+         "回调成功返回 200，订单状态更新为已支付",
+         "支付回调失败后重试成功返回 200", List.of(), List.of("超时"), List.of("支付"),
+         null, null, null, null, null, List.of(), List.of(), "user_supplied", null, List.of());
+   }
+
+   /** Explicit caller override: the same expectation is declared non-contradictory. */
+   public static BugAnalysisInput explicitFalseContradictionInput() {
+      return new BugAnalysisInput("bug-analysis-explicit-false", TITLE, "staging", "2.1.0",
+         List.of("1. 创建订单", "2. 触发支付回调"), ACTUAL, EXPECTED,
+         "不应" + EXPECTED, List.of(), List.of("超时"), List.of("支付"), null, null, null,
+         null, null, List.of(), List.of(), "user_supplied", null, List.of(), false);
+   }
+
+   /** Complete external input whose historical Bug omits title/rootCause/logSignature/risk. */
+   public static BugAnalysisInput completeExternalWithOmittedHistoricalOptionalFields() {
+      List<HistoricalBug> history = new ArrayList<>(historicalBugs());
+      history.add(new HistoricalBug("HIST-OMITTED-OPTIONAL", null, List.of("超时"),
+         List.of("支付"), null, null, null));
+      return new BugAnalysisInput("bug-analysis-omitted-history", TITLE, "staging", "2.1.0",
+         List.of("1. 创建订单", "2. 触发支付回调"), ACTUAL, EXPECTED, null,
+         List.of(), List.of("超时", "500"), List.of("支付", "订单"),
+         "2026-11-11T10:00:00Z ERROR payment-service traceId=" + TRACE_ID
+            + " java.sql.SQLException: Lock wait timeout exceeded",
+         null, null, TRACE_ID, LOG_SIGNATURE, List.of(), history, "user_supplied", null,
+         List.of());
+   }
+
+
    public static BugAnalysisInput completeFormalInputWithHostileAuxiliary() {
       return new BugAnalysisInput("bug-analysis-formal-hostile", TITLE, "staging", "2.1.0",
          List.of("1. 创建订单", "2. 触发支付回调"), ACTUAL, EXPECTED, null,

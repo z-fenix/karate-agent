@@ -48,18 +48,9 @@ public record BugAnalysisInput(
       "historical-critical", "historical-high", "historical-medium", "historical-low",
       "unknown");
 
-   private static final List<String> NEGATIONS = List.of(
+   private static final List<String> NEGATION_PREFIXES = List.of(
       "不应", "不需要", "无需", "不必", "不能", "禁止", "不得", "不是", "不会",
-      "not ", "should not", "must not", "no need");
-
-   private static final List<String[]> OPPOSITE_PAIRS = List.of(
-      new String[]{"成功", "失败"},
-      new String[]{"已支付", "未支付"},
-      new String[]{"允许", "禁止"},
-      new String[]{"返回 200", "返回 500"},
-      new String[]{"正常", "异常"},
-      new String[]{"开启", "关闭"},
-      new String[]{"true", "false"});
+      "not", "should not", "must not", "no need");
 
    /** Backwards-compatible constructor without the explicit contradiction flag. */
    public BugAnalysisInput(String flowId, String title, String environment, String version,
@@ -74,7 +65,7 @@ public record BugAnalysisInput(
       this(flowId, title, environment, version, reproductionSteps, actualResult, expectedResult,
          businessExpectation, observations, symptomTags, modules, logEvidence, apiEvidence,
          sqlEvidence, traceId, logSignature, evidenceGaps, historicalBugs, triggerOrigin,
-         formalFailureRef, evidenceRefs, false);
+         formalFailureRef, evidenceRefs, null);
    }
 
    public BugAnalysisInput {
@@ -174,7 +165,15 @@ public record BugAnalysisInput(
       return missingRequiredInputs().isEmpty();
    }
 
-   /** True when the supplied business expectation contradicts the expected result. */
+   /**
+    * True when the supplied business expectation contradicts the expected result.
+    *
+    * <p>The optional caller flag is authoritative: {@code true} declares a contradiction and
+    * {@code false} declares none, even when the wording differs. When the flag is absent, only an
+    * unambiguous exact negation of the whole expected result downgrades the analysis; unrelated
+    * negation/opposite words inside otherwise compatible wording stay complete with a supporting
+    * note.</p>
+    */
    public boolean contradictoryBusinessExpectation() {
       if (blank(businessExpectation) || blank(expectedResult)) {
          return false;
@@ -182,18 +181,10 @@ public record BugAnalysisInput(
       if (Boolean.TRUE.equals(businessExpectationContradicts)) {
          return true;
       }
-      String business = normalize(businessExpectation);
-      String expected = normalize(expectedResult);
-      if (containsNegation(business) != containsNegation(expected)) {
-         return true;
+      if (Boolean.FALSE.equals(businessExpectationContradicts)) {
+         return false;
       }
-      for (String[] pair : OPPOSITE_PAIRS) {
-         if ((business.contains(pair[0]) && expected.contains(pair[1]))
-            || (business.contains(pair[1]) && expected.contains(pair[0]))) {
-            return true;
-         }
-      }
-      return false;
+      return exactNegatedExpected(businessExpectation, expectedResult);
    }
 
    /**
@@ -206,9 +197,21 @@ public record BugAnalysisInput(
          && !normalize(businessExpectation).equals(normalize(expectedResult));
    }
 
-   private static boolean containsNegation(String value) {
-      for (String term : NEGATIONS) {
-         if (value.contains(term)) {
+   /**
+    * Only a whole-result exact negation counts without a caller flag. A negation word inside an
+    * unrelated clause (for example "无需人工干预") must not downgrade a compatible expectation.
+    */
+   private static boolean exactNegatedExpected(String business, String expected) {
+      String left = normalize(business);
+      String right = normalize(expected);
+      for (String prefix : NEGATION_PREFIXES) {
+         String normalizedPrefix = normalize(prefix);
+         if (left.startsWith(normalizedPrefix)
+            && left.substring(normalizedPrefix.length()).trim().equals(right)) {
+            return true;
+         }
+         if (right.startsWith(normalizedPrefix)
+            && right.substring(normalizedPrefix.length()).trim().equals(left)) {
             return true;
          }
       }
@@ -272,6 +275,12 @@ public record BugAnalysisInput(
    }
 
    private static List<String> evidenceGaps(Map<String, Object> inputs) {
+      Object raw = inputs.containsKey("evidence_gaps") && inputs.get("evidence_gaps") != null
+         ? inputs.get("evidence_gaps") : inputs.get("evidenceGaps");
+      if (raw instanceof String text && text.isBlank()) {
+         throw new BugInputException("analysis.bug.evidenceGaps",
+            "evidence_gaps must not be a blank scalar");
+      }
       List<String> gaps;
       try {
          gaps = strings(inputs, "evidence_gaps", "evidenceGaps");
@@ -312,7 +321,8 @@ public record BugAnalysisInput(
          }
          Map<String, Object> row = new LinkedHashMap<>();
          map.forEach((key, item) -> row.put(String.valueOf(key), item));
-         String bugId = string(row.get("bugId"), row.get("bug_id"));
+         String bugId = optionalText(row, "analysis.bug.historicalBugs",
+            "bugId", "bug_id");
          if (bugId == null || bugId.isBlank()) {
             throw new BugInputException("analysis.bug.historicalBugs",
                "historical_bugs entries require a nonblank bugId");
@@ -331,7 +341,12 @@ public record BugAnalysisInput(
             throw new BugInputException("analysis.bug.historicalBugs",
                "historical_bugs tags/modules must not contain blank values");
          }
-         String risk = string(row.get("risk"));
+         String title = optionalText(row, "analysis.bug.historicalBugs", "title");
+         String rootCause = optionalText(row, "analysis.bug.historicalBugs",
+            "rootCause", "root_cause");
+         String logSignature = optionalText(row, "analysis.bug.historicalBugs",
+            "logSignature", "log_signature");
+         String risk = optionalText(row, "analysis.bug.historicalRisk", "risk");
          if (risk != null && risk.isBlank()) {
             risk = null;
          }
@@ -339,11 +354,25 @@ public record BugAnalysisInput(
             throw new BugInputException("analysis.bug.historicalRisk",
                "historical risk must be one of " + HISTORICAL_RISKS);
          }
-         bugs.add(new HistoricalBug(bugId, string(row.get("title")), tags, modules,
-            string(row.get("logSignature"), row.get("log_signature")),
-            string(row.get("rootCause"), row.get("root_cause")), risk));
+         bugs.add(new HistoricalBug(bugId, title, tags, modules, logSignature, rootCause,
+            risk));
       }
       return List.copyOf(bugs);
+   }
+
+   /** Reads an optional string; an absent/null field stays null, a wrong type is blocked. */
+   private static String optionalText(Map<String, Object> row, String code, String... keys) {
+      for (String key : keys) {
+         if (row.containsKey(key) && row.get(key) != null) {
+            Object value = row.get(key);
+            if (!(value instanceof String text)) {
+               throw new BugInputException(code,
+                  "historical_bugs " + key + " must be a string");
+            }
+            return text;
+         }
+      }
+      return null;
    }
 
    private static List<Map<String, Object>> maps(Object value) {
@@ -381,7 +410,7 @@ public record BugAnalysisInput(
             return flag;
          }
       }
-      return false;
+      return null;
    }
 
    private static String stringify(Map<String, Object> inputs, String... keys) {
@@ -433,15 +462,6 @@ public record BugAnalysisInput(
          return List.copyOf(result);
       }
       return List.of();
-   }
-
-   private static String string(Object... values) {
-      for (Object value : values) {
-         if (value instanceof String text) {
-            return text;
-         }
-      }
-      return null;
    }
 
    private static List<String> copy(List<String> values) {

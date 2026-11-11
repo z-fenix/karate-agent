@@ -705,6 +705,58 @@ public class TestFlowCommandTest {
    }
 
    @Test
+   public void analyzeBugWithMissingEnvironmentReturnsThePartialReport() throws Exception {
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "analyze";
+      command.flowId = "bug-cli-missing-env";
+      command.workflowKind = "bug";
+      command.triggerOrigin = "user_supplied";
+      command.analysisInputFile = writeBugInputWithoutEnvironment();
+
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      Map<String, Object> analyzed = json(out);
+      assertEquals("bug", analyzed.get("workflow"));
+      assertNull(analyzed.get("bugId"));
+      assertNull(analyzed.get("code"));
+      Map<?, ?> bug = (Map<?, ?>) analyzed.get("bug");
+      assertEquals("bug-analysis-incomplete", bug.get("reportKind"));
+      assertEquals(false, bug.get("completeSections"));
+      assertTrue(bug.get("missingInputs").toString().contains("environment"));
+      Path analyses = Workspace.open(root, "bug-cli-missing-env").resolve("analyses");
+      String markdown = Files.walk(analyses)
+         .filter(path -> path.getFileName().toString().equals("report.md"))
+         .findFirst()
+         .map(path -> {
+            try {
+               return Files.readString(path, StandardCharsets.UTF_8);
+            } catch (IOException e) {
+               throw new UncheckedIOException(e);
+            }
+         })
+         .orElseThrow();
+      for (String section : io.karatelabs.ext.testflow.analysis.bug.BugAnalysisProjection.SECTIONS) {
+         assertFalse("partial CLI report must not contain " + section,
+            markdown.contains(section));
+      }
+   }
+
+   private String writeBugInputWithoutEnvironment() throws Exception {
+      Map<String, Object> inputs = new LinkedHashMap<>();
+      inputs.put("workflowVersion", "1.0");
+      inputs.put("title", "支付回调失败");
+      inputs.put("version", "2.1.0");
+      inputs.put("reproduction_steps", List.of("1. 创建订单"));
+      inputs.put("actual_result", "回调返回 500");
+      inputs.put("expected_result", "回调返回 200");
+      inputs.put("historical_bugs", List.of());
+      inputs.put("evidenceRefs", List.of());
+      inputs.put("libraryMatches", List.of());
+      Path input = root.resolve("bug-input-missing-env.json");
+      Files.writeString(input, Json.of(inputs).toStringPretty(), StandardCharsets.UTF_8);
+      return input.toString();
+   }
+
+   @Test
    public void analyzeBugWithMalformedHistoricalBugReturnsBlockedNotFailed() throws Exception {
       TestFlowCommand command = command(TestFlowService.at(root));
       command.operation = "analyze";

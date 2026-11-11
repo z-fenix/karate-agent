@@ -231,10 +231,11 @@ public final class BugAnalysisWorkflow {
             continue;
          }
          matches.add(new BugAnalysisProjection.HistoricalMatch(
-            redact(historical.bugId()), redact(historical.title()), similarity.level(),
-            redact(similarity.matchedSymptoms()), redact(similarity.matchedModules()),
-            similarity.sameLogSignature(), redact(historical.rootCause()), "hypothesis",
-            redact(historical.risk())));
+            redact(historical.bugId()), redactNullable(historical.title()),
+            similarity.level(), redact(similarity.matchedSymptoms()),
+            redact(similarity.matchedModules()), similarity.sameLogSignature(),
+            redactNullable(historical.rootCause()), "hypothesis",
+            redactNullable(historical.risk())));
       }
       matches.sort(Comparator
          .comparingInt((BugAnalysisProjection.HistoricalMatch match) ->
@@ -722,6 +723,10 @@ public final class BugAnalysisWorkflow {
 
    private static String redact(String value) {
       return BugDraftService.redact(value);
+   }
+
+   private static String redactNullable(String value) {
+      return value == null ? null : redact(value);
    }
 
    private static List<String> distinct(List<String> values) {
