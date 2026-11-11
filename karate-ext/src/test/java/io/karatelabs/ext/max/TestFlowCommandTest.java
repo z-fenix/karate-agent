@@ -1150,8 +1150,12 @@ public class TestFlowCommandTest {
    }
 
    private TestFlowCommand command(TestFlowService service, String operation) {
+      return command(root, service, operation);
+   }
+
+   private TestFlowCommand command(Path projectRoot, TestFlowService service, String operation) {
       TestFlowCommand command = new TestFlowCommand();
-      command.root = root.toString();
+      command.root = projectRoot.toString();
       command.out = new PrintStream(out, true, StandardCharsets.UTF_8);
       command.err = new PrintStream(err, true, StandardCharsets.UTF_8);
       command.env = name -> null;
@@ -1159,6 +1163,48 @@ public class TestFlowCommandTest {
       command.operation = operation;
       command.flowId = PromptFixtures.MAIN_FLOW_ID;
       return command;
+   }
+
+   @Test
+   public void irrelevantPromptScopeAtTheWrongGateAndEmptyTSelectionAreUsageErrors()
+      throws Exception {
+      ApprovalFixtures.install(root);
+      TestFlowService service = new TestFlowService(root);
+      Path tScope = writeJson(root.resolve("t-scope.json"), promptTestScopeMap());
+      TestFlowCommand tAtRGate = command(service, "approve");
+      tAtRGate.promptTScopeFile = tScope.toString();
+      assertEquals(TestFlowCommand.EXIT_USAGE, tAtRGate.run());
+
+      Path tRoot = temp.newFolder("wrong-gate-t").toPath();
+      DesignFixtures.installCaseReview(tRoot);
+      TestFlowService tService = new TestFlowService(tRoot);
+      Path rScope = writeJson(tRoot.resolve("r-scope.json"), promptRequirementScopeMap());
+      TestFlowCommand rAtTGate = command(tRoot, tService, "approve");
+      rAtTGate.promptRScopeFile = rScope.toString();
+      assertEquals(TestFlowCommand.EXIT_USAGE, rAtTGate.run());
+
+      Path statusRoot = temp.newFolder("empty-t-selection").toPath();
+      DesignFixtures.installCaseReview(statusRoot);
+      TestFlowService statusService = new TestFlowService(statusRoot);
+      Path statusScope = writeJson(statusRoot.resolve("t-scope.json"),
+         promptTestScopeMap());
+      TestFlowCommand status = command(statusRoot, statusService, "status");
+      status.promptTScopeFile = statusScope.toString();
+      assertEquals(TestFlowCommand.EXIT_USAGE, status.run());
+   }
+
+   @Test
+   public void statusOfABlockedFlowIsAReadOnlySuccess() throws Exception {
+      ApprovalFixtures.install(root);
+      Workspace workspace = Workspace.open(root, PromptFixtures.MAIN_FLOW_ID);
+      FlowStore store = new FlowStore(workspace);
+      TestFlowStateMachine machine = new TestFlowStateMachine();
+      store.update(flow -> machine.transition(flow,
+         io.karatelabs.ext.testflow.core.TestFlowState.BLOCKED));
+      TestFlowCommand status = command(new TestFlowService(root), "status");
+
+      assertEquals(TestFlowCommand.EXIT_OK, status.run());
+      assertEquals("BLOCKED", json(out).get("state"));
    }
 
    private static void applyPolicy(TestFlowCommand command,

@@ -37,7 +37,7 @@ public final class AnalysisReviewService {
 
    private static final Pattern ANALYSIS_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
    private static final Pattern FLOW_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
-   private static final Set<String> INTERNAL_ACTORS = Set.of(
+   public static final Set<String> INTERNAL_ACTORS = Set.of(
       "stage", "model", "llm", "agent", "system", "document", "flow");
 
    private final Path projectRoot;

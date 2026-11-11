@@ -1,5 +1,7 @@
 package io.karatelabs.ext.testflow.analysis.prompt;
 
+import io.karatelabs.ext.testflow.analysis.AnalysisReviewService;
+import io.karatelabs.ext.testflow.analysis.ReviewRequest;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
@@ -19,9 +21,8 @@ public record PromptReviewRequest(
    String source
 ) {
 
-   public static final int MAX_COMMENTS_LENGTH = 4000;
-   public static final Set<String> INTERNAL_ACTORS = Set.of(
-      "stage", "model", "llm", "agent", "system", "document", "flow");
+   public static final int MAX_COMMENTS_LENGTH = ReviewRequest.MAX_COMMENTS_LENGTH;
+   public static final Set<String> INTERNAL_ACTORS = AnalysisReviewService.INTERNAL_ACTORS;
 
    public PromptReviewRequest {
       Objects.requireNonNull(flowId, "flowId");

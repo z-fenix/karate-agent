@@ -200,6 +200,10 @@ public record PromptProjection(
       if ("通过".equals(conclusion) && !PromptTestRequest.STATUS_COMPLETE.equals(status)) {
          codes.add("prompt.conclusion.incomplete-pass");
       }
+      if ("通过".equals(conclusion) && issues.stream()
+         .anyMatch(issue -> "P0".equals(issue.severity()) || "P1".equals(issue.severity()))) {
+         codes.add("prompt.conclusion.unresolved-blocker");
+      }
       if ("通过".equals(conclusion) && !missingDimensions.isEmpty()) {
          codes.add("prompt.conclusion.premature-pass");
       }

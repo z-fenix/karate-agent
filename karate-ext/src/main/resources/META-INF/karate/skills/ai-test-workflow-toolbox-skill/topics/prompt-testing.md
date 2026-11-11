@@ -29,6 +29,9 @@
   `TestFlow.promptTest`、`TestFlow.promptTestStatus`、`TestFlow.promptReview`、
   `TestFlow.promptReviewStatus`。缺字段、未知字段、未知维度、digest 不匹配都是客户端错误，不创建
   批准。人工确认写入不可变 sidecar，不修改生成期报告，也不授予任何副作用权限。
+- 报告和确认 sidecar 都写入 flow-owned per-analysisId index（精确 path/digest/size）。status /
+  confirm 必须校验实际字节与 index 一致、结论 rank 不高于生成期建议，并拒绝缺失/篡改 index；
+  显式历史 analysisId 只解析 index 已提交的报告。
 
 ## 停止条件
 

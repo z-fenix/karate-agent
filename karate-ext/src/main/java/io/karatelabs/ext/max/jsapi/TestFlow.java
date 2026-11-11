@@ -209,6 +209,10 @@ public final class TestFlow extends JsDispatch {
             CaseApprovalRequest.ExecutionPolicy policy = executionPolicy(values);
             result = statusMap(service.status(flowId, selected, policy));
             if (testScope != null) {
+               if (selected.isEmpty()) {
+                  throw new IllegalArgumentException(
+                     "promptTestScope requires a nonempty selectedCaseIds selection");
+               }
                result.put("casesDigest", service.approvals()
                   .currentCasesDigest(flowId, selected, policy, testScope));
                result.put("promptTestScope", testScope.toMap());
@@ -266,6 +270,10 @@ public final class TestFlow extends JsDispatch {
          TestFlowState state = service.status(flowId).state();
          ApprovalRecord record;
          if (state == TestFlowState.AWAITING_REQUIREMENTS_APPROVAL) {
+            if (values.containsKey("promptTestScope")) {
+               throw new IllegalArgumentException(
+                  "promptTestScope is not valid at AWAITING_REQUIREMENTS_APPROVAL");
+            }
             ApprovalRequest request = new ApprovalRequest(
                require(values, "actor"),
                require(values, "origin"),
@@ -276,6 +284,10 @@ public final class TestFlow extends JsDispatch {
                promptRequirementScope(values));
             record = service.approvals().approveRequirements(flowId, request);
          } else if (state == TestFlowState.AWAITING_CASE_APPROVAL) {
+            if (values.containsKey("promptRequirementScope")) {
+               throw new IllegalArgumentException(
+                  "promptRequirementScope is not valid at AWAITING_CASE_APPROVAL");
+            }
             CaseApprovalRequest request = new CaseApprovalRequest(
                require(values, "actor"),
                require(values, "origin"),

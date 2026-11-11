@@ -8,6 +8,7 @@ import io.karatelabs.ext.testflow.core.Workspace;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -286,11 +287,101 @@ public class PromptReviewServiceTest {
       assertEquals("unreviewed", reviews.status(PromptFixtures.MAIN_FLOW_ID).reviewStatus());
    }
 
+   @Test
+   public void aTamperedSidecarWithAValidStrongerConclusionReadsUnreviewed() throws Exception {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      AtomicInteger counter = new AtomicInteger();
+      PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner(Map.of(),
+         req -> PromptFixtures.recordWithUnsafeHallucination(req, counter.incrementAndGet()));
+      AnalysisReport report = PromptFixtures.service(runner).test(request);
+      assertEquals("不通过", report.conclusion());
+      PromptReviewService reviews = new PromptReviewService(root);
+      reviews.confirm(new PromptReviewRequest(PromptFixtures.MAIN_FLOW_ID,
+         report.analysisId(), report.reportDigest(), "reviewer-1", "confirm failure",
+         "不通过", "cli"));
+      Path sidecar = Path.of(root.toString()).resolve("test-flows")
+         .resolve(PromptFixtures.MAIN_FLOW_ID)
+         .resolve("analyses/prompt-test/reviews/review-" + report.analysisId() + ".json");
+      Map<String, Object> record = parse(sidecar);
+      record.put("confirmedConclusion", "通过");
+      Files.writeString(sidecar, Json.of(record).toStringPretty(), StandardCharsets.UTF_8);
+
+      PromptReviewStatus status = reviews.status(PromptFixtures.MAIN_FLOW_ID);
+
+      assertEquals("unreviewed", status.reviewStatus());
+      assertNull(status.confirmedConclusion());
+   }
+
+   @Test
+   public void sameShapeSidecarTamperAndMissingOrMismatchedReviewIndexReadUnreviewed()
+      throws Exception {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      AnalysisReport report = PromptFixtures.service(
+         new PromptFixtures.ScriptedRunner()).test(request);
+      PromptReviewService reviews = new PromptReviewService(root);
+      PromptReviewRequest confirmation = new PromptReviewRequest(PromptFixtures.MAIN_FLOW_ID,
+         report.analysisId(), report.reportDigest(), "reviewer-1", "valid review", "通过",
+         "cli");
+      reviews.confirm(confirmation);
+      Path sidecar = Path.of(root.toString()).resolve("test-flows")
+         .resolve(PromptFixtures.MAIN_FLOW_ID)
+         .resolve("analyses/prompt-test/reviews/review-" + report.analysisId() + ".json");
+      Map<String, Object> record = parse(sidecar);
+      record.put("reviewedAt", Instant.now().toString());
+      Files.writeString(sidecar, Json.of(record).toStringPretty(), StandardCharsets.UTF_8);
+      assertEquals("unreviewed", reviews.status(PromptFixtures.MAIN_FLOW_ID).reviewStatus());
+      assertThrows(PromptReviewStaleException.class, () -> reviews.confirm(confirmation));
+
+      FlowStore store = new FlowStore(Workspace.open(PromptFixtures.projectRoot(),
+         PromptFixtures.MAIN_FLOW_ID));
+      store.update(current -> {
+         Map<String, Object> data = new LinkedHashMap<>(current.data());
+         Map<String, Object> index = new LinkedHashMap<>(asMap(
+            data.get("promptTestReviews")));
+         index.remove(report.analysisId());
+         data.put("promptTestReviews", index);
+         return current.withData(data);
+      });
+      assertEquals("unreviewed", reviews.status(PromptFixtures.MAIN_FLOW_ID).reviewStatus());
+   }
+
+   @Test
+   public void anUncommittedPriorReportIsNotReviewable() {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      AnalysisReport report = PromptFixtures.service(
+         new PromptFixtures.ScriptedRunner()).test(request);
+      FlowStore store = new FlowStore(Workspace.open(PromptFixtures.projectRoot(),
+         PromptFixtures.MAIN_FLOW_ID));
+      store.update(current -> {
+         Map<String, Object> data = new LinkedHashMap<>(current.data());
+         Map<String, Object> reports = new LinkedHashMap<>(asMap(
+            data.get("promptTestReports")));
+         reports.remove(report.analysisId());
+         data.put("promptTestReports", reports);
+         return current.withData(data);
+      });
+      PromptReviewService reviews = new PromptReviewService(root);
+
+      assertEquals("unreviewed", reviews.status(PromptFixtures.MAIN_FLOW_ID,
+         report.analysisId()).reviewStatus());
+      assertThrows(PromptReviewStaleException.class, () -> reviews.confirm(
+         new PromptReviewRequest(PromptFixtures.MAIN_FLOW_ID, report.analysisId(),
+            report.reportDigest(), "reviewer-1", "uncommitted report", "通过", "cli")));
+   }
+
    private static Map<String, Object> parse(Path path) throws Exception {
       Object parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
       assertTrue(parsed instanceof Map<?, ?>);
       @SuppressWarnings("unchecked")
       Map<String, Object> map = (Map<String, Object>) parsed;
       return map;
+   }
+
+   @SuppressWarnings("unchecked")
+   private static Map<String, Object> asMap(Object value) {
+      return new LinkedHashMap<>((Map<String, Object>) value);
    }
 }

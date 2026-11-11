@@ -58,6 +58,7 @@ public final class PromptTestService {
    public static final String RUNS_DIR = REPORT_DIR + "/runs";
    public static final String V2_DRAFT = REPORT_DIR + "/prompt-v2-draft.md";
    public static final String DATA_KEY = "promptTest";
+   public static final String REPORTS_KEY = "promptTestReports";
    public static final String ERROR_KEY = "promptTestError";
    public static final String PARTIAL_KEY = "promptTestPartial";
 
@@ -379,8 +380,8 @@ public final class PromptTestService {
          TestFlowState target = savedState == TestFlowState.STATIC_VERIFYING
             ? TestFlowState.STATIC_VERIFYING : TestFlowState.REPORTING;
          Map<String, Object> data = Map.of(DATA_KEY, pointer(request, report, savedState));
-         store.update(current -> withStatusData(MACHINE.transition(current, target), data,
-            null));
+         store.update(current -> withStatusData(workspace,
+            MACHINE.transition(current, target), data, null, report));
          return report;
       } catch (RuntimeException e) {
          restoreStateOrFail(store, savedState, e);
@@ -953,7 +954,7 @@ public final class PromptTestService {
                                                      Map<String, Object> partial) {
       AnalysisReport report = persistReport(workspace, request, projection, scope, analysisId);
       Map<String, Object> data = Map.of(DATA_KEY, pointer(request, report, savedState));
-      store.update(current -> withStatusData(current, data, partial));
+      store.update(current -> withStatusData(workspace, current, data, partial, report));
       return report;
    }
 
@@ -1307,9 +1308,11 @@ public final class PromptTestService {
       return snapshot.withData(data);
    }
 
-   private static TestFlowSnapshot withStatusData(TestFlowSnapshot snapshot,
+   private static TestFlowSnapshot withStatusData(Workspace workspace,
+                                                   TestFlowSnapshot snapshot,
                                                    Map<String, Object> values,
-                                                   Map<String, Object> partial) {
+                                                   Map<String, Object> partial,
+                                                   AnalysisReport report) {
       Map<String, Object> data = new LinkedHashMap<>(snapshot.data());
       data.remove(PARTIAL_KEY);
       data.remove(ERROR_KEY);
@@ -1317,7 +1320,45 @@ public final class PromptTestService {
          data.put(PARTIAL_KEY, partial);
       }
       data.putAll(values);
+      Map<String, Object> reports = object(data.get(REPORTS_KEY));
+      if (reports == null) {
+         reports = new LinkedHashMap<>();
+      }
+      reports.put(report.analysisId(), reportIndexEntry(workspace, report));
+      data.put(REPORTS_KEY, reports);
       return snapshot.withData(data);
+   }
+
+   private static Map<String, Object> reportIndexEntry(Workspace workspace,
+                                                       AnalysisReport report) {
+      Map<String, Object> entry = new LinkedHashMap<>();
+      entry.put("analysisId", report.analysisId());
+      entry.put("jsonPath", report.jsonPath());
+      entry.put("reportDigest", report.reportDigest());
+      entry.put("reportSize", size(workspace, report.jsonPath()));
+      entry.put("markdownPath", report.markdownPath());
+      entry.put("markdownSha256", sha(workspace, report.markdownPath()));
+      entry.put("markdownSize", size(workspace, report.markdownPath()));
+      entry.put("status", report.status());
+      entry.put("conclusion", report.conclusion());
+      entry.put("recordedAt", Instant.now().toString());
+      return entry;
+   }
+
+   private static long size(Workspace workspace, String relative) {
+      try {
+         return Files.size(workspace.resolve(relative));
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot size Prompt artifact: " + relative, e);
+      }
+   }
+
+   private static String sha(Workspace workspace, String relative) {
+      try {
+         return Sha256.a(Files.readAllBytes(workspace.resolve(relative)));
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot hash Prompt artifact: " + relative, e);
+      }
    }
 
    private static byte[] pretty(Map<String, Object> value) {

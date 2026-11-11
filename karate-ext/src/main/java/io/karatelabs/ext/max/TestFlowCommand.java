@@ -382,12 +382,16 @@ public class TestFlowCommand implements Callable<Integer> {
          value.put("promptRequirementScope", requirementScope.toMap());
       }
       if (testScope != null) {
+         if (safe(selectedCaseIds).isEmpty()) {
+            throw new IllegalArgumentException(
+               "--prompt-t-scope-file requires a nonempty --select-case selection");
+         }
          value.put("casesDigest", service.approvals().currentCasesDigest(flowId,
             safe(selectedCaseIds), executionPolicy(), testScope));
          value.put("promptTestScope", testScope.toMap());
       }
       print(value);
-      return status.state() == TestFlowState.BLOCKED ? EXIT_BLOCKED : EXIT_OK;
+      return EXIT_OK;
    }
 
    private PromptRequirementScope promptRequirementScope() {
@@ -427,12 +431,20 @@ public class TestFlowCommand implements Callable<Integer> {
       TestFlowState state = service.status(flowId).state();
       ApprovalRecord approval;
       if (state == TestFlowState.AWAITING_REQUIREMENTS_APPROVAL) {
+         if (promptTScopeFile != null && !promptTScopeFile.isBlank()) {
+            throw new IllegalArgumentException(
+               "--prompt-t-scope-file is not valid at AWAITING_REQUIREMENTS_APPROVAL");
+         }
          ApprovalRequest request = new ApprovalRequest(required("actor", actor),
             required("origin", origin), required("expectedDigest", digest),
             safe(acceptedRiskIds), safe(acceptedExclusionIds), comments,
             promptRequirementScope());
          approval = service.approvals().approveRequirements(flowId, request);
       } else if (state == TestFlowState.AWAITING_CASE_APPROVAL) {
+         if (promptRScopeFile != null && !promptRScopeFile.isBlank()) {
+            throw new IllegalArgumentException(
+               "--prompt-r-scope-file is not valid at AWAITING_CASE_APPROVAL");
+         }
          CaseApprovalRequest request = new CaseApprovalRequest(required("actor", actor),
             required("origin", origin), required("expectedDigest", digest),
             safe(acceptedAuditFindingIds), safe(acceptedCandidateCaseIds),

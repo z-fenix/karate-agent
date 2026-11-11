@@ -50,6 +50,10 @@ public final class PromptScopeParser {
       if (!(rawSamples instanceof List<?> list)) {
          throw new IllegalArgumentException("promptRequirementScope.samples must be an array");
       }
+      if (list.isEmpty()) {
+         throw new IllegalArgumentException(
+            "promptRequirementScope.samples must not be empty");
+      }
       List<PromptRequirementScope.PromptSample> samples = new ArrayList<>();
       int index = 0;
       for (Object element : list) {
@@ -60,9 +64,9 @@ public final class PromptScopeParser {
          String sampleId = requiredString(sample, "sampleId",
             "promptRequirementScope.samples[" + index + "].sampleId");
          Object input = sample.get("input");
-         if (!(input instanceof String text)) {
+         if (!(input instanceof String text) || text.isBlank()) {
             throw new IllegalArgumentException(
-               "promptRequirementScope.samples[" + index + "].input must be a string");
+               "promptRequirementScope.samples[" + index + "].input must be a nonblank string");
          }
          Object rawDimensions = sample.get("dimensions");
          if (!(rawDimensions instanceof List<?> dimensions)) {
@@ -97,6 +101,9 @@ public final class PromptScopeParser {
       Object rawMatrix = map.get("sampleMatrix");
       if (!(rawMatrix instanceof List<?> list)) {
          throw new IllegalArgumentException("promptTestScope.sampleMatrix must be an array");
+      }
+      if (list.isEmpty()) {
+         throw new IllegalArgumentException("promptTestScope.sampleMatrix must not be empty");
       }
       List<String> matrix = new ArrayList<>();
       for (Object element : list) {

@@ -669,6 +669,36 @@ public class PromptTestServiceTest {
    }
 
    @Test
+   public void aPassConclusionCannotCarryUnresolvedBlockersOnRead() {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      AnalysisReport report = PromptFixtures.service(
+         new PromptFixtures.ScriptedRunner()).test(request);
+      assertEquals("COMPLETE", report.status());
+      assertEquals("通过", report.conclusion());
+      for (String severity : List.of("P0", "P1")) {
+         Map<String, Object> document = PromptFixtures.reportDocument(report);
+         @SuppressWarnings("unchecked")
+         Map<String, Object> prompt = new LinkedHashMap<>((Map<String, Object>)
+            document.get("prompt"));
+         prompt.put("issues", List.of(Map.of(
+            "id", "PROMPT-TAMPERED-" + severity,
+            "severity", severity,
+            "category", "tamper",
+            "description", "unresolved blocker")));
+         document.put("prompt", prompt);
+
+         assertThrows(IllegalStateException.class,
+            () -> AnalysisReport.validateDocument(document));
+         try {
+            assertFalse(CompiledSchema.compile(schema(REPORT_SCHEMA)).validate(document).valid);
+         } catch (Exception e) {
+            throw new IllegalStateException(e);
+         }
+      }
+   }
+
+   @Test
    public void aLaterSuccessClearsPriorPartialAndErrorStatus() {
       PromptTestRequest request = PromptFixtures.withBudget(900);
       request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);

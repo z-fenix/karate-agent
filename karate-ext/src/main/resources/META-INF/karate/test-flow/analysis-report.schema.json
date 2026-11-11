@@ -762,7 +762,18 @@
           "then": {
             "properties": {
               "status": { "const": "COMPLETE" },
-              "missingDimensions": { "maxItems": 0 }
+              "missingDimensions": { "maxItems": 0 },
+              "issues": {
+                "not": {
+                  "contains": {
+                    "type": "object",
+                    "required": ["severity"],
+                    "properties": {
+                      "severity": { "enum": ["P0", "P1"] }
+                    }
+                  }
+                }
+              }
             }
           }
         }
