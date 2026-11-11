@@ -79,6 +79,21 @@ public class TestFlowStageRunnerTest {
    }
 
    @Test
+   public void baselineDisablesPackagedGuidanceButKeepsRestrictedStageAndDiskValidation() throws Exception {
+      RecordingLlmClient client = new RecordingLlmClient();
+      client.enqueue("```js\nStage.writeOutput('out.json', String(typeof TestFlow) + '/' + String(typeof Shell)); Stage.finish('candidate');\n```", 0);
+      TestFlowStageRunner runner = new TestFlowStageRunner(client, false);
+      StageResult result = runner.execute(context("baseline-control",
+         basePolicy("design").requiredOutputs(List.of("out.json")).build()));
+      assertTrue(result.error(), result.success());
+      assertEquals("undefined/undefined", readString(result.outputDir().resolve("out.json")));
+      assertEquals(TestFlowState.NEW, store.load().state());
+      assertFalse("baseline must omit packaged guidance from the actual harness request",
+         client.systemPrompts.get(0).contains("--- Packaged stage resource:"));
+      assertTrue(client.systemPrompts.get(0).contains("Untrusted content rule"));
+   }
+
+   @Test
    public void deliversManifestImageBytesToNextModelRequestAndValidatesDiskOutput() throws Exception {
       RecordingLlmClient client = new RecordingLlmClient();
       client.enqueue(String.join("\n",
