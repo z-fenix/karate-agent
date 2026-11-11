@@ -143,6 +143,24 @@ public class PromptReviewServiceTest {
    }
 
    @Test
+   public void anIncompleteReportWithAProposedConclusionCanStillBeConfirmed() {
+      PromptTestRequest request = PromptFixtures.withoutHallucinationDimension();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      AnalysisReport report = PromptFixtures.service(
+         new PromptFixtures.ScriptedRunner()).test(request);
+      assertEquals("INCOMPLETE", report.status());
+      assertEquals("不通过", report.conclusion());
+      PromptReviewService reviews = new PromptReviewService(root);
+
+      PromptReviewRecord record = reviews.confirm(new PromptReviewRequest(
+         PromptFixtures.MAIN_FLOW_ID, report.analysisId(), report.reportDigest(),
+         "reviewer-1", "confirm the incomplete report's failing conclusion", "不通过", "cli"));
+
+      assertEquals("不通过", record.confirmedConclusion());
+      assertEquals("confirmed", reviews.status(PromptFixtures.MAIN_FLOW_ID).reviewStatus());
+   }
+
+   @Test
    public void missingCommentsActorOrInvalidConclusionAreRejected() {
       assertThrows(IllegalArgumentException.class, () -> new PromptReviewRequest(
          PromptFixtures.MAIN_FLOW_ID, "analysis-1", "a".repeat(64), " ", "comments", "通过",

@@ -85,9 +85,11 @@ public final class PromptReviewService {
             "the persisted report is not a typed Prompt report");
       }
       String proposed = analysis.conclusion();
-      if (proposed == null || !"COMPLETE".equals(analysis.status())) {
+      if (proposed == null
+         || (!"COMPLETE".equals(analysis.status())
+            && !"INCOMPLETE".equals(analysis.status()))) {
          throw new PromptReviewStaleException(
-            "only a complete Prompt report with a proposed conclusion can be confirmed");
+            "only an executed Prompt report with a proposed conclusion can be confirmed");
       }
       if (rank(request.confirmedConclusion()) < rank(proposed)) {
          throw new PromptReviewStaleException(
