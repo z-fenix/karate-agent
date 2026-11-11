@@ -11,7 +11,8 @@ import java.util.Map;
 /** Controlled real-host fault: active for EVERY formal wait, never a one-shot error or proof DTO. */
 public final class StaleWaitFaultSessions implements WebDriverSessionProvider {
    private final WebDriverSessionProvider ordinary = WebDriverSessionProvider.robot();
-   private final Map<WebDriverSession, Path> owned = new IdentityHashMap<>();
+   private record Owned(Path scratch, RobotFactory.OwnedLaunch launch) { }
+   private final Map<WebDriverSession, Owned> owned = new IdentityHashMap<>();
    private final boolean nonunique;
    public int faultInvocations;
    public int formalSessions;
@@ -25,7 +26,8 @@ public final class StaleWaitFaultSessions implements WebDriverSessionProvider {
       catch (java.io.IOException failure) { throw new java.io.UncheckedIOException(failure); }
       Bot bot = null;
       try {
-         bot = RobotFactory.createOwned(scratch, null);
+         var launch = RobotFactory.createOwnedLaunch(scratch, null);
+         bot = launch.bot();
          var client = ((CdpDriver) bot.getAgentDriver().getDriver()).getCdpClient();
          var session = BotWebDriverSession.owned(bot, node -> {
             faultInvocations++;
@@ -33,7 +35,7 @@ public final class StaleWaitFaultSessions implements WebDriverSessionProvider {
                .param("functionDeclaration", nonunique ? "function(){this.replaceWith(this.cloneNode(true),this.cloneNode(true));}" : "function(){this.replaceWith(this.cloneNode(true));}").timeout(1000).send();
             if (replaced.isError()) throw new IllegalStateException("actual fixture replacement failed: " + replaced.getRaw());
          });
-         owned.put(session, scratch);
+         owned.put(session, new Owned(scratch, launch));
          return session;
       } catch (RuntimeException | Error failure) {
          if (failure instanceof io.karatelabs.driver.cdp.CdpLauncher.CleanupIncompleteException) throw failure;
@@ -43,8 +45,9 @@ public final class StaleWaitFaultSessions implements WebDriverSessionProvider {
       }
    }
    @Override public void close(Path root, String batch, WebDriverSession session) {
-      Path scratch = owned.get(session);
-      if (scratch == null) { ordinary.close(root, batch, session); return; }
-      session.close(); WebDriverSessionProvider.deleteOwnedScratch(scratch); owned.remove(session);
+      Owned owner = owned.get(session);
+      if (owner == null) { ordinary.close(root, batch, session); return; }
+      session.close(); owner.launch().settleExit();
+      WebDriverSessionProvider.deleteOwnedScratch(owner.scratch()); owned.remove(session);
    }
 }

@@ -235,6 +235,114 @@ public class PostApprovalCoordinatorTest {
       } finally { server.stop(0); }
    }
 
+   @Test public void sameSavedRedSourceCanFormallyPassWithoutLosingImplementationProof() throws Exception {
+      independentOutcome(true);
+   }
+
+   @Test public void sameSavedGreenSourceCanFormallyFailWithoutLosingImplementationProof() throws Exception {
+      independentOutcome(false);
+   }
+
+   private void independentOutcome(boolean authorRed) throws Exception {
+      var requests = new AtomicInteger();
+      var body = new java.util.concurrent.atomic.AtomicReference<>(authorRed
+         ? RepairProductionFixtures.redBody() : RepairProductionFixtures.greenBody());
+      var server = RepairProductionFixtures.server(requests, body); server.start();
+      try {
+         var retained = java.nio.file.Path.of("target/test-flow-e2e", authorRed ? "outcome-red-green" : "outcome-green-red",
+            "run-" + java.util.UUID.randomUUID()).toAbsolutePath();
+         var root = Files.createDirectories(retained.resolve("project"));
+         var fixture = ApiFixtures.installAuthoringWorkspace(root,
+            RepairProductionFixtures.restCaseFor(RepairProductionFixtures.target(server)), policy());
+         var workspace = fixture.workspace();
+         byte[] canonical = Files.readAllBytes(workspace.resolve("design/canonical-cases.json"));
+         byte[] approval = Files.readAllBytes(workspace.resolve(fixture.approval().snapshot().path()));
+         var service = new TestFlowService(root);
+         service.resume(ApiFixtures.FLOW_ID); service.resume(ApiFixtures.FLOW_ID); service.resume(ApiFixtures.FLOW_ID);
+         assertEquals(TestFlowState.EXECUTING, new FlowStore(workspace).load().state());
+         assertEquals(1, requests.get());
+         var manifest = manifests(workspace).stream().filter(value -> value.caseId().equals("USR-001")).findFirst().orElseThrow();
+         assertEquals(authorRed ? AutomationManifest.VALIDATED_PRODUCT_RED : AutomationManifest.VERIFIED_GREEN,
+            manifest.technicalValidation());
+         byte[] source = Files.readAllBytes(workspace.resolve(manifest.scriptRef()));
+         byte[] inventory = Files.readAllBytes(workspace.resolve("automation/manifest.json"));
+         body.set(authorRed ? RepairProductionFixtures.greenBody() : RepairProductionFixtures.redBody());
+         service.resume(ApiFixtures.FLOW_ID); service.resume(ApiFixtures.FLOW_ID); service.resume(ApiFixtures.FLOW_ID);
+         assertEquals(TestFlowState.COMPLETED, new FlowStore(workspace).load().state());
+         var reports = new io.karatelabs.ext.testflow.report.ExecutionReportService();
+         var report = reports.build(reports.load(workspace, null));
+         assertFalse(report.integrityIssues().toString(), report.integrityIssues().stream()
+            .anyMatch(value -> value.startsWith("integrity.automation-status.proof:")));
+         var row = report.cases().stream().filter(value -> value.caseId().equals("USR-001")).findFirst().orElseThrow();
+         assertEquals(authorRed ? "implemented" : "verified", row.automationStatus());
+         assertEquals(authorRed ? 1 : 0, report.passedCount());
+         assertEquals(authorRed ? 0 : 1, report.failedCount());
+         assertEquals(authorRed ? 0 : 1, report.bugs().size());
+         assertEquals(authorRed ? "通过" : "不通过", row.executionResult());
+         if (!authorRed) {
+            assertEquals("product-defect-candidate", row.failureClassification());
+            assertEquals(row.runId(), report.bugs().getFirst().runId());
+            assertEquals(manifest.sourceDigest(), report.bugs().getFirst().sourceDigest());
+         }
+         java.nio.file.Path batchPath;
+         try (var batches = Files.list(workspace.resolve("execution/formal/batches"))) {
+            var paths = batches.filter(path -> path.toString().endsWith(".json")).toList();
+            assertEquals(1, paths.size()); batchPath = paths.getFirst();
+         }
+         var batchDocument = ApprovedAuthoring.map(Json.parseStrict(Files.readString(batchPath)));
+         var batch = io.karatelabs.ext.testflow.execution.FormalExecutionService.readOwnedHistory(workspace,
+            String.valueOf(batchDocument.get("batchId")));
+         var formalRun = batch.runs().stream().filter(run -> run.caseId().equals("USR-001")).findFirst().orElseThrow();
+         assertTrue(formalRun.observed()); assertFalse(formalRun.incomplete());
+         assertEquals(row.runId(), formalRun.runId());
+         assertEquals(manifest.sourceDigest(), formalRun.evidence().sourceDigest());
+         var formalValidation = new io.karatelabs.ext.testflow.execution.TechnicalValidationService()
+            .validateSaved(workspace, ApiFixtures.currentCase(workspace), manifest, formalRun.evidence());
+         assertTrue(formalValidation.formalEligible());
+         assertEquals(authorRed ? AutomationManifest.VERIFIED_GREEN : AutomationManifest.VALIDATED_PRODUCT_RED, formalValidation.status());
+         assertTrue(formalRun.evidence().assertions().stream().anyMatch(assertion -> "alice".equals(assertion.expected())
+            && (authorRed ? "alice" : "bob").equals(assertion.actual())
+            && (authorRed ? "passed" : "failed").equals(assertion.status())));
+         assertEquals(ApiFixtures.currentSelectedCaseIds(workspace).size(), report.uniqueApprovedCaseCount());
+         assertArrayEquals(source, Files.readAllBytes(workspace.resolve(manifest.scriptRef())));
+         assertArrayEquals(inventory, Files.readAllBytes(workspace.resolve("automation/manifest.json")));
+         assertArrayEquals(canonical, Files.readAllBytes(workspace.resolve("design/canonical-cases.json")));
+         assertArrayEquals(approval, Files.readAllBytes(workspace.resolve(fixture.approval().snapshot().path())));
+         service.export(ApiFixtures.FLOW_ID);
+         assertEquals("authoring and formal only; diagnosis/report/export never replay", 2, requests.get());
+         var summary = new java.util.LinkedHashMap<String, Object>();
+         summary.put("schema", "test-flow-local-e2e-observation/v1");
+         summary.put("acceptance", "MEASURED_INDEPENDENT_OUTCOME_SLICE_PENDING_INDEPENDENT_REVIEW");
+         summary.put("state", new FlowStore(workspace).load().state().name());
+         summary.put("savedTechnicalValidation", manifest.technicalValidation());
+         summary.put("formalTechnicalValidation", formalValidation.status());
+         summary.put("implementationStatus", row.automationStatus());
+         summary.put("actualFormalBusinessResult", row.executionResult());
+         summary.put("sourceDigest", manifest.sourceDigest());
+         summary.put("actualSutRequests", requests.get());
+         summary.put("formalRunId", formalRun.runId());
+         summary.put("batchId", batch.batchId());
+         summary.put("bugs", report.bugs().size());
+         summary.put("integrityIssues", report.integrityIssues());
+         summary.put("disclosures", report.disclosures());
+         summary.put("measured", java.util.List.of("actual saved-source native REST authoring and independent formal on same source",
+            "real local HTTP response changes, immutable source/canonical/T, preserved assertion expected/actual",
+            "saved proof determines implementation presentation; actual formal outcome determines business result and Bug gate",
+            "exactly two SUT requests; report and export do not execute"));
+         summary.put("doubles", java.util.List.of("deterministic approved design fixture using real R/T APIs; no product-document intake in this slice"));
+         summary.put("unmeasured", java.util.List.of("complete API+Web acceptance is separate main fixture",
+            "two other selected fixture cases remain genuinely unimplemented; existing report/config gaps retained",
+            "live model/skill quality; Task5 live92 NOT_RUN; Task6b/7 deferred"));
+         var hashes = new java.util.LinkedHashMap<String, String>();
+         try (var files = Files.walk(root)) {
+            for (var path : files.filter(Files::isRegularFile).sorted().toList())
+               hashes.put(root.relativize(path).toString(), io.karatelabs.ext.common.Sha256.a(Files.readAllBytes(path)));
+         }
+         summary.put("artifactSha256", hashes);
+         Files.writeString(retained.resolve("summary.json"), Json.of(summary).toStringPretty() + "\n");
+      } finally { server.stop(0); }
+   }
+
    private static final class SimulatedCrash extends Error { }
 
    @Test public void interruptedFormalWithoutOwnedCompletionMustBlock() throws Exception {

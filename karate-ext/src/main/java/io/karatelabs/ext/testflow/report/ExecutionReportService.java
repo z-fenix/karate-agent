@@ -579,7 +579,7 @@ public final class ExecutionReportService {
          var formal = validator.validateSaved(workspace, approved, manifest, link.evidence());
          if (!saved.formalEligible() || !formal.formalEligible()
             || !saved.status().equals(manifest.technicalValidation())
-            || !formal.status().equals(saved.status())
+            // Independent eligible runs may observe different business outcomes on identical source.
             || !manifest.automationStatus().equals(saved.automationStatus())) throw new SecurityException("implementation proof changed");
          return saved.automationStatus();
       } catch (RuntimeException invalid) {

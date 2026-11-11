@@ -337,11 +337,32 @@ public final class StaleWaitProof {
 
    private static void ownedOperation(Workspace workspace, ApprovalRecord approval, String batchId, String script, String source) {
       var journal = completedJournal(workspace, "post-EXECUTING", "execution/formal/batches/" + batchId + ".json");
+      String ownerId = text(journal.get("id"));
+      require(ownerId.matches("post-executing-[A-Za-z0-9_-]{1,128}"));
+      require(source.equals(map(map(journal.get("outputs")).get("sources")).get(script)));
       var inputs = map(journal.get("inputs"));
+      require(approval.approvalId().equals(inputs.get("approvalId")));
+      if (inputs.containsKey("reconciledOperation")) {
+         // Production recovery emits one replacement receipt, not a new formal operation. Resolve
+         // only that explicit shape, to its original interrupted journal and durable owner. Never
+         // follow chains or use a completed journal as substitute execution authority.
+         require(inputs.keySet().equals(Set.of("approvalId", "reconciledOperation")));
+         String originalId = text(inputs.get("reconciledOperation"));
+         require(originalId.matches("post-executing-[A-Za-z0-9_-]{1,128}") && !originalId.equals(ownerId));
+         var original = read(workspace, "journal/" + originalId + ".json");
+         require(originalId.equals(original.get("id")) && "post-EXECUTING".equals(original.get("stage"))
+            && "interrupted".equals(original.get("status")) && map(original.get("outputs")).isEmpty());
+         inputs = map(original.get("inputs"));
+         require(!inputs.containsKey("reconciledOperation"));
+         ownerId = originalId;
+      }
       require(approval.approvalId().equals(inputs.get("approvalId")) && approval.digest().equals(inputs.get("approvalDigest"))
          && source.equals(map(inputs.get("sources")).get(script)));
-      var operation = map(map(new io.karatelabs.ext.testflow.core.FlowStore(workspace).load().data().get("formalOperations")).get(journal.get("id")));
+      var operations = map(new io.karatelabs.ext.testflow.core.FlowStore(workspace).load().data().get("formalOperations"));
+      var operation = map(operations.get(ownerId));
       require("completed".equals(operation.get("status")) && batchId.equals(operation.get("batchId")));
+      require(operations.values().stream().map(StaleWaitProof::map)
+         .filter(value -> batchId.equals(value.get("batchId")) && "completed".equals(value.get("status"))).count() == 1);
    }
 
    private static Map<?, ?> completedJournal(Workspace workspace, String stage, String artifact) {
@@ -352,6 +373,7 @@ public final class StaleWaitProof {
             if (!stage.equals(value.get("stage")) || !"completed".equals(value.get("status"))) continue;
             var refs = (List<?>) map(value.get("outputs")).get("artifacts");
             if (refs.stream().map(StaleWaitProof::map).anyMatch(ref -> artifact.equals(ref.get("path")))) {
+               require(path.getFileName().toString().equals(text(value.get("id")) + ".json"));
                journalArtifact(workspace, value, artifact);
                matches.add(value);
             }

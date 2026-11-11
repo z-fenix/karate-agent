@@ -228,6 +228,26 @@ public class RobotFactory implements SimpleObject {
 
    /** Launch-only channel ownership: never resolves an ambient interactive attach URL. */
    public static Bot createOwned(Path directory, Consumer<String> logCallback) {
+      return createOwnedLaunch(directory, logCallback).bot();
+   }
+
+   /** Exact launch handle retained independently of Bot's one-shot destruction callback. */
+   public static final class OwnedLaunch {
+      private final Bot bot;
+      private final CdpLauncher launcher;
+
+      private OwnedLaunch(Bot bot, CdpLauncher launcher) {
+         this.bot = bot;
+         this.launcher = launcher;
+      }
+
+      public Bot bot() { return bot; }
+
+      /** Retryable bounded settlement; returning means this exact owned process has exited. */
+      public void settleExit() { launcher.closeAndWait(); }
+   }
+
+   public static OwnedLaunch createOwnedLaunch(Path directory, Consumer<String> logCallback) {
       String attach = System.getenv("KARATE_CDP_URL");
       if (attach != null && !attach.isBlank()) {
          throw new SecurityException("launch-only browser refuses ambient CDP attachment");
@@ -253,7 +273,7 @@ public class RobotFactory implements SimpleObject {
          bot.setOnDestroy(() -> closeOwnedLauncher(launcher));
          bot.getAgentDriver().setScreenshotsDir(directory.resolve("screenshots"));
          AGENTS.put(id, bot);
-         return bot;
+         return new OwnedLaunch(bot, launcher);
       } catch (RuntimeException | Error failure) {
          try { if (driver != null) driver.quit(); }
          catch (RuntimeException | Error driverFailure) { failure.addSuppressed(driverFailure); }

@@ -45,7 +45,7 @@ public final class PostApprovalCoordinator {
       this(workspace, stages, redactor, (phase, ignored) -> { }, sessions);
    }
 
-   private PostApprovalCoordinator(Workspace workspace, TestFlowStageExecutor stages, UnaryOperator<String> redactor,
+   PostApprovalCoordinator(Workspace workspace, TestFlowStageExecutor stages, UnaryOperator<String> redactor,
                                   BiConsumer<TestFlowState, Workspace> afterWork,
                                   io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider sessions) {
       this.workspace = workspace;

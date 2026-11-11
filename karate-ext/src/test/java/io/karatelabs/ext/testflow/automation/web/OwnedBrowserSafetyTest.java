@@ -91,6 +91,46 @@ public class OwnedBrowserSafetyTest {
       }
    }
 
+   @Test public void retainedProfileRequiresExactOwnerConfirmationOnEveryCloseRetry() throws Exception {
+      Path root = temp.newFolder().toPath();
+      var confirmations = new java.util.concurrent.atomic.AtomicInteger();
+      var callbacks = new java.util.concurrent.atomic.AtomicInteger();
+      var closes = new java.util.concurrent.atomic.AtomicInteger();
+      var stopped = new java.util.concurrent.atomic.AtomicBoolean();
+      var exited = new java.util.concurrent.atomic.AtomicBoolean();
+      Runnable exactOwnerSettlement = () -> {
+         confirmations.incrementAndGet();
+         if (!exited.get()) throw new IllegalStateException("exact launch owner exit unconfirmed");
+      };
+      // Reproduce Bot.stop/fireOnDestroy's one-shot callback: stopped is set before the callback,
+      // and every subsequent close succeeds as a no-op even if that callback failed.
+      var session = (WebDriverSession) java.lang.reflect.Proxy.newProxyInstance(
+         getClass().getClassLoader(), new Class<?>[]{WebDriverSession.class}, (proxy, method, args) -> {
+            if (!method.getName().equals("close")) throw new AssertionError("unexpected session operation");
+            closes.incrementAndGet();
+            if (!stopped.getAndSet(true)) { callbacks.incrementAndGet(); exactOwnerSettlement.run(); }
+            return null;
+         });
+      var provider = new OwnedRobotSessionProvider(directory ->
+         new OwnedRobotSessionProvider.Launch(session, exactOwnerSettlement));
+      assertSame(session, provider.open(root, "retry-owner"));
+      Path directory = WebDriverSessionProvider.scratchDirectory(root, "retry-owner");
+      Files.writeString(directory.resolve("profile-writer"), "retain until exact owner exits");
+      Path unrelated = root.resolve("runs/unrelated.txt"); Files.writeString(unrelated, "retain");
+      assertThrows(IllegalStateException.class, () -> provider.close(root, "retry-owner", session));
+      assertTrue(stopped.get()); assertEquals(1, callbacks.get()); assertEquals(1, confirmations.get());
+      assertTrue(Files.exists(directory.resolve("profile-writer")));
+      assertThrows("a successful no-op session close is not exit proof", IllegalStateException.class,
+         () -> provider.close(root, "retry-owner", session));
+      assertEquals(2, confirmations.get()); assertTrue(Files.exists(directory.resolve("profile-writer")));
+      exited.set(true);
+      provider.close(root, "retry-owner", session);
+      assertEquals(3, confirmations.get()); assertEquals(3, closes.get()); assertEquals(1, callbacks.get());
+      assertFalse(Files.exists(directory)); assertEquals("retain", Files.readString(unrelated));
+      provider.close(root, "retry-owner", session);
+      assertEquals("settled ownership removed only after confirmed exit and cleanup", 3, confirmations.get());
+   }
+
    public static void assertPartialStartupCleanup(Path root) throws Exception {
       Files.createDirectories(root);
       var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin/java").toString(),

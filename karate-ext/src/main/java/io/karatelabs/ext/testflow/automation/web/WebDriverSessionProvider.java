@@ -45,57 +45,10 @@ public interface WebDriverSessionProvider {
    }
 
    static WebDriverSessionProvider robot() {
-      return new WebDriverSessionProvider() {
-         private final java.util.Map<WebDriverSession, Path> owned = java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
-
-         @Override
-         public WebDriverSession open(Path projectRoot) {
-            return open(projectRoot, "single");
-         }
-
-         @Override
-         public WebDriverSession open(Path projectRoot, String batchId) {
-            String attach = System.getenv("KARATE_CDP_URL");
-            if (attach != null && !attach.isBlank()) {
-               throw new SecurityException("launch-only browser refuses ambient CDP attachment");
-            }
-            Path directory = scratchDirectory(projectRoot, batchId);
-            try {
-               Path root = projectRoot.toRealPath();
-               Files.createDirectories(directory.getParent());
-               Path parent = directory.getParent();
-               if (Files.isSymbolicLink(parent) || !parent.toRealPath().equals(parent.toAbsolutePath().normalize())
-                  || !parent.toRealPath().startsWith(root)
-                  || Files.exists(directory) || Files.isSymbolicLink(directory)) {
-                  throw new SecurityException("owned browser scratch must be fresh and confined");
-               }
-               Files.createDirectory(directory);
-            } catch (IOException e) {
-               throw new IllegalStateException("cannot create owned browser scratch", e);
-            }
-            try {
-               Bot bot = RobotFactory.createOwned(directory, null);
-               WebDriverSession session = BotWebDriverSession.owned(bot);
-               owned.put(session, directory);
-               return session;
-            } catch (RuntimeException | Error failure) {
-               if (!(failure instanceof io.karatelabs.driver.cdp.CdpLauncher.CleanupIncompleteException)) {
-                  try { deleteOwnedScratch(directory); }
-                  catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
-               }
-               throw failure;
-            }
-         }
-
-         @Override
-         public void close(Path projectRoot, String batchId, WebDriverSession session) {
-            Path directory = owned.get(session);
-            if (directory == null) return; // A path/batch name alone never establishes ownership.
-            session.close(); // Failure retains ownership/profile; a requested stop is not exit proof.
-            deleteOwnedScratch(directory);
-            owned.remove(session);
-         }
-      };
+      return new OwnedRobotSessionProvider(directory -> {
+         var owner = RobotFactory.createOwnedLaunch(directory, null);
+         return new OwnedRobotSessionProvider.Launch(BotWebDriverSession.owned(owner.bot()), owner::settleExit);
+      });
    }
 
    static Path scratchDirectory(Path projectRoot, String batchId) {
@@ -143,5 +96,59 @@ public interface WebDriverSessionProvider {
          }
       }
       throw new IllegalStateException("owned browser scratch cleanup did not settle within three seconds");
+   }
+}
+
+/** Launch-scoped ownership, with a trusted Java settlement dependency, never a model capability. */
+final class OwnedRobotSessionProvider implements WebDriverSessionProvider {
+   record Launch(WebDriverSession session, Runnable settleExit) { }
+   private record Owned(Path directory, Launch launch) { }
+   private final java.util.function.Function<Path, Launch> launcher;
+   private final java.util.Map<WebDriverSession, Owned> owned =
+      java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
+
+   OwnedRobotSessionProvider(java.util.function.Function<Path, Launch> launcher) {
+      this.launcher = launcher;
+   }
+
+   @Override public WebDriverSession open(Path projectRoot) { return open(projectRoot, "single"); }
+
+   @Override public WebDriverSession open(Path projectRoot, String batchId) {
+      String attach = System.getenv("KARATE_CDP_URL");
+      if (attach != null && !attach.isBlank())
+         throw new SecurityException("launch-only browser refuses ambient CDP attachment");
+      Path directory = WebDriverSessionProvider.scratchDirectory(projectRoot, batchId);
+      try {
+         Path root = projectRoot.toRealPath();
+         Files.createDirectories(directory.getParent());
+         Path parent = directory.getParent();
+         if (Files.isSymbolicLink(parent) || !parent.toRealPath().equals(parent.toAbsolutePath().normalize())
+            || !parent.toRealPath().startsWith(root)
+            || Files.exists(directory) || Files.isSymbolicLink(directory))
+            throw new SecurityException("owned browser scratch must be fresh and confined");
+         Files.createDirectory(directory);
+      } catch (IOException e) { throw new IllegalStateException("cannot create owned browser scratch", e); }
+      try {
+         Launch launch = launcher.apply(directory);
+         owned.put(launch.session(), new Owned(directory, launch));
+         return launch.session();
+      } catch (RuntimeException | Error failure) {
+         if (!(failure instanceof io.karatelabs.driver.cdp.CdpLauncher.CleanupIncompleteException)) {
+            try { WebDriverSessionProvider.deleteOwnedScratch(directory); }
+            catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+         }
+         throw failure;
+      }
+   }
+
+   @Override public void close(Path projectRoot, String batchId, WebDriverSession session) {
+      Owned owner = owned.get(session);
+      if (owner == null) return; // A path/batch name alone never establishes ownership.
+      session.close();
+      // Bot.stop may now be a successful no-op after an earlier callback failed. Only the
+      // separately retained exact launcher can affirm exit, on every deletion attempt.
+      owner.launch().settleExit().run();
+      WebDriverSessionProvider.deleteOwnedScratch(owner.directory());
+      owned.remove(session);
    }
 }

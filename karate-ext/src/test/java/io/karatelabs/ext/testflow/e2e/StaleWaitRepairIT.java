@@ -15,8 +15,16 @@ import static org.junit.Assert.*;
 /** Resume-only integration using real intake/R/T, canonical source, owned Robot and native CDP fault. */
 public class StaleWaitRepairIT {
    @Test public void authenticatedNativeStaleWaitReachesRestrictedRepairFromResume() throws Exception {
+      completedHelperRepair(false);
+   }
+
+   @Test public void settledNativeHelperCrashRecoversOriginalOwnerRepairsAndReportsWithoutReplay() throws Exception {
+      completedHelperRepair(true);
+   }
+
+   private void completedHelperRepair(boolean recover) throws Exception {
       var sessions = new StaleWaitFaultSessions(false);
-      try (FlowProbe flow = FlowProbe.open("stale-wait-repair", sessions)) {
+      try (FlowProbe flow = FlowProbe.open(recover ? "stale-wait-recovery" : "stale-wait-repair", sessions)) {
          flow.start(); flow.resolveAndConfirmP0(); flow.approveR(); flow.designAndAudit();
          flow.reviseAsReviewer(); flow.approveT(List.of("WEB-001"));
          for (int i=0; i<8 && flow.state()!=TestFlowState.EXECUTING; i++) flow.call("resume", FlowProbe.FLOW_ID);
@@ -31,7 +39,46 @@ public class StaleWaitRepairIT {
          var approvals = new io.karatelabs.ext.testflow.core.ApprovalService(flow.project);
          var approval = approvals.casesApproval(FlowProbe.FLOW_ID);
          byte[] approvedBytes = Files.readAllBytes(flow.workspace().resolve(approval.snapshot().path()));
-         flow.call("resume", FlowProbe.FLOW_ID);
+         String recoveredStage = null;
+         String originalOperation = null;
+         if (recover) {
+            assertThrows(io.karatelabs.ext.testflow.automation.PostApprovalCrashFixture.SettledCrash.class,
+               () -> io.karatelabs.ext.testflow.automation.PostApprovalCrashFixture.resumeAndCrashAfterFormal(
+                  flow.workspace(), new io.karatelabs.ext.testflow.stage.TestFlowStageRunner(flow.model), sessions));
+            assertEquals(TestFlowState.EXECUTING, flow.state());
+            assertEquals(1, sessions.formalSessions); assertEquals(1, sessions.faultInvocations);
+            var crashedData = FlowProbe.map(FlowProbe.read(flow.workspace().resolve("flow.json")).get("data"));
+            originalOperation = String.valueOf(crashedData.get("postApprovalStage"));
+            assertEquals("running", FlowProbe.read(flow.workspace().resolve("journal/" + originalOperation + ".json")).get("status"));
+            var owned = FlowProbe.map(FlowProbe.map(crashedData.get("formalOperations")).get(originalOperation));
+            assertEquals("completed", owned.get("status"));
+            var settled = jsonFiles(flow.workspace().resolve("execution/formal/batches"));
+            assertEquals(1, settled.size());
+            String batchHash = Sha256.a(Files.readAllBytes(settled.getFirst()));
+            String runId = String.valueOf(failedRun(flow).get("runId"));
+            List<String> requests = flow.sut.requests();
+            flow.call("resume", FlowProbe.FLOW_ID);
+            assertEquals(requests, flow.sut.requests());
+            assertEquals(1, sessions.formalSessions);
+            assertEquals(batchHash, Sha256.a(Files.readAllBytes(settled.getFirst())));
+            assertEquals(runId, failedRun(flow).get("runId"));
+            var recoveredData = FlowProbe.map(FlowProbe.read(flow.workspace().resolve("flow.json")).get("data"));
+            var recoveryFiles = jsonFiles(flow.workspace().resolve("journal")).stream().filter(path -> {
+               try { return FlowProbe.map(FlowProbe.read(path).get("inputs")).containsKey("reconciledOperation"); }
+               catch (Exception failure) { throw new AssertionError(failure); }
+            }).toList();
+            assertEquals(1, recoveryFiles.size());
+            var receipt = FlowProbe.read(recoveryFiles.getFirst());
+            recoveredStage = String.valueOf(receipt.get("id"));
+            assertEquals("completed", receipt.get("status"));
+            assertEquals(originalOperation, FlowProbe.map(receipt.get("inputs")).get("reconciledOperation"));
+            assertEquals("interrupted", FlowProbe.read(flow.workspace().resolve("journal/" + originalOperation + ".json")).get("status"));
+            assertFalse(FlowProbe.map(recoveredData.get("formalOperations")).containsKey(recoveredStage));
+            Files.writeString(flow.retained.resolve("recovery-observation.json"), Json.of(Map.of(
+               "originalOperation", originalOperation, "recoveryJournal", recoveredStage, "batchId", owned.get("batchId"),
+               "batchSha256", batchHash, "originalRunId", runId, "formalSessions", sessions.formalSessions,
+               "sutRequestsUnchanged", requests.equals(flow.sut.requests()))).toStringPretty());
+         } else flow.call("resume", FlowProbe.FLOW_ID);
          assertEquals(TestFlowState.DIAGNOSING, flow.state());
          Map<String,Object> failedRun = failedRun(flow);
          assertEquals(Boolean.TRUE, failedRun.get("observed"));
@@ -140,7 +187,10 @@ public class StaleWaitRepairIT {
          reportHistoryNegatives(flow, sessions, failedId,
             attemptFiles.stream().filter(p -> !p.toString().endsWith(".completion.json")).findFirst().orElseThrow(),
             attemptFiles.stream().filter(p -> p.toString().endsWith(".completion.json")).findFirst().orElseThrow());
+         if (recover) recoveryHistoryNegatives(flow, sessions, recoveredStage, originalOperation);
          flow.recordRepairObservation(List.of("controlled real-host stale wait; canonical original and immutable R/T",
+            recover ? "genuine settled-before-journal crash; production recovery links original durable owner and reuses exact batch/run without replay; 13 recovery-link negatives"
+               : "direct completed execution journal; eight existing report authentication negatives",
             "original runtime complete, zero business assertions and PENDING business result",
             "authenticated native detached-node request and same-session stable unique replacement",
             "one shared-budget repair; only two redundant wait lines removed",
@@ -297,6 +347,80 @@ public class StaleWaitRepairIT {
       assertEquals(2, sessions.formalSessions);
       assertEquals(1, sessions.faultInvocations);
       assertEquals(1, flow.model.repairRequests());
+   }
+
+   private static void recoveryHistoryNegatives(FlowProbe flow, StaleWaitFaultSessions sessions,
+                                                String recoveryId, String originalId) throws Exception {
+      Path recovery = flow.workspace().resolve("journal/" + recoveryId + ".json");
+      Path original = flow.workspace().resolve("journal/" + originalId + ".json");
+      Path flowPath = flow.workspace().resolve("flow.json");
+      byte[] recoveredBytes = Files.readAllBytes(recovery), originalBytes = Files.readAllBytes(original);
+      byte[] flowBytes = Files.readAllBytes(flowPath);
+      Path duplicate = flow.workspace().resolve("journal/post-executing-duplicate.json");
+      List<String> requests = flow.sut.requests();
+      String foreignId = jsonFiles(flow.workspace().resolve("journal")).stream().map(path -> {
+         try { return FlowProbe.read(path); } catch (Exception failure) { throw new AssertionError(failure); }
+      }).filter(value -> "post-EXECUTING".equals(value.get("stage"))
+         && !originalId.equals(value.get("id")) && !recoveryId.equals(value.get("id")))
+         .map(value -> String.valueOf(value.get("id"))).findFirst().orElseThrow();
+      for (String variant : List.of("foreign-link", "missing-original", "self-cycle", "cyclic-original",
+         "foreign-approval", "wrong-digest", "wrong-source", "wrong-batch", "missing-owner",
+         "ambiguous-owner", "ambiguous-receipt", "shadow-input", "corrupt-original-id")) {
+         try {
+            var recovered = FlowProbe.read(recovery); var prior = FlowProbe.read(original);
+            var state = FlowProbe.read(flowPath);
+            var inputs = FlowProbe.map(recovered.get("inputs"));
+            var priorInputs = FlowProbe.map(prior.get("inputs"));
+            var data = FlowProbe.map(state.get("data"));
+            var operations = FlowProbe.map(data.get("formalOperations"));
+            var owner = FlowProbe.map(operations.get(originalId));
+            switch (variant) {
+               case "foreign-link" -> inputs.put("reconciledOperation", foreignId);
+               case "missing-original" -> Files.delete(original);
+               case "self-cycle" -> inputs.put("reconciledOperation", recoveryId);
+               case "cyclic-original" -> priorInputs.put("reconciledOperation", recoveryId);
+               case "foreign-approval" -> priorInputs.put("approvalId", "foreign-T");
+               case "wrong-digest" -> priorInputs.put("approvalDigest", "0".repeat(64));
+               case "wrong-source" -> priorInputs.put("sources", Map.of("automation/checks/WEB-001.js", "0".repeat(64)));
+               case "wrong-batch" -> { owner.put("batchId", "foreign-batch"); operations.put(originalId, owner); }
+               case "missing-owner" -> operations.remove(originalId);
+               case "ambiguous-owner" -> operations.put("post-executing-duplicate-owner", owner);
+               case "ambiguous-receipt" -> {
+                  var copy = FlowProbe.read(recovery); copy.put("id", "post-executing-duplicate");
+                  Files.writeString(duplicate, Json.of(copy).toStringPretty());
+               }
+               case "shadow-input" -> inputs.put("approvalDigest", priorInputs.get("approvalDigest"));
+               case "corrupt-original-id" -> prior.put("id", "post-executing-foreign");
+               default -> throw new AssertionError(variant);
+            }
+            recovered.put("inputs", inputs); prior.put("inputs", priorInputs);
+            data.put("formalOperations", operations); state.put("data", data);
+            Files.writeString(recovery, Json.of(recovered).toStringPretty());
+            if (!variant.equals("missing-original")) Files.writeString(original, Json.of(prior).toStringPretty());
+            Files.writeString(flowPath, Json.of(state).toStringPretty());
+            flow.service.export(FlowProbe.FLOW_ID);
+            var report = FlowProbe.read(flow.workspace().resolve("reports/test-report.json"));
+            var issues = (List<?>)report.get("integrityIssues");
+            var history = (List<?>)FlowProbe.map(FlowProbe.map(report.get("sections")).get("9-failures-repairs")).get("helperHistory");
+            assertTrue(variant + ": " + issues, issues.stream().anyMatch(value -> value.toString().startsWith("diagnosis.helper-history.invalid:")));
+            assertTrue(variant, history.isEmpty()); assertEquals("INCOMPLETE", report.get("testVerdict"));
+            assertTrue(((List<?>)report.get("bugs")).isEmpty());
+            assertEquals(2, sessions.formalSessions); assertEquals(1, sessions.faultInvocations);
+            assertEquals(1, flow.model.repairRequests()); assertEquals(requests, flow.sut.requests());
+            assertEquals(2, jsonFiles(flow.workspace().resolve("execution/formal/batches")).size());
+            Files.writeString(flow.retained.resolve("recovery-negative-" + variant + ".json"), Json.of(Map.of(
+               "variant", variant, "recovery", recovered, "original", prior, "originalMissing", !Files.exists(original),
+               "operations", operations, "integrityIssues", issues, "helperHistory", history)).toStringPretty());
+         } finally {
+            Files.write(recovery, recoveredBytes); Files.write(original, originalBytes); Files.write(flowPath, flowBytes);
+            Files.deleteIfExists(duplicate);
+         }
+      }
+      flow.service.export(FlowProbe.FLOW_ID);
+      var report = FlowProbe.read(flow.workspace().resolve("reports/test-report.json"));
+      assertTrue(((List<?>)report.get("integrityIssues")).toString(), ((List<?>)report.get("integrityIssues")).isEmpty());
+      assertEquals(1, ((List<?>)FlowProbe.map(FlowProbe.map(report.get("sections")).get("9-failures-repairs")).get("helperHistory")).size());
+      assertEquals(requests, flow.sut.requests());
    }
 
    private static FlowProbe ready(String scenario, StaleWaitFaultSessions sessions) throws Exception {
