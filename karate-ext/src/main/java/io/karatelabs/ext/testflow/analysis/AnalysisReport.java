@@ -2,6 +2,7 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
+import io.karatelabs.ext.testflow.analysis.log.LogProjection;
 import io.karatelabs.ext.testflow.analysis.regression.HistoricalSearchResult;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionProjection;
 import java.io.IOException;
@@ -20,7 +21,9 @@ import java.util.regex.Pattern;
  * report content (including the Markdown digest recorded in the sidecar) for review; a report that
  * changes after review becomes unreviewed again. {@code linkageStatus} is only populated by the
  * linkage workflow; for standalone workflows it is null rather than a fabricated domain result.
- * Workflow-specific typed projections are added by Tasks 2–7 without changing these fields.</p>
+ * Workflow-specific typed projections are added by Tasks 2–7 without changing these fields.
+ * {@code markdown} is the rendered Markdown captured when the report was freshly written; it is
+ * not part of the persisted sidecar and is {@code null} for a report reconstructed from storage.</p>
  */
 public record AnalysisReport(
    String analysisId,
@@ -29,7 +32,9 @@ public record AnalysisReport(
    String jsonPath,
    String reportDigest,
    String linkageStatus,
-   Map<String, Object> regressionProjection
+   Map<String, Object> regressionProjection,
+   Map<String, Object> logProjection,
+   String markdown
 ) {
 
    public static final String SCHEMA = "karate-test-flow-analysis-report/v1";
@@ -52,6 +57,9 @@ public record AnalysisReport(
       regressionProjection = regressionProjection == null
          ? null : java.util.Collections.unmodifiableMap(
             new LinkedHashMap<>(regressionProjection));
+      logProjection = logProjection == null
+         ? null : java.util.Collections.unmodifiableMap(
+            new LinkedHashMap<>(logProjection));
    }
 
    /**
@@ -70,6 +78,9 @@ public record AnalysisReport(
       document.put("linkageStatus", linkageStatus);
       if (regressionProjection != null) {
          document.put("regression", regressionProjection);
+      }
+      if (logProjection != null) {
+         document.put("log", logProjection);
       }
       // Analysis-only reports never carry a business verdict or a release decision.
       document.put("businessTestVerdict", null);
@@ -126,7 +137,48 @@ public record AnalysisReport(
          AnalysisEnvelope.fromMap(object(document.get("envelope"))),
          string(document.get("markdownPath")), string(document.get("jsonPath")),
          reportDigest, string(document.get("linkageStatus")),
-         optionalObject(document.get("regression")));
+         optionalObject(document.get("regression")),
+         optionalObject(document.get("log")), null);
+   }
+
+   /** The typed log projection, or {@code null} for another workflow. */
+   public LogProjection log() {
+      return logProjection == null ? null : LogProjection.fromMap(logProjection);
+   }
+
+   public Map<String, Object> logDocument() {
+      return logProjection;
+   }
+
+   /** The gated/full report kind, or {@code null} for another workflow. */
+   public String reportKind() {
+      LogProjection projection = log();
+      return projection == null ? null : projection.reportKind();
+   }
+
+   public boolean hasCompleteSections() {
+      LogProjection projection = log();
+      return projection != null && projection.completeSections();
+   }
+
+   public java.util.List<String> collectionSuggestions() {
+      LogProjection projection = log();
+      return projection == null ? java.util.List.of() : projection.collectionSuggestions();
+   }
+
+   public java.util.List<String> missingInformation() {
+      LogProjection projection = log();
+      return projection == null ? java.util.List.of() : projection.missingInformation();
+   }
+
+   public String rootCauseService() {
+      LogProjection projection = log();
+      return projection == null ? null : projection.rootCauseService();
+   }
+
+   public java.util.List<LogProjection.CallChainNode> failureNodes() {
+      LogProjection projection = log();
+      return projection == null ? java.util.List.of() : projection.failureNodes();
    }
 
    /** The typed regression projection, or {@code null} for another workflow. */
@@ -183,7 +235,7 @@ public record AnalysisReport(
          return null;
       }
       if (!(value instanceof Map<?, ?> map)) {
-         throw new IllegalStateException("analysis regression projection must be a JSON object");
+         throw new IllegalStateException("analysis typed projection must be a JSON object");
       }
       Map<String, Object> copy = new LinkedHashMap<>();
       map.forEach((key, item) -> copy.put(String.valueOf(key), item));

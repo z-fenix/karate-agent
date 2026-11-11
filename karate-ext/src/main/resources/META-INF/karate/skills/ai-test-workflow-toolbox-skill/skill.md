@@ -109,6 +109,10 @@ priority and Bug severity/priority, and never becomes a release approval decisio
 The regression workflow's fixed sections, seven columns, historical search, risk floors and
 digest-bound main-flow import contract are detailed in `topics/regression.md`.
 
+The log workflow's required `raw_log`, deterministic three-category signal gate, fixed eleven
+sections, trace-id discipline and suggestion-only ELK/APM/SQL queries are detailed in
+`topics/log-analysis.md`.
+
 ## Honest evaluation
 
 Template values (trace IDs, table volumes, DDL, API responses, sample severity) must never be

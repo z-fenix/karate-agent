@@ -2,6 +2,7 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.analysis.log.LogAnalysisWorkflow;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.bug.BugDraftService;
@@ -78,7 +79,7 @@ public final class AuxiliaryAnalysisService {
       "0000000000000000000000000000000000000000000000000000000000000000";
    private static final List<String> PROVENANCE_INPUT_KEYS =
       List.of("requirementApprovalRef", "testApprovalRef", "runId", "caseIds");
-   private static final Set<String> ALLOWED_PROJECTION_FIELDS = Set.of("regression");
+   private static final Set<String> ALLOWED_PROJECTION_FIELDS = Set.of("regression", "log");
    private static final Set<String> PROTECTED_REPORT_FIELDS = Set.of(
       "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
       "jsonPath", "linkageStatus", "businessTestVerdict", "reportDigest");
@@ -98,6 +99,15 @@ public final class AuxiliaryAnalysisService {
       Objects.requireNonNull(request, "request");
       if (request.workflowKind() == AnalysisKind.REGRESSION) {
          RegressionWorkflow.Prepared prepared = RegressionWorkflow.prepare(request);
+         return analyze(prepared.request(), prepared.projection());
+      }
+      // A log request that actually carries raw_log is prepared deterministically so the CLI and
+      // JSAPI get the typed, signal-gated projection. Envelope-only requests without raw_log keep
+      // the common analysis path used by the existing control-surface contract tests.
+      Object rawLog = request.inputs().get("raw_log");
+      if (request.workflowKind() == AnalysisKind.LOG && rawLog instanceof String text
+         && !text.isBlank()) {
+         LogAnalysisWorkflow.Prepared prepared = LogAnalysisWorkflow.prepare(request);
          return analyze(prepared.request(), prepared.projection());
       }
       return analyze(request, null);
@@ -830,18 +840,22 @@ public final class AuxiliaryAnalysisService {
          ? Map.of() : projection.documentFields();
       validateProjectionFields(extra);
 
-      byte[] markdown = renderMarkdown(analysisId, envelope, projection)
-         .getBytes(StandardCharsets.UTF_8);
+      String markdownText = renderMarkdown(analysisId, envelope, projection);
+      byte[] markdown = markdownText.getBytes(StandardCharsets.UTF_8);
       ArtifactRef markdownRef = workspace.replaceAtomic(directory + "/report.md", markdown);
 
       AnalysisReport placeholder = new AnalysisReport(analysisId, envelope, markdownRef.path(),
-         jsonPath, ZERO_DIGEST, linkageStatus, null);
+         jsonPath, ZERO_DIGEST, linkageStatus, null, null, null);
       Map<String, Object> document = placeholder.toDocument(flowId, markdownRef.sha256());
       Map<String, Object> regression = null;
+      Map<String, Object> log = null;
       if (!extra.isEmpty()) {
          document.putAll(extra);
          if (extra.get("regression") instanceof Map<?, ?> raw) {
             regression = stringMap(raw);
+         }
+         if (extra.get("log") instanceof Map<?, ?> raw) {
+            log = stringMap(raw);
          }
       }
       AnalysisReport.validateDocument(document);
@@ -853,7 +867,7 @@ public final class AuxiliaryAnalysisService {
             "analysis report path was unexpectedly replaced: " + jsonRef.path());
       }
       return new AnalysisReport(analysisId, envelope, markdownRef.path(), jsonRef.path(),
-         digest, linkageStatus, regression);
+         digest, linkageStatus, regression, log, markdownText);
    }
 
    private static void validateProjectionFields(Map<String, Object> extra) {

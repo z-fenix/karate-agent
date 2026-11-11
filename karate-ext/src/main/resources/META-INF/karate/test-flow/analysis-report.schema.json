@@ -15,7 +15,8 @@
     "jsonPath": { "type": "string", "minLength": 1 },
     "linkageStatus": { "type": ["string", "null"] },
     "businessTestVerdict": { "type": "null" },
-    "regression": { "$ref": "#/$defs/regression" }
+    "regression": { "$ref": "#/$defs/regression" },
+    "log": { "$ref": "#/$defs/log" }
   },
   "required": [
     "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
@@ -195,6 +196,133 @@
         "changeSummary", "changeType", "directModules", "impactedModules", "changeDigest",
         "moduleRelations", "historySearch", "rows", "clarificationItems",
         "humanReviewItems", "releaseDecision", "executionResult"
+      ]
+    },
+    "log": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reportKind": { "enum": ["log-analysis-report", "missing-evidence-checklist"] },
+        "completeSections": { "type": "boolean" },
+        "effectiveCategoryCount": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "signalCategories": {
+          "type": "array", "uniqueItems": true,
+          "items": { "enum": ["level", "service", "exception", "trace"] }
+        },
+        "level": { "type": ["string", "null"] },
+        "levels": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "services": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "exceptionTerms": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "exceptionType": { "type": "string", "minLength": 1 },
+        "traceId": { "type": ["string", "null"] },
+        "rawTraceIds": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "paths": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "timestamps": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "rootCauseService": { "type": ["string", "null"] },
+        "suspectedModules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["module", "service", "owner", "logBacked"],
+            "properties": {
+              "module": { "type": "string", "minLength": 1 },
+              "service": { "type": ["string", "null"] },
+              "owner": { "type": ["string", "null"] },
+              "logBacked": { "type": "boolean" }
+            }
+          }
+        },
+        "callChain": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["service", "role", "logBacked", "failureNode", "evidence"],
+            "properties": {
+              "service": { "type": "string", "minLength": 1 },
+              "role": { "type": "string", "minLength": 1 },
+              "logBacked": { "type": "boolean" },
+              "failureNode": { "type": "boolean" },
+              "evidence": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "collectionSuggestions": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "missingInformation": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "suggestedLogChecks": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "suggestedInterfaceChecks": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "suggestedSqlChecks": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "verificationSteps": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "historicalPatterns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["pattern", "hypothesis", "suggestedChecks"],
+            "properties": {
+              "pattern": { "type": "string", "minLength": 1 },
+              "hypothesis": { "type": "string", "minLength": 1 },
+              "suggestedChecks": {
+                "type": "array", "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "riskLevel": {
+          "anyOf": [
+            { "enum": ["P0", "P1", "P2", "P3"] },
+            { "type": "null" }
+          ]
+        },
+        "riskReason": { "type": ["string", "null"] },
+        "humanReviewItems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["item", "checked"],
+            "properties": {
+              "item": { "type": "string", "minLength": 1 },
+              "checked": { "const": false }
+            }
+          }
+        },
+        "releaseDecision": { "type": "null" },
+        "executionResult": { "type": "null" }
+      },
+      "required": [
+        "reportKind", "completeSections", "effectiveCategoryCount", "signalCategories",
+        "level", "levels", "services", "exceptionTerms", "exceptionType", "traceId",
+        "rawTraceIds", "paths", "timestamps", "rootCauseService", "suspectedModules",
+        "callChain", "collectionSuggestions", "missingInformation", "suggestedLogChecks",
+        "suggestedInterfaceChecks", "suggestedSqlChecks", "verificationSteps",
+        "historicalPatterns", "riskLevel", "riskReason", "humanReviewItems",
+        "releaseDecision", "executionResult"
       ]
     }
   }

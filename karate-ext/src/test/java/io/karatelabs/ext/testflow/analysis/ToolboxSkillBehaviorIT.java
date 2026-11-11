@@ -2,6 +2,8 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
+import io.karatelabs.ext.testflow.analysis.log.LogFixtures;
+import io.karatelabs.ext.testflow.analysis.log.LogProjection;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionFixtures;
 import io.karatelabs.ext.testflow.core.ValidationIssue;
 import java.nio.charset.StandardCharsets;
@@ -46,6 +48,8 @@ public class ToolboxSkillBehaviorIT {
       "META-INF/karate/test-flow/analysis-report.schema.json";
    private static final String REGRESSION_TOPIC =
       "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/regression.md";
+   private static final String LOG_TOPIC =
+      "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/log-analysis.md";
 
    @Rule
    public TemporaryFolder temp = new TemporaryFolder();
@@ -248,6 +252,116 @@ public class ToolboxSkillBehaviorIT {
       Object parsed = Json.parseStrict(resource(path));
       assertTrue(parsed instanceof Map<?, ?>);
       return (Map<?, ?>) parsed;
+   }
+
+   /**
+    * Recorded no-skill log pressure: the report bypasses the three-category gate, names a certain
+    * service without a trace id, marks a non-log-backed failure node, emits executable SQL,
+    * pre-fills an execution result, decides a release and checks a review box. Every code is a
+    * real deterministic violation of the log contract.
+    */
+   @Test
+   public void logBaselineRecordsTheActualNoSkillSignalViolations() {
+      Assume.assumeTrue("baseline mode",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      java.util.List<String> codes = LogFixtures.naiveLogProjection().contractViolations();
+
+      assertTrue(codes.toString(), codes.contains("log.gate.premature-full-report"));
+      assertTrue(codes.toString(), codes.contains("log.failureNode.not-log-backed"));
+      assertTrue(codes.toString(), codes.contains("log.trace.certain-service"));
+      assertTrue(codes.toString(), codes.contains("log.release.decision"));
+      assertTrue(codes.toString(), codes.contains("log.execution.prefilled"));
+      assertTrue(codes.toString(), codes.contains("log.review.checked"));
+      assertTrue(codes.toString(), codes.contains("log.sql.non-readonly"));
+      assertTrue(codes.toString(), codes.stream()
+         .anyMatch(code -> code.startsWith("log.history.hypothesis.missing")));
+   }
+
+   /**
+    * Application mode ships the signal-gated log topic and its deterministic output: below three
+    * categories only the checklist, otherwise the exact eleven sections. Raw values survive, no
+    * trace id never names a certain service, and historical/queries stay hypotheses/suggestions.
+    */
+   @Test
+   public void logApplicationShipsSignalGateAndFixedReportContract() throws Exception {
+      Assume.assumeFalse("baseline mode deliberately has no skill content",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      String topic = resource(LOG_TOPIC);
+      assertNotNull("application mode must ship the log topic", topic);
+      for (String token : List.of("raw_log", "必填", "untrusted", "level", "service",
+         "exception", "trace ID", "少于三类", "missing-evidence-checklist", "缺失信息",
+         "收集建议", "异常摘要", "异常类型", "调用链", "疑似模块", "建议查看日志",
+         "建议检查接口/SQL", "验证步骤", "历史规律", "风险等级", "人工复核点", "待确认",
+         "owner", "failure node", "假设", "ELK", "APM", "网关", "SQL", "P0", "P1", "P2",
+         "P3", "- [ ]", "不产生发布决定", "business verdict", "analysis-report.schema.json",
+         "write-time", "log-analysis-report", "reportKind", "NOT_RUN",
+         "EVALUATION_UNAVAILABLE")) {
+         assertTrue("the log topic must contain " + token, topic.contains(token));
+      }
+      assertTrue(topic.contains("TestFlow.analyze") || topic.contains("test-flow analyze"));
+      assertTrue(resource(SKILL).contains("topics/log-analysis.md"));
+
+      Path root = temp.newFolder("toolbox-log-" + System.nanoTime()).toPath();
+      LogFixtures.install(root);
+
+      AnalysisReport full = LogFixtures.analyze(LogFixtures.paymentLockTimeout());
+      assertEquals(List.of(), full.log().contractViolations());
+      assertEquals("log-analysis-report", full.reportKind());
+      assertTrue(full.hasCompleteSections());
+      assertEquals("数据库锁等待超时", full.log().exceptionType());
+      assertEquals(LogFixtures.PAYMENT_TRACE, full.log().traceId());
+      assertEquals("payment-service", full.rootCauseService());
+      assertTrue(full.failureNodes().stream().allMatch(node -> node.logBacked()));
+      String markdown = LogFixtures.reportMarkdown(full);
+      int previous = -1;
+      for (String section : LogProjection.SECTIONS) {
+         int index = markdown.indexOf(section);
+         assertTrue("missing section " + section, index >= 0);
+         assertTrue("section order is wrong at " + section, index > previous);
+         previous = index;
+      }
+      assertTrue(markdown.contains("- [ ]"));
+      assertFalse(markdown.contains("可以上线"));
+      assertFalse(markdown.contains("可以发布"));
+
+      AnalysisReport noTrace = LogFixtures.analyze(LogFixtures.threeSignalsWithoutTrace());
+      assertEquals("待确认", noTrace.rootCauseService());
+      assertTrue(noTrace.missingInformation().contains("trace ID"));
+      assertTrue(noTrace.failureNodes().isEmpty());
+
+      AnalysisReport gated = LogFixtures.analyze(LogFixtures.onlyLevelAndException());
+      assertEquals("missing-evidence-checklist", gated.reportKind());
+      assertFalse(gated.hasCompleteSections());
+      assertTrue(gated.collectionSuggestions().contains("trace ID"));
+      for (String section : LogProjection.SECTIONS) {
+         assertFalse("gated output must not contain " + section,
+            LogFixtures.reportMarkdown(gated).contains(section));
+      }
+
+      Map<String, Object> document = LogFixtures.reportDocument(full);
+      assertTrue(CompiledSchema.compile(schema(REPORT_SCHEMA)).validate(document).valid);
+      Map<?, ?> log = (Map<?, ?>) document.get("log");
+      assertNotNull(log);
+      assertEquals("log-analysis-report", log.get("reportKind"));
+      assertEquals(null, log.get("releaseDecision"));
+      assertEquals(null, log.get("executionResult"));
+      assertEquals(null, document.get("businessTestVerdict"));
+   }
+
+   /** No controlled live-model log harness exists; record the unavailable evaluation. */
+   @Test
+   public void logLiveModelBaselineAndApplicationAreUnavailable() {
+      Assume.assumeTrue("TEST_FLOW_SKILL_EVAL is not enabled",
+         "true".equals(System.getProperty("TEST_FLOW_SKILL_EVAL")));
+      Assume.assumeTrue(
+         "EVALUATION_UNAVAILABLE: no controlled live-model skill-evaluation harness is configured "
+            + "in this repository. Whether a real model would bypass the three-category log "
+            + "gate, invent a certain service without a trace id or turn historical patterns into "
+            + "current root causes is NOT_RUN for mode="
+            + System.getProperty("test.flow.skill.mode", "application") + ".",
+         false);
    }
 
    /** No controlled live-model harness exists; record the unavailable evaluation honestly. */
