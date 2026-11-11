@@ -107,6 +107,12 @@ public final class LinkageWorkflow {
       }
 
       LinkageProjection.PromptBranch prompt = promptBranch(children, input, childPrefix);
+      missing.clear();
+      for (LinkageProjection.ChildReport child : reports) {
+         if (!LinkageProjection.CHILD_COMPLETE.equals(child.status())) {
+            missing.add(child.workflow());
+         }
+      }
       boolean complete = missing.isEmpty() && reports.stream()
          .allMatch(child -> LinkageProjection.CHILD_COMPLETE.equals(child.status()));
       AnalysisReport regression = childReports.get("regression");
@@ -198,9 +204,16 @@ public final class LinkageWorkflow {
             LinkageProjection.PROMPT_PURPOSE,
             "the optional Prompt branch is only for checking the Bug-analysis prompt");
       }
+      // The fifth branch is an analysis child of this exact formal-failure linkage: inherit the
+      // linkage envelope's exact environment/version rather than leaving a blank prompt child
+      // that its own envelope gate would block. Explicit child values cannot diverge from them.
+      Map<String, Object> promptInputs = new LinkedHashMap<>(prompt);
+      promptInputs.put("workflowVersion", "1.0");
+      promptInputs.put("environment", input.environment());
+      promptInputs.put("version", input.version());
       try {
          AnalysisRequest request = new AnalysisRequest(childPrefix + "-prompt",
-            AnalysisKind.PROMPT, prompt, AnalysisEnvelope.TRIGGER_USER_SUPPLIED, null);
+            AnalysisKind.PROMPT, promptInputs, AnalysisEnvelope.TRIGGER_USER_SUPPLIED, null);
          AnalysisReport report = children.analyze(request).report();
          return new LinkageProjection.PromptBranch(report.analysisId(), report.reportDigest(),
             report.status() == null ? "NOT_RUN" : report.status(), false,
@@ -252,20 +265,28 @@ public final class LinkageWorkflow {
                + " 子报告中作为派生引用出现；不升级为当前证据",
             List.of(entry.getKey()), risks, refs));
       }
+      boolean allComplete = reports.size() == LinkageInput.childOrder().size()
+         && reports.stream().allMatch(child ->
+            LinkageProjection.CHILD_COMPLETE.equals(child.status()));
+      boolean everyRisk = reports.stream().allMatch(child -> child.riskLevel() != null);
       if (allRisks.size() > 1) {
          findings.add(new LinkageProjection.ConsistencyFinding("risk.divergent",
             "子报告风险等级为 " + String.join(", ", orderedRisks)
                + "；索引不统一为 P0，需分别人工复核且不产生发布决定",
             List.of(), orderedRisks, evidenceRefsOf(reports)));
-      } else if (allRisks.size() == 1) {
+      } else if (allRisks.size() == 1 && allComplete && everyRisk) {
          findings.add(new LinkageProjection.ConsistencyFinding("risk.consistent",
             "子报告风险等级均为 " + orderedRisks.get(0)
                + "（派生自各自子报告，不是统一 P0 或发布决定）",
             List.of(), orderedRisks, evidenceRefsOf(reports)));
+      } else if (allRisks.size() == 1) {
+         findings.add(new LinkageProjection.ConsistencyFinding("risk.incomplete",
+            "仅部分子报告给出风险等级（" + orderedRisks.get(0)
+               + "），其余子报告未完成或缺少风险证据，不能判定为一致",
+            List.of(), orderedRisks, evidenceRefsOf(reports)));
       }
       for (LinkageProjection.ChildReport child : reports) {
-         if (!LinkageProjection.CHILD_BLOCKED.equals(child.status())
-            && !LinkageProjection.CHILD_FAILED.equals(child.status())) {
+         if (LinkageProjection.CHILD_COMPLETE.equals(child.status())) {
             continue;
          }
          findings.add(new LinkageProjection.ConsistencyFinding("child.missing",

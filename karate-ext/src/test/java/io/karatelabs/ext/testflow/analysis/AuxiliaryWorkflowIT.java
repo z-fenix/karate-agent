@@ -70,6 +70,9 @@ public class AuxiliaryWorkflowIT {
       assertEquals("unreviewed", analysis.get("reviewStatus"));
       String analysisId = String.valueOf(analysis.get("analysisId"));
       String reportDigest = String.valueOf(analysis.get("reportDigest"));
+      assertEquals("standalone regression must expose its regression identity",
+         analysisId, analysis.get("regressionAnalysisId"));
+      assertEquals(reportDigest, analysis.get("regressionDigest"));
 
       Path report = AnalysisReviewService.reportPath(root, analysisId);
       assertEquals(reportDigest,

@@ -551,6 +551,8 @@ public class TestFlowCommand implements Callable<Integer> {
             .map(LinkageProjection.ChildReport::toMap).toList());
          value.put("consistencyFindings", result.report().consistencyFindings().stream()
             .map(LinkageProjection.ConsistencyFinding::toMap).toList());
+      }
+      if (result.report().regressionAnalysisId() != null) {
          value.put("regressionAnalysisId", result.report().regressionAnalysisId());
          value.put("regressionDigest", result.report().regressionDigest());
       }

@@ -96,6 +96,21 @@
       "if": {
         "properties": {
           "envelope": {
+            "properties": { "workflow": { "not": { "const": "linkage" } } },
+            "required": ["workflow"]
+          }
+        },
+        "required": ["envelope"]
+      },
+      "then": {
+        "not": { "required": ["linkage"] },
+        "properties": { "linkageStatus": { "type": "null" } }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "envelope": {
             "properties": { "workflow": { "const": "bug" } },
             "required": ["workflow"]
           },

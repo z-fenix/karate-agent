@@ -179,6 +179,17 @@ public record LinkageProjection(
                + "reported as incomplete");
          }
       }
+      Set<String> nonComplete = new LinkedHashSet<>();
+      for (ChildReport child : childReports) {
+         if (child != null && !CHILD_COMPLETE.equals(child.status())) {
+            nonComplete.add(child.workflow());
+         }
+      }
+      Set<String> declaredMissing = new LinkedHashSet<>(missingChildren);
+      if (!nonComplete.equals(declaredMissing)) {
+         violations.add("linkage.missingChildren.mismatch: expected " + nonComplete
+            + " but was " + declaredMissing);
+      }
       List<String> observedRisks = riskLevels();
       boolean divergent = observedRisks.size() > 1;
       boolean reportedDivergence = consistencyFindings.stream()
@@ -211,6 +222,12 @@ public record LinkageProjection(
       if (regressionReport && (blank(regressionAnalysisId) || blank(regressionDigest)
          || !DIGEST.matcher(regressionDigest).matches())) {
          violations.add("linkage.regression.reference.missing");
+      }
+      if (regressionReport && !blank(regressionAnalysisId) && !blank(regressionDigest)
+         && (!regressionAnalysisId.equals(regressionChild.analysisId())
+            || !regressionDigest.equals(regressionChild.reportDigest()))) {
+         violations.add("linkage.regression.reference.mismatch: the regression identity must "
+            + "match the independently readable regression child report");
       }
       if (!regressionReport && (!blank(regressionAnalysisId) || !blank(regressionDigest))) {
          violations.add("linkage.regression.reference.unexpected");
@@ -334,6 +351,12 @@ public record LinkageProjection(
       }
       out.append("缺失任一强制子输入或报告时为 incomplete，不能声称完整诊断。\n");
       out.append("本索引不产生发布决定或业务测试判定；任何新回归范围必须返回 Audit/T。\n");
+      out.append("\n## 人工复核清单\n\n");
+      out.append("- [ ] 确认四份子报告均按固定顺序独立可读，索引未替代子报告\n");
+      out.append("- [ ] 确认模块/风险一致性观察保留各子报告原值，未统一为 P0\n");
+      out.append("- [ ] 确认缺失或未完成的子工作流已如实记录，未声称完整诊断\n");
+      out.append("- [ ] 确认可选 Prompt 第五路非必选，未改变业务结果或创建产品 Bug\n");
+      out.append("- [ ] 确认任何新回归范围返回 Audit/T，未直接执行或重跑\n");
       return out.toString();
    }
 

@@ -436,6 +436,8 @@ public final class TestFlow extends JsDispatch {
             value.put("consistencyFindings", result.report().consistencyFindings().stream()
                .map(io.karatelabs.ext.testflow.analysis.linkage.LinkageProjection
                   .ConsistencyFinding::toMap).toList());
+         }
+         if (result.report().regressionAnalysisId() != null) {
             value.put("regressionAnalysisId", result.report().regressionAnalysisId());
             value.put("regressionDigest", result.report().regressionDigest());
          }

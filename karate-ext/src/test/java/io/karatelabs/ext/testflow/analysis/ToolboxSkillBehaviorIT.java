@@ -806,6 +806,13 @@ public class ToolboxSkillBehaviorIT {
       assertNotNull(report.linkage().optionalPrompt());
       assertFalse(report.linkage().optionalPrompt().mandatory());
       assertEquals("bug-analysis-prompt", report.linkage().optionalPrompt().purpose());
+      assertEquals("NOT_RUN", report.linkage().optionalPrompt().status());
+      assertNotNull(report.linkage().optionalPrompt().analysisId());
+      assertNotNull(report.linkage().optionalPrompt().reportDigest());
+      Map<String, Object> promptDocument = AnalysisFixtures.reportDocument(
+         report.linkage().optionalPrompt().analysisId());
+      assertEquals(List.of(),
+         ((Map<?, ?>) promptDocument.get("prompt")).get("productBugIds"));
 
       Map<String, Object> document = AnalysisFixtures.reportDocument(report.analysisId());
       assertTrue(CompiledSchema.compile(schema(REPORT_SCHEMA)).validate(document).valid);

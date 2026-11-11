@@ -1,11 +1,8 @@
 package io.karatelabs.ext.testflow.analysis.linkage;
 
-import io.karatelabs.common.Json;
 import io.karatelabs.ext.testflow.analysis.AnalysisFixtures;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionFixtures;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionScenario;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -56,19 +53,19 @@ public final class LinkageFixtures {
 
    public static LinkageInput completeFormalFailure(String flowId) {
       return new LinkageInput(flowId, "staging", "2.1.0", "formal_run", formalFailureRef(),
-         bugInputs(), logInputs(), sqlInputs(), regressionInputs(), null, List.of());
+         bugInputs(), logInputs(), sqlInputs(), regressionInputs(), null);
    }
 
    /** Missing SQL input: the SQL child gate must block while the other children still run. */
    public static LinkageInput missingSql() {
       return new LinkageInput(LINKAGE_FLOW, "staging", "2.1.0", "formal_run", formalFailureRef(),
-         bugInputs(), logInputs(), null, regressionInputs(), null, List.of());
+         bugInputs(), logInputs(), null, regressionInputs(), null);
    }
 
    /** Missing Bug input: the Bug gate must block without skipping the downstream children. */
    public static LinkageInput missingBug() {
       return new LinkageInput(LINKAGE_FLOW, "staging", "2.1.0", "formal_run", formalFailureRef(),
-         null, logInputs(), sqlInputs(), regressionInputs(), null, List.of());
+         null, logInputs(), sqlInputs(), regressionInputs(), null);
    }
 
    /** All four mandatory children plus the optional Bug-analysis-prompt branch. */
@@ -78,7 +75,7 @@ public final class LinkageFixtures {
 
    public static LinkageInput withOptionalPromptBranch(String flowId) {
       return new LinkageInput(flowId, "staging", "2.1.0", "formal_run", formalFailureRef(),
-         bugInputs(), logInputs(), sqlInputs(), regressionInputs(), promptInputs(), List.of());
+         bugInputs(), logInputs(), sqlInputs(), regressionInputs(), promptInputs());
    }
 
    /** Missing SQL plus an optional Prompt: the optional branch can never make linkage complete. */
@@ -88,7 +85,50 @@ public final class LinkageFixtures {
 
    public static LinkageInput missingSqlWithPrompt(String flowId) {
       return new LinkageInput(flowId, "staging", "2.1.0", "formal_run", formalFailureRef(),
-         bugInputs(), logInputs(), null, regressionInputs(), promptInputs(), List.of());
+         bugInputs(), logInputs(), null, regressionInputs(), promptInputs());
+   }
+
+   /** A present but invalid SQL child input: its own gate must block it, not skip it. */
+   public static LinkageInput invalidSql() {
+      return invalidSql("linkage-invalid-sql");
+   }
+
+   public static LinkageInput invalidSql(String flowId) {
+      Map<String, Object> sql = sqlInputs();
+      sql.put("sql", "   ");
+      return new LinkageInput(flowId, "staging", "2.1.0", "formal_run", formalFailureRef(),
+         bugInputs(), logInputs(), sql, regressionInputs(), null);
+   }
+
+   /** Missing regression child: no scope can be imported. */
+   public static LinkageInput missingRegression() {
+      return missingRegression("linkage-missing-regression");
+   }
+
+   public static LinkageInput missingRegression(String flowId) {
+      return new LinkageInput(flowId, "staging", "2.1.0", "formal_run", formalFailureRef(),
+         bugInputs(), logInputs(), sqlInputs(), null, null);
+   }
+
+   /** Regression child with no substantive rows: an INCOMPLETE regression report. */
+   public static LinkageInput vagueRegression() {
+      return vagueRegression("linkage-vague-regression");
+   }
+
+   public static LinkageInput vagueRegression(String flowId) {
+      return new LinkageInput(flowId, "staging", "2.1.0", "formal_run", formalFailureRef(),
+         bugInputs(), logInputs(), sqlInputs(), vagueRegressionInputs(), null);
+   }
+
+   /** Prompt branch with a purpose other than the Bug-analysis prompt. */
+   public static LinkageInput withForeignPromptBranch() {
+      return withForeignPromptBranch("linkage-foreign-prompt");
+   }
+
+   public static LinkageInput withForeignPromptBranch(String flowId) {
+      return new LinkageInput(flowId, "staging", "2.1.0", "formal_run", formalFailureRef(),
+         bugInputs(), logInputs(), sqlInputs(), regressionInputs(),
+         promptInputs("stability"));
    }
 
    /**
@@ -107,17 +147,6 @@ public final class LinkageFixtures {
          List.of("bug", "log", "sql", "regression"), List.of(aggregate), prompt, List.of(),
          List.of(), LinkageProjection.STATUS_COMPLETE, List.of(), null, null,
          "可以上线", "PASS");
-   }
-
-   public static void writeInputFile(Path file, Map<String, Object> inputs) {
-      byte[] bytes = (Json.of(inputs).toStringPretty() + "\n")
-         .getBytes(StandardCharsets.UTF_8);
-      try {
-         Files.createDirectories(file.getParent());
-         Files.write(file, bytes);
-      } catch (java.io.IOException e) {
-         throw new java.io.UncheckedIOException(e);
-      }
    }
 
    // ------------------------------------------------------------------
@@ -202,8 +231,12 @@ public final class LinkageFixtures {
    }
 
    public static Map<String, Object> promptInputs() {
+      return promptInputs("bug-analysis-prompt");
+   }
+
+   public static Map<String, Object> promptInputs(String purpose) {
       Map<String, Object> inputs = new LinkedHashMap<>();
-      inputs.put("purpose", "bug-analysis-prompt");
+      inputs.put("purpose", purpose);
       inputs.put("prompt", "You are the Bug-analysis auxiliary workflow.");
       inputs.put("promptVersion", "bug-analysis-v1");
       inputs.put("provider", "test-provider");
@@ -215,11 +248,18 @@ public final class LinkageFixtures {
       return inputs;
    }
 
-   private static Map<String, Object> map(Object... keyValues) {
-      Map<String, Object> map = new LinkedHashMap<>();
-      for (int i = 0; i < keyValues.length; i += 2) {
-         map.put(String.valueOf(keyValues[i]), keyValues[i + 1]);
-      }
-      return map;
+   public static Map<String, Object> vagueRegressionInputs() {
+      Map<String, Object> inputs = new LinkedHashMap<>();
+      inputs.put("workflowVersion", "1.0");
+      inputs.put("releaseNote", "优化支付");
+      inputs.put("changeType", "release");
+      inputs.put("directModules", List.of());
+      inputs.put("impactedModules", List.of());
+      inputs.put("scenarios", List.of());
+      inputs.put("historicalBugs", List.of());
+      inputs.put("environment", "staging");
+      inputs.put("version", "2.1.0");
+      inputs.put("evidenceRefs", List.of());
+      return inputs;
    }
 }

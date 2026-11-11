@@ -205,6 +205,10 @@ public record AnalysisReport(
     * an index only: every mandatory child reference must be a derived evidence ref in this exact
     * envelope, no child report may be replaced by an aggregate projection, and the optional Prompt
     * branch can never be mandatory or supply the mandatory regression reference.
+    *
+    * <p>Legacy migration note: a {@code workflow=linkage} report persisted before this typed index
+    * existed (envelope plus {@code linkageStatus=incomplete} only) is deliberately not readable as
+    * a linkage report. It must be regenerated; inventing a child index for it is forbidden.</p>
     */
    private static void validateLinkage(Map<String, Object> document,
                                        Map<String, Object> envelope) {

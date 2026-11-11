@@ -246,6 +246,23 @@ public final class RegressionScopeImporter {
             throw new IllegalStateException(
                "the linkage index does not carry a committed regression child report");
          }
+         LinkageProjection.ChildReport regressionChild = null;
+         for (LinkageProjection.ChildReport child : linkage.childReports()) {
+            if (child != null && "regression".equals(child.workflow())) {
+               regressionChild = child;
+               break;
+            }
+         }
+         if (regressionChild == null
+            || !LinkageProjection.CHILD_COMPLETE.equals(regressionChild.status())) {
+            throw new IllegalStateException(
+               "the linkage regression child is not COMPLETE; it cannot provide importable scope");
+         }
+         if (!childId.equals(regressionChild.analysisId())
+            || !childDigest.equals(regressionChild.reportDigest())) {
+            throw new IllegalStateException(
+               "the linkage regression identity does not match its child report reference");
+         }
          requireSettledAnalysisFlow(childId);
          AnalysisReviewService.CommittedAnalysis child =
             committed(childId, childDigest);

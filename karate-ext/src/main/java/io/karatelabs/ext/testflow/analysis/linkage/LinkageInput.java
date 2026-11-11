@@ -4,7 +4,6 @@ import io.karatelabs.common.Json;
 import io.karatelabs.ext.testflow.analysis.AnalysisEnvelope;
 import io.karatelabs.ext.testflow.analysis.AnalysisKind;
 import io.karatelabs.ext.testflow.analysis.AnalysisRequest;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,8 +31,7 @@ public record LinkageInput(
    Map<String, Object> log,
    Map<String, Object> sql,
    Map<String, Object> regression,
-   Map<String, Object> prompt,
-   List<Map<String, Object>> evidenceRefs
+   Map<String, Object> prompt
 ) {
 
    private static final Pattern FLOW_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
@@ -62,7 +60,6 @@ public record LinkageInput(
       sql = copy(sql);
       regression = copy(regression);
       prompt = copy(prompt);
-      evidenceRefs = copies(evidenceRefs);
    }
 
    /** The fixed mandatory child order of §9.10.6. */
@@ -92,7 +89,6 @@ public record LinkageInput(
       put(inputs, "sql", sql);
       put(inputs, "regression", regression);
       put(inputs, "prompt", prompt);
-      inputs.put("evidenceRefs", evidenceRefs);
       return inputs;
    }
 
@@ -110,8 +106,7 @@ public record LinkageInput(
       return new LinkageInput(request.flowId(), string(inputs.get("environment")),
          string(inputs.get("version")), request.triggerOrigin(), request.formalFailureRef(),
          map(inputs.get("bug")), map(inputs.get("log")), map(inputs.get("sql")),
-         map(inputs.get("regression")), map(inputs.get("prompt")),
-         mapList(inputs.get("evidenceRefs")));
+         map(inputs.get("regression")), map(inputs.get("prompt")));
    }
 
    private static void put(Map<String, Object> inputs, String key, Map<String, Object> value) {
@@ -133,18 +128,6 @@ public record LinkageInput(
       return Collections.unmodifiableMap(copy);
    }
 
-   private static List<Map<String, Object>> copies(List<Map<String, Object>> values) {
-      if (values == null) {
-         return List.of();
-      }
-      List<Map<String, Object>> copy = new ArrayList<>();
-      for (Map<String, Object> value : values) {
-         Map<String, Object> row = copy(value);
-         copy.add(row == null ? Map.of() : row);
-      }
-      return List.copyOf(copy);
-   }
-
    private static Map<String, Object> map(Object value) {
       if (value == null) {
          return null;
@@ -155,25 +138,6 @@ public record LinkageInput(
       Map<String, Object> copy = new LinkedHashMap<>();
       map.forEach((key, item) -> copy.put(String.valueOf(key), item));
       return copy;
-   }
-
-   private static List<Map<String, Object>> mapList(Object value) {
-      if (value == null) {
-         return List.of();
-      }
-      if (!(value instanceof List<?> list)) {
-         throw new IllegalArgumentException("linkage evidenceRefs must be an array");
-      }
-      List<Map<String, Object>> values = new ArrayList<>();
-      for (Object element : list) {
-         if (!(element instanceof Map<?, ?> map)) {
-            throw new IllegalArgumentException("linkage evidenceRefs must contain objects");
-         }
-         Map<String, Object> copy = new LinkedHashMap<>();
-         map.forEach((key, item) -> copy.put(String.valueOf(key), item));
-         values.add(copy);
-      }
-      return values;
    }
 
    private static String string(Object value) {
