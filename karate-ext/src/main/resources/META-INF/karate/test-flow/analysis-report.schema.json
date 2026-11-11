@@ -22,6 +22,20 @@
     "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
     "jsonPath", "linkageStatus", "businessTestVerdict"
   ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "envelope": {
+            "properties": { "workflow": { "const": "log" } },
+            "required": ["workflow"]
+          }
+        },
+        "required": ["envelope"]
+      },
+      "then": { "required": ["log"] }
+    }
+  ],
   "$defs": {
     "envelope": {
       "type": "object",

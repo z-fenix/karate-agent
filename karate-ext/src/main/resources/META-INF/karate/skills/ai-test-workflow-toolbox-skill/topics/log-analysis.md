@@ -5,8 +5,10 @@
 ## 触发、输入与停止
 
 - `raw_log` **必填**；trace ID、发生时间、环境和业务场景尽量提供，缺失时必须记录，不能合成。
+- **所有** `workflowKind=log` 请求都必须进入本门槛，不存在 envelope-only/common LOG 成功路径。缺少、空白或非字符串 `raw_log`，或畸形的 typed 输入（如非对象 `evidenceRefs`/`owner_map`），会创建/进入精确的分析流并转为 `BLOCKED`，返回脱敏且稳定的 blocker（如 `analysis.rawLog.required`），**不写报告**。
 - 未提供 trace ID 时，`缺失信息` 必须包含 `trace ID`，且不得断言某服务确定为故障点（`rootCauseService=待确认`）。
 - `owner map` 未配置时疑似模块的 owner 留空，不猜测负责人。
+- `logger`、`app`、`application`、`component` 不是 service 证据，不计入 `service` 类别，也不能命名根因或 failure node。
 - 确定性统计有效信号类别：`level`、`service`、`exception term`、`trace ID`。
 
 ## 证据门槛（先于任何措辞）
@@ -14,7 +16,9 @@
 1. 抽取 `level`、`service`、异常类/异常关键词、`trace ID`、path 和 timestamp，保留原始字符串。
 2. 有效信号类别少于三类时，`reportKind=missing-evidence-checklist`，只输出缺失信息清单和收集建议（含 `trace ID` 收集建议），**禁止输出根因或完整报告**。
 3. 达到三类才输出完整报告 `log-analysis-report`。只有日志支持的节点才能标为 failure node；没有 trace ID 时不得标出确定的故障服务。
-4. 未知异常类型保持 `待确认`；不得强行归入系统异常。
+4. 调用链不得按出现顺序推断 `入口/上游/下游`。只有 trace/错误行支持的节点标为 `异常节点（日志支持）`，其他节点标为 `日志中出现（调用关系待确认）`。
+5. 未知异常类型保持 `待确认`；不得强行归入系统异常。
+6. 只有确实缺少 trace ID 时才给出 trace 收集建议；已有真实 trace 的完整报告不得暗示 trace 证据缺失。
 
 ## 固定输出章节
 

@@ -3,6 +3,7 @@ package io.karatelabs.ext.testflow.analysis;
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.analysis.log.LogAnalysisWorkflow;
+import io.karatelabs.ext.testflow.analysis.log.LogInputException;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.bug.BugDraftService;
@@ -98,28 +99,35 @@ public final class AuxiliaryAnalysisService {
    public AnalysisResult analyze(AnalysisRequest request) {
       Objects.requireNonNull(request, "request");
       if (request.workflowKind() == AnalysisKind.REGRESSION) {
-         RegressionWorkflow.Prepared prepared = RegressionWorkflow.prepare(request);
-         return analyze(prepared.request(), prepared.projection());
+         return analyzeInternal(request, null, current -> {
+            RegressionWorkflow.Prepared prepared = RegressionWorkflow.prepare(current);
+            return new Prepared(prepared.request(), prepared.projection());
+         });
       }
-      // A log request that actually carries raw_log is prepared deterministically so the CLI and
-      // JSAPI get the typed, signal-gated projection. Envelope-only requests without raw_log keep
-      // the common analysis path used by the existing control-surface contract tests.
-      Object rawLog = request.inputs().get("raw_log");
-      if (request.workflowKind() == AnalysisKind.LOG && rawLog instanceof String text
-         && !text.isBlank()) {
-         LogAnalysisWorkflow.Prepared prepared = LogAnalysisWorkflow.prepare(request);
-         return analyze(prepared.request(), prepared.projection());
+      if (request.workflowKind() == AnalysisKind.LOG) {
+         // There is no envelope-only/common LOG success path: every log request enters the typed
+         // raw_log/three-category gate, and a missing or malformed required input blocks the exact
+         // analysis flow instead of persisting a normal workflow=log report.
+         return analyzeInternal(request, null, current -> {
+            LogAnalysisWorkflow.Prepared prepared = LogAnalysisWorkflow.prepare(current);
+            return new Prepared(prepared.request(), prepared.projection());
+         });
       }
-      return analyze(request, null);
+      return analyzeInternal(request, null, null);
    }
 
    /**
-    * Runs one auxiliary analysis with an explicit typed domain projection. A regression request
-    * is prepared deterministically before this point so the projection and envelope evidence are
-    * consistent.
+    * Runs one auxiliary analysis with an explicit typed domain projection. A regression or log
+    * request is prepared deterministically inside the locked path so typed-input failures follow
+    * the same BLOCKED contract as the common envelope.
     */
    public AnalysisResult analyze(AnalysisRequest request, Projection projection) {
       Objects.requireNonNull(request, "request");
+      return analyzeInternal(request, projection, null);
+   }
+
+   private AnalysisResult analyzeInternal(AnalysisRequest request, Projection projection,
+                                          Preparation preparation) {
       String flowId = request.flowId() == null
          ? "analysis-" + UUID.randomUUID() : request.flowId();
       Path flowFile = projectRoot.resolve(Workspace.TEST_FLOWS_DIR).resolve(flowId)
@@ -141,7 +149,8 @@ public final class AuxiliaryAnalysisService {
       }
       FlowStore store = new FlowStore(workspace);
       try {
-         return store.withLock(() -> analyzeLocked(workspace, store, request, flowId, projection));
+         return store.withLock(() -> analyzeLocked(workspace, store, request, flowId,
+            projection, preparation));
       } catch (RuntimeException e) {
          throw e;
       } catch (Exception e) {
@@ -151,7 +160,7 @@ public final class AuxiliaryAnalysisService {
 
    private AnalysisResult analyzeLocked(Workspace workspace, FlowStore store,
                                         AnalysisRequest request, String flowId,
-                                        Projection projection) {
+                                        Projection projection, Preparation preparation) {
       boolean exists = Files.isRegularFile(workspace.resolve(FlowStore.FLOW_FILE));
       if (exists) {
          TestFlowSnapshot current = store.load();
@@ -173,11 +182,30 @@ public final class AuxiliaryAnalysisService {
       }
       store.update(current -> STATE_MACHINE.transition(current, TestFlowState.ANALYZING_AUX));
 
+      AnalysisRequest effectiveRequest = request;
+      Projection effectiveProjection = projection;
+      if (preparation != null) {
+         try {
+            Prepared prepared = preparation.prepare(request);
+            effectiveRequest = prepared.request();
+            effectiveProjection = prepared.projection();
+         } catch (AnalysisBlockedException e) {
+            throw e;
+         } catch (IllegalArgumentException e) {
+            String code = e instanceof LogInputException typed
+               ? typed.code() : "analysis.request.invalid";
+            List<String> blockers = List.of(code + ": " + redact(message(e)));
+            block(store, blockers);
+            throw new AnalysisBlockedException(flowId, blockers, "analysis request is invalid",
+               e);
+         }
+      }
+
       String analysisId = UUID.randomUUID().toString();
       try {
          AnalysisEnvelope envelope;
          try {
-            envelope = buildEnvelope(flowId, request);
+            envelope = buildEnvelope(flowId, effectiveRequest);
          } catch (AnalysisBlockedException e) {
             block(store, e.blockers());
             throw e;
@@ -194,7 +222,8 @@ public final class AuxiliaryAnalysisService {
             throw new AnalysisBlockedException(flowId, blockers,
                "analysis envelope is invalid: " + summarize(issues));
          }
-         AnalysisReport report = writeReport(workspace, flowId, analysisId, envelope, projection);
+         AnalysisReport report = writeReport(workspace, flowId, analysisId, envelope,
+            effectiveProjection);
          Map<String, Object> data = new LinkedHashMap<>();
          data.put("analysis", analysisPointer(report));
          store.update(current -> withData(
@@ -1215,6 +1244,14 @@ public final class AuxiliaryAnalysisService {
       String message = throwable == null ? null : throwable.getMessage();
       return message == null || message.isBlank()
          ? throwable == null ? "unknown error" : throwable.getClass().getSimpleName() : message;
+   }
+
+   @FunctionalInterface
+   private interface Preparation {
+      Prepared prepare(AnalysisRequest request);
+   }
+
+   private record Prepared(AnalysisRequest request, Projection projection) {
    }
 
    private record FormalBinding(String runId, List<String> caseIds,

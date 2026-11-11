@@ -77,16 +77,22 @@ public record LogInput(
       Map<String, Object> inputs = request.inputs();
       Object raw = inputs.get("raw_log");
       if (!(raw instanceof String text) || text.isBlank()) {
-         throw new IllegalArgumentException("raw_log is required and must not be blank");
+         throw new LogInputException("analysis.rawLog.required",
+            "raw_log is required and must be a non-blank string");
       }
+      Object ownerValue = inputs.get("owner_map") != null
+         ? inputs.get("owner_map") : inputs.get("ownerMap");
       return new LogInput(request.flowId(), text,
-         first(string(inputs.get("trace_id")), string(inputs.get("traceId"))),
-         first(string(inputs.get("occurred_at")), first(string(inputs.get("occurredAt")),
-            string(inputs.get("time")))),
-         string(inputs.get("environment")), string(inputs.get("version")),
-         first(string(inputs.get("business_scene")), string(inputs.get("businessScene"))),
-         ownerMap(inputs.get("owner_map") != null
-            ? inputs.get("owner_map") : inputs.get("ownerMap")),
+         first(stringify(inputs.get("trace_id"), "trace_id"),
+            stringify(inputs.get("traceId"), "traceId")),
+         first(stringify(inputs.get("occurred_at"), "occurred_at"),
+            first(stringify(inputs.get("occurredAt"), "occurredAt"),
+               stringify(inputs.get("time"), "time"))),
+         stringify(inputs.get("environment"), "environment"),
+         stringify(inputs.get("version"), "version"),
+         first(stringify(inputs.get("business_scene"), "business_scene"),
+            stringify(inputs.get("businessScene"), "businessScene")),
+         ownerMap(ownerValue),
          request.triggerOrigin(), request.formalFailureRef(),
          new ArrayList<>(maps(inputs.get("evidenceRefs"))));
    }
@@ -102,20 +108,35 @@ public record LogInput(
    }
 
    private static Map<String, String> ownerMap(Object value) {
-      if (!(value instanceof Map<?, ?> map)) {
+      if (value == null) {
          return Map.of();
+      }
+      if (!(value instanceof Map<?, ?> map)) {
+         throw new LogInputException("analysis.rawLog.ownerMap",
+            "log input owner_map must be an object");
       }
       Map<String, String> owners = new LinkedHashMap<>();
       map.forEach((key, item) -> {
-         if (key != null && item != null) {
-            owners.put(String.valueOf(key), String.valueOf(item));
+         if (item != null && !(item instanceof String)) {
+            throw new LogInputException("analysis.rawLog.ownerMap",
+               "log input owner_map values must be strings");
+         }
+         if (key != null) {
+            owners.put(String.valueOf(key), item == null ? "" : String.valueOf(item));
          }
       });
       return owners;
    }
 
-   private static String string(Object value) {
-      return value instanceof String text ? text : null;
+   private static String stringify(Object value, String field) {
+      if (value == null) {
+         return null;
+      }
+      if (!(value instanceof String text)) {
+         throw new LogInputException("analysis.rawLog.context",
+            "log input " + field + " must be a string");
+      }
+      return text;
    }
 
    private static List<Map<String, Object>> maps(Object value) {
@@ -123,12 +144,13 @@ public record LogInput(
          return List.of();
       }
       if (!(value instanceof List<?> list)) {
-         throw new IllegalArgumentException("log input evidenceRefs must be an array");
+         throw new LogInputException("analysis.rawLog.evidence",
+            "log input evidenceRefs must be an array of objects");
       }
       List<Map<String, Object>> values = new ArrayList<>();
       for (Object element : list) {
          if (!(element instanceof Map<?, ?> map)) {
-            throw new IllegalArgumentException(
+            throw new LogInputException("analysis.rawLog.evidence",
                "log input evidenceRefs must contain objects");
          }
          Map<String, Object> row = new LinkedHashMap<>();

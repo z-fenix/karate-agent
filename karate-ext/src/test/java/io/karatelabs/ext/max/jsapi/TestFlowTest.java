@@ -177,7 +177,7 @@ public class TestFlowTest {
       JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
       Map<String, Object> analyzed = asMap(analyze.call(null, Map.of(
          "flowId", "analysis-api",
-         "workflowKind", "log",
+         "workflowKind", "sql",
          "triggerOrigin", "user_supplied",
          "inputs", Map.of(
             "workflowVersion", "1.0",
@@ -187,7 +187,7 @@ public class TestFlowTest {
             "evidenceRefs", List.of(),
             "libraryMatches", List.of()))));
       assertEquals("analysis-api", analyzed.get("flowId"));
-      assertEquals("log", analyzed.get("workflow"));
+      assertEquals("sql", analyzed.get("workflow"));
       assertNull(analyzed.get("businessTestVerdict"));
       String analysisId = (String) analyzed.get("analysisId");
       assertNotNull(analysisId);
@@ -216,7 +216,7 @@ public class TestFlowTest {
 
       Map<String, Object> blocked = asMap(analyze.call(null, Map.of(
          "flowId", "blocked-api",
-         "workflowKind", "log",
+         "workflowKind", "sql",
          "triggerOrigin", "user_supplied",
          "inputs", Map.of(
             "workflowVersion", "1.0",
@@ -232,7 +232,7 @@ public class TestFlowTest {
 
       Map<String, Object> retry = asMap(analyze.call(null, Map.of(
          "flowId", "blocked-api",
-         "workflowKind", "log",
+         "workflowKind", "sql",
          "triggerOrigin", "user_supplied",
          "inputs", Map.of(
             "workflowVersion", "1.0",
@@ -244,7 +244,7 @@ public class TestFlowTest {
       assertEquals("blocked-api", retry.get("flowId"));
 
       Map<String, Object> generated = asMap(analyze.call(null, Map.of(
-         "workflowKind", "log",
+         "workflowKind", "sql",
          "triggerOrigin", "user_supplied",
          "inputs", Map.of(
             "workflowVersion", "1.0",
@@ -258,6 +258,92 @@ public class TestFlowTest {
    }
 
    @Test
+   public void logAnalyzeWithoutRawLogReturns409BlockedAndWritesNoReport() throws Exception {
+      Path root = temp.newFolder("analysis-log-no-raw").toPath();
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
+
+      Map<String, Object> blocked = asMap(analyze.call(null, Map.of(
+         "flowId", "blocked-log-api",
+         "workflowKind", "log",
+         "triggerOrigin", "user_supplied",
+         "inputs", Map.of(
+            "workflowVersion", "1.0",
+            "environment", "staging",
+            "version", "2.1.0",
+            "evidenceRefs", List.of(),
+            "libraryMatches", List.of()))));
+      assertEquals(409, ((Number) blocked.get("status")).intValue());
+      assertEquals("ANALYSIS_BLOCKED", blocked.get("code"));
+      assertEquals("blocked-log-api", blocked.get("flowId"));
+      assertTrue(blocked.get("blockers").toString()
+         .contains("analysis.rawLog.required"));
+      assertFalse("a blocked log request must not write a report",
+         hasAnalysisReport(root, "blocked-log-api"));
+   }
+
+   @Test
+   public void logAnalyzeWithMalformedTypedInputReturns409NotAnUnmanagedError()
+      throws Exception {
+      Path root = temp.newFolder("analysis-log-bad-typed").toPath();
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
+
+      Map<String, Object> blocked = asMap(analyze.call(null, Map.of(
+         "flowId", "log-bad-typed-api",
+         "workflowKind", "log",
+         "triggerOrigin", "user_supplied",
+         "inputs", Map.of(
+            "workflowVersion", "1.0",
+            "environment", "staging",
+            "version", "2.1.0",
+            "raw_log", "2026-11-11T10:00:00Z ERROR payment-service "
+               + "traceId=TRACE-E java.lang.IllegalStateException: boom",
+            "evidenceRefs", List.of("not-an-object"),
+            "libraryMatches", List.of()))));
+      assertEquals(409, ((Number) blocked.get("status")).intValue());
+      assertEquals("ANALYSIS_BLOCKED", blocked.get("code"));
+      assertEquals("log-bad-typed-api", blocked.get("flowId"));
+      assertTrue(blocked.get("blockers").toString()
+         .contains("analysis.rawLog.evidence"));
+      assertFalse(hasAnalysisReport(root, "log-bad-typed-api"));
+   }
+
+   @Test
+   public void logAnalyzeBelowThreeCategoriesReturnsOnlyTheChecklist() throws Exception {
+      Path root = temp.newFolder("analysis-log-gated").toPath();
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
+
+      Map<String, Object> analyzed = asMap(analyze.call(null, Map.of(
+         "flowId", "log-gated-api",
+         "workflowKind", "log",
+         "triggerOrigin", "user_supplied",
+         "inputs", Map.of(
+            "workflowVersion", "1.0",
+            "environment", "staging",
+            "version", "2.1.0",
+            "raw_log", "2026-11-11T10:00:00Z ERROR "
+               + "java.lang.IllegalStateException: boom",
+            "evidenceRefs", List.of(),
+            "libraryMatches", List.of()))));
+      Map<?, ?> log = (Map<?, ?>) analyzed.get("log");
+      assertNotNull(log);
+      assertEquals("missing-evidence-checklist", log.get("reportKind"));
+      assertEquals(false, log.get("completeSections"));
+   }
+
+   private static boolean hasAnalysisReport(Path root, String flowId) throws IOException {
+      Path analyses = root.resolve("test-flows").resolve(flowId).resolve("analyses");
+      if (!Files.isDirectory(analyses)) {
+         return false;
+      }
+      try (var stream = Files.walk(analyses)) {
+         return stream.anyMatch(path -> path.getFileName().toString().equals("report.json"));
+      }
+   }
+
+   @Test
    public void staleReviewReturns409StaleCode() throws Exception {
       Path root = temp.newFolder("analysis-stale").toPath();
       AnalysisFixtures.install(root);
@@ -265,7 +351,7 @@ public class TestFlowTest {
       JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
       Map<String, Object> analyzed = asMap(analyze.call(null, Map.of(
          "flowId", "stale-api",
-         "workflowKind", "log",
+         "workflowKind", "sql",
          "triggerOrigin", "user_supplied",
          "inputs", Map.of(
             "workflowVersion", "1.0",
@@ -296,7 +382,7 @@ public class TestFlowTest {
       JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
       Map<String, Object> analyzed = asMap(analyze.call(null, Map.of(
          "flowId", "comments-api",
-         "workflowKind", "log",
+         "workflowKind", "sql",
          "triggerOrigin", "user_supplied",
          "inputs", Map.of(
             "workflowVersion", "1.0",
@@ -330,7 +416,7 @@ public class TestFlowTest {
       JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
       Map<String, Object> result = asMap(analyze.call(null, Map.of(
          "flowId", "redact-api",
-         "workflowKind", "log",
+         "workflowKind", "sql",
          "triggerOrigin", "user_supplied",
          "inputs", Map.of(
             "workflowVersion", "1.0",

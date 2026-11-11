@@ -481,14 +481,14 @@ public class TestFlowCommandTest {
       TestFlowCommand command = command(TestFlowService.at(root));
       command.operation = "analyze";
       command.flowId = "analysis-cli";
-      command.workflowKind = "log";
+      command.workflowKind = "sql";
       command.triggerOrigin = "user_supplied";
       command.analysisInputFile = writeAnalysisInput();
 
       assertEquals(TestFlowCommand.EXIT_OK, command.run());
       Map<String, Object> analyzed = json(out);
       assertEquals("analysis-cli", analyzed.get("flowId"));
-      assertEquals("log", analyzed.get("workflow"));
+      assertEquals("sql", analyzed.get("workflow"));
       assertNull(analyzed.get("businessTestVerdict"));
       String analysisId = (String) analyzed.get("analysisId");
       String digest = (String) analyzed.get("reportDigest");
@@ -515,7 +515,7 @@ public class TestFlowCommandTest {
    public void analyzeBlockedUsesExitBlockedAndReportsExactFlowId() throws Exception {
       TestFlowCommand command = command(TestFlowService.at(root));
       command.operation = "analyze";
-      command.workflowKind = "log";
+      command.workflowKind = "sql";
       command.triggerOrigin = "user_supplied";
       command.analysisInputFile = writeAnalysisInputWithoutEnvironment();
 
@@ -556,7 +556,7 @@ public class TestFlowCommandTest {
       TestFlowCommand command = command(TestFlowService.at(root));
       command.operation = "analyze";
       command.flowId = "flow-1";
-      command.workflowKind = "log";
+      command.workflowKind = "sql";
       command.triggerOrigin = "user_supplied";
       command.analysisInputFile = writeAnalysisInput();
 
@@ -574,7 +574,7 @@ public class TestFlowCommandTest {
       TestFlowCommand command = command(TestFlowService.at(root));
       command.operation = "analyze";
       command.flowId = "comments-cli";
-      command.workflowKind = "log";
+      command.workflowKind = "sql";
       command.triggerOrigin = "user_supplied";
       command.analysisInputFile = writeAnalysisInput();
       assertEquals(TestFlowCommand.EXIT_OK, command.run());
@@ -601,7 +601,7 @@ public class TestFlowCommandTest {
       TestFlowCommand command = command(TestFlowService.at(root));
       command.operation = "analyze";
       command.flowId = "stale-cli";
-      command.workflowKind = "log";
+      command.workflowKind = "sql";
       command.triggerOrigin = "user_supplied";
       command.analysisInputFile = writeAnalysisInput();
       assertEquals(TestFlowCommand.EXIT_OK, command.run());
@@ -629,7 +629,7 @@ public class TestFlowCommandTest {
       TestFlowCommand command = command(TestFlowService.at(root));
       command.operation = "analyze";
       command.flowId = "redact-cli";
-      command.workflowKind = "log";
+      command.workflowKind = "sql";
       command.triggerOrigin = "user_supplied";
       command.analysisInputFile = writeAnalysisInput("staging api_key=SECRETVALUE12345");
 
@@ -637,6 +637,45 @@ public class TestFlowCommandTest {
       String printed = out.toString(StandardCharsets.UTF_8);
       assertFalse(printed, printed.contains("SECRETVALUE12345"));
       assertTrue(printed, printed.contains("‹masked›"));
+   }
+
+   @Test
+   public void logAnalyzeWithoutRawLogBlocksWithExactFlowAndNoReport() throws Exception {
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "analyze";
+      command.flowId = "blocked-log-cli";
+      command.workflowKind = "log";
+      command.triggerOrigin = "user_supplied";
+      command.analysisInputFile = writeAnalysisInput();
+
+      assertEquals(TestFlowCommand.EXIT_BLOCKED, command.run());
+      Map<String, Object> blocked = json(out);
+      assertEquals(409, ((Number) blocked.get("status")).intValue());
+      assertEquals("ANALYSIS_BLOCKED", blocked.get("code"));
+      assertEquals("blocked-log-cli", blocked.get("flowId"));
+      assertTrue(blocked.get("blockers").toString()
+         .contains("analysis.rawLog.required"));
+      assertFalse("a blocked log request must not write a report",
+         hasAnalysisReport("blocked-log-cli"));
+   }
+
+   @Test
+   public void logAnalyzeBelowThreeCategoriesReturnsOnlyTheChecklist() throws Exception {
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "analyze";
+      command.flowId = "log-cli-gated";
+      command.workflowKind = "log";
+      command.triggerOrigin = "user_supplied";
+      command.analysisInputFile = writeLogInput("log-cli-gated",
+         "2026-11-11T10:00:00Z ERROR java.lang.IllegalStateException: boom");
+
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      Map<String, Object> analyzed = json(out);
+      Map<?, ?> log = (Map<?, ?>) analyzed.get("log");
+      assertNotNull(log);
+      assertEquals("missing-evidence-checklist", log.get("reportKind"));
+      assertEquals(false, log.get("completeSections"));
+      assertNull(analyzed.get("businessTestVerdict"));
    }
 
    private String writeAnalysisInput() throws Exception {
@@ -653,6 +692,28 @@ public class TestFlowCommandTest {
          "evidenceRefs", List.of(),
          "libraryMatches", List.of())).toStringPretty(), StandardCharsets.UTF_8);
       return input.toString();
+   }
+
+   private String writeLogInput(String name, String rawLog) throws Exception {
+      Path input = root.resolve(name + "-input.json");
+      Files.writeString(input, Json.of(Map.of(
+         "workflowVersion", "1.0",
+         "environment", "staging",
+         "version", "2.1.0",
+         "raw_log", rawLog,
+         "evidenceRefs", List.of(),
+         "libraryMatches", List.of())).toStringPretty(), StandardCharsets.UTF_8);
+      return input.toString();
+   }
+
+   private boolean hasAnalysisReport(String analysisFlowId) throws IOException {
+      Path analyses = root.resolve("test-flows").resolve(analysisFlowId).resolve("analyses");
+      if (!Files.isDirectory(analyses)) {
+         return false;
+      }
+      try (var stream = Files.walk(analyses)) {
+         return stream.anyMatch(path -> path.getFileName().toString().equals("report.json"));
+      }
    }
 
    private String writeAnalysisInputWithoutEnvironment() throws Exception {

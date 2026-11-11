@@ -762,6 +762,75 @@ public class AnalysisFlowTest {
       assertTrue(codes.toString(), codes.contains("verification.observed.current-evidence.missing"));
    }
 
+   @Test
+   public void logWorkflowWithoutRawLogIsBlockedWithoutAReport() {
+      AnalysisBlockedException blocked = assertThrows(AnalysisBlockedException.class,
+         () -> AnalysisFixtures.analyses().analyze(logRequestWithoutRawLog("log-no-raw")));
+
+      assertEquals("log-no-raw", blocked.flowId());
+      assertTrue(blocked.blockers().toString(),
+         blocked.blockers().stream().anyMatch(value ->
+            value.contains("analysis.rawLog.required")));
+      Workspace workspace = Workspace.open(projectRoot, "log-no-raw");
+      assertEquals(TestFlowState.BLOCKED, new FlowStore(workspace).load().state());
+      assertFalse("a blocked log request must not write a report", hasReport(workspace));
+      assertNull(new FlowStore(workspace).load().data().get("analysis"));
+   }
+
+   @Test
+   public void malformedTypedLogInputIsBlockedNotAnUnmanagedUsageException() {
+      Map<String, Object> inputs = new LinkedHashMap<>();
+      inputs.put("workflowVersion", "1.0");
+      inputs.put("environment", "staging");
+      inputs.put("version", "2.1.0");
+      inputs.put("raw_log", "2026-11-11T10:00:00Z ERROR payment-service traceId=TRACE-E "
+         + "java.lang.IllegalStateException: boom");
+      inputs.put("evidenceRefs", List.of("not-an-object"));
+      inputs.put("libraryMatches", List.of());
+      AnalysisRequest request = new AnalysisRequest("log-bad-typed", AnalysisKind.LOG,
+         inputs, "user_supplied", null);
+
+      AnalysisBlockedException blocked = assertThrows(AnalysisBlockedException.class,
+         () -> AnalysisFixtures.analyses().analyze(request));
+      assertEquals("log-bad-typed", blocked.flowId());
+      assertTrue(blocked.blockers().toString(),
+         blocked.blockers().stream().anyMatch(value ->
+            value.contains("analysis.rawLog.evidence")));
+      Workspace workspace = Workspace.open(projectRoot, "log-bad-typed");
+      assertEquals(TestFlowState.BLOCKED, new FlowStore(workspace).load().state());
+      assertFalse(hasReport(workspace));
+   }
+
+   @Test
+   public void logWorkflowBelowThreeCategoriesPersistsOnlyTheChecklist() {
+      Map<String, Object> inputs = new LinkedHashMap<>();
+      inputs.put("workflowVersion", "1.0");
+      inputs.put("environment", "staging");
+      inputs.put("version", "2.1.0");
+      inputs.put("raw_log", "2026-11-11T10:00:00Z ERROR "
+         + "java.lang.IllegalStateException: boom");
+      inputs.put("evidenceRefs", List.of());
+      inputs.put("libraryMatches", List.of());
+      AnalysisRequest request = new AnalysisRequest("log-service-checklist",
+         AnalysisKind.LOG, inputs, "user_supplied", null);
+
+      AnalysisResult result = AnalysisFixtures.analyses().analyze(request);
+      assertEquals("missing-evidence-checklist", result.report().reportKind());
+      assertFalse(result.report().hasCompleteSections());
+      assertTrue(result.report().missingInformation().contains("trace ID"));
+      assertNull(result.report().rootCauseService());
+   }
+
+   private static AnalysisRequest logRequestWithoutRawLog(String flowId) {
+      Map<String, Object> inputs = new LinkedHashMap<>();
+      inputs.put("workflowVersion", "1.0");
+      inputs.put("environment", "staging");
+      inputs.put("version", "2.1.0");
+      inputs.put("evidenceRefs", List.of());
+      inputs.put("libraryMatches", List.of());
+      return new AnalysisRequest(flowId, AnalysisKind.LOG, inputs, "user_supplied", null);
+   }
+
    private static boolean isEmptyDirectory(Path directory) throws IOException {
       try (Stream<Path> stream = Files.list(directory)) {
          return stream.findAny().isEmpty();

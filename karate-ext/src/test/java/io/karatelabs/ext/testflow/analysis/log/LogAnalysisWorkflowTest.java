@@ -1,11 +1,21 @@
 package io.karatelabs.ext.testflow.analysis.log;
 
 import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
+import io.karatelabs.ext.testflow.analysis.AnalysisBlockedException;
 import io.karatelabs.ext.testflow.analysis.AnalysisFixtures;
+import io.karatelabs.ext.testflow.analysis.AnalysisKind;
 import io.karatelabs.ext.testflow.analysis.AnalysisReport;
+import io.karatelabs.ext.testflow.analysis.AnalysisRequest;
+import io.karatelabs.ext.testflow.analysis.AnalysisResult;
+import io.karatelabs.ext.testflow.core.FlowStore;
+import io.karatelabs.ext.testflow.core.TestFlowState;
+import io.karatelabs.ext.testflow.core.Workspace;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.Before;
@@ -39,6 +49,7 @@ public class LogAnalysisWorkflowTest {
    public void setUp() throws Exception {
       projectRoot = temp.newFolder("log-" + System.nanoTime()).toPath();
       LogFixtures.install(projectRoot);
+      AnalysisFixtures.install(projectRoot);
    }
 
    @Test
@@ -314,6 +325,221 @@ public class LogAnalysisWorkflowTest {
       assertEquals("formal_run", report.envelope().evidence("run").origin());
       assertEquals(LogFixtures.PAYMENT_TRACE, report.log().traceId());
       assertEquals("log-analysis-report", report.reportKind());
+   }
+
+   @Test
+   public void serviceRejectsLogRequestsWithoutRawLogAndWritesNoReport() throws Exception {
+      assertBlockedNoReport("log-missing-raw-service", null,
+         "analysis.rawLog.required");
+      assertBlockedNoReport("log-blank-raw-service", "   ",
+         "analysis.rawLog.required");
+      assertBlockedNoReport("log-nonstring-raw-service", 42,
+         "analysis.rawLog.required");
+   }
+
+   @Test
+   public void malformedTypedLogInputUsesTheEstablishedBlockedContract() throws Exception {
+      Map<String, Object> badEvidence = baseInputs(LogFixtures.paymentRawLog());
+      badEvidence.put("evidenceRefs", List.of("not-an-object"));
+      assertBlockedNoReport("log-bad-evidence", badEvidence,
+         "analysis.rawLog.evidence");
+
+      Map<String, Object> badOwnerMap = baseInputs(LogFixtures.paymentRawLog());
+      badOwnerMap.put("owner_map", "not-a-map");
+      assertBlockedNoReport("log-bad-owner-map", badOwnerMap,
+         "analysis.rawLog.ownerMap");
+   }
+
+   @Test
+   public void loggerAppAndComponentAreNotServiceEvidence() {
+      String raw = "2026-11-11T10:00:00Z ERROR logger=com.acme.App traceId=TRACE-L "
+         + "java.lang.IllegalStateException: boom\n";
+      LogSignals signals = LogFixtures.extractor().extract(raw);
+
+      assertEquals(3, signals.effectiveCategoryCount());
+      assertEquals(List.of("level", "exception", "trace"), signals.signalCategories());
+      assertTrue(signals.services().isEmpty());
+      assertNull(signals.errorService());
+
+      AnalysisReport report = LogFixtures.analyze(new LogInput("log-logger",
+         raw, null, null, "staging", "2.1.0", null, Map.of(), "user_supplied",
+         null, List.of()));
+      assertEquals("待确认", report.rootCauseService());
+      assertTrue(report.failureNodes().isEmpty());
+      assertTrue(report.log().callChain().isEmpty());
+      assertTrue(report.log().suspectedModules().isEmpty());
+      assertFalse(report.logDocument().toString().contains("com.acme.App"));
+   }
+
+   @Test
+   public void callChainDoesNotInferTopologyFromAppearanceOrder() {
+      String orderFirst = "2026-11-11T10:00:00Z INFO payment-service traceId=TRACE-O start\n"
+         + "2026-11-11T10:00:01Z ERROR order-service traceId=TRACE-O "
+         + "call payment-service timed out\n";
+      AnalysisReport first = LogFixtures.analyze(new LogInput("log-order-a",
+         orderFirst, null, null, "staging", "2.1.0", null, Map.of(), "user_supplied",
+         null, List.of()));
+      assertNoInventedTopology(first);
+      assertEquals("异常节点（日志支持）", roleFor(first, "order-service"));
+
+      String paymentFirst = "2026-11-11T10:00:00Z INFO order-service traceId=TRACE-P start\n"
+         + "2026-11-11T10:00:01Z ERROR payment-service traceId=TRACE-P "
+         + "call order-service timed out\n";
+      AnalysisReport second = LogFixtures.analyze(new LogInput("log-order-b",
+         paymentFirst, null, null, "staging", "2.1.0", null, Map.of(), "user_supplied",
+         null, List.of()));
+      assertNoInventedTopology(second);
+      assertEquals("异常节点（日志支持）", roleFor(second, "payment-service"));
+      assertEquals(roleFor(first, "payment-service"), roleFor(second, "order-service"));
+   }
+
+   private static void assertNoInventedTopology(AnalysisReport report) {
+      for (LogProjection.CallChainNode node : report.log().callChain()) {
+         assertFalse(node.role(), node.role().contains("入口"));
+         assertFalse(node.role(), node.role().contains("上游"));
+         assertFalse(node.role(), node.role().contains("下游"));
+      }
+   }
+
+   private static String roleFor(AnalysisReport report, String service) {
+      for (LogProjection.CallChainNode node : report.log().callChain()) {
+         if (service.equals(node.service())) {
+            return node.role();
+         }
+      }
+      return null;
+   }
+
+   @Test
+   public void fullReportWithRealTraceDoesNotSuggestCollectingTrace() {
+      AnalysisReport report = LogFixtures.analyze(LogFixtures.paymentLockTimeout());
+
+      assertEquals(LogFixtures.PAYMENT_TRACE, report.log().traceId());
+      for (String suggestion : report.collectionSuggestions()) {
+         String lower = suggestion.toLowerCase(java.util.Locale.ROOT);
+         assertFalse("a full report already has a trace: " + suggestion,
+            lower.contains("trace id") || lower.contains("traceid"));
+      }
+      assertFalse(report.missingInformation().contains("trace ID"));
+   }
+
+   @Test
+   public void typedLogMarkdownEscapesHostileHtmlWithThreeValidCategories() {
+      LogInput input = new LogInput("log-html", LogFixtures.paymentRawLog(), null, null,
+         "staging <b>x</b>", "2.1.0", "<img src=x onerror=alert('x')>&", Map.of(),
+         "user_supplied", null, List.of());
+      AnalysisReport report = LogFixtures.analyze(input);
+      String markdown = report.markdown();
+
+      assertEquals(4, report.log().effectiveCategoryCount());
+      assertFalse(markdown, markdown.contains("<img"));
+      assertFalse(markdown, markdown.contains("<b>"));
+      assertTrue(markdown, markdown.contains("&lt;img"));
+      assertTrue(markdown, markdown.contains("&amp;"));
+   }
+
+   @Test
+   public void serviceGatePersistsOnlyChecklistForFewerThanThreeCategories()
+      throws Exception {
+      String raw = LogFixtures.onlyLevelAndException().rawLog();
+      AnalysisResult result = AnalysisFixtures.analyses()
+         .analyze(logRequest("log-service-gated", raw));
+      AnalysisReport report = result.report();
+
+      assertEquals("missing-evidence-checklist", report.reportKind());
+      assertFalse(report.hasCompleteSections());
+      assertTrue(report.collectionSuggestions().contains("trace ID"));
+      for (String section : LogProjection.SECTIONS) {
+         assertFalse(report.markdown(), report.markdown().contains(section));
+      }
+      Workspace workspace = Workspace.open(projectRoot, result.flowId());
+      assertEquals(TestFlowState.REPORTING, new FlowStore(workspace).load().state());
+      Map<String, Object> document = LogFixtures.reportDocument(report);
+      assertNotNull(document.get("log"));
+   }
+
+   @Test
+   public void validateDocumentRejectsLogReportWithoutTypedProjection() throws Exception {
+      AnalysisReport report = LogFixtures.analyze(LogFixtures.paymentLockTimeout());
+      Map<String, Object> valid = LogFixtures.reportDocument(report);
+      Map<String, Object> withoutProjection = new LinkedHashMap<>(valid);
+      withoutProjection.remove("log");
+
+      assertThrows(IllegalStateException.class,
+         () -> AnalysisReport.validateDocument(withoutProjection));
+      Object schema = io.karatelabs.common.Json.parseStrict(resource(
+         "META-INF/karate/test-flow/analysis-report.schema.json"));
+      assertFalse("workflow=log must require the typed projection at schema level",
+         CompiledSchema.compile(schema).validate(withoutProjection).valid);
+   }
+
+   @Test
+   public void validateDocumentRejectsALogReportThatBypassedTheGate() throws Exception {
+      AnalysisReport report = LogFixtures.analyze(LogFixtures.paymentLockTimeout());
+      Map<String, Object> valid = LogFixtures.reportDocument(report);
+      Map<String, Object> document = new LinkedHashMap<>(valid);
+      Map<String, Object> log = new LinkedHashMap<>(
+         castMap(document.get("log")));
+      log.put("reportKind", "log-analysis-report");
+      log.put("completeSections", true);
+      log.put("effectiveCategoryCount", 2);
+      document.put("log", log);
+
+      assertThrows(IllegalStateException.class,
+         () -> AnalysisReport.validateDocument(document));
+   }
+
+   private AnalysisRequest logRequest(String flowId, Object rawLog) {
+      return new AnalysisRequest(flowId, AnalysisKind.LOG, baseInputs(rawLog),
+         "user_supplied", null);
+   }
+
+   private static Map<String, Object> baseInputs(Object rawLog) {
+      Map<String, Object> inputs = new LinkedHashMap<>();
+      inputs.put("workflowVersion", "1.0");
+      inputs.put("environment", "staging");
+      inputs.put("version", "2.1.0");
+      if (rawLog != null) {
+         inputs.put("raw_log", rawLog);
+      }
+      inputs.put("evidenceRefs", List.of());
+      inputs.put("libraryMatches", List.of());
+      return inputs;
+   }
+
+   private void assertBlockedNoReport(String flowId, Object rawLogOrInputs,
+                                      String code) throws Exception {
+      AnalysisRequest request = rawLogOrInputs instanceof Map<?, ?>
+         ? new AnalysisRequest(flowId, AnalysisKind.LOG,
+            castMap(rawLogOrInputs), "user_supplied", null)
+         : new AnalysisRequest(flowId, AnalysisKind.LOG, baseInputs(rawLogOrInputs),
+            "user_supplied", null);
+      AnalysisBlockedException blocked = assertThrows(AnalysisBlockedException.class,
+         () -> AnalysisFixtures.analyses().analyze(request));
+
+      assertEquals(flowId, blocked.flowId());
+      assertTrue(blocked.blockers().toString(),
+         blocked.blockers().stream().anyMatch(value -> value.contains(code)));
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      assertEquals(TestFlowState.BLOCKED, new FlowStore(workspace).load().state());
+      assertFalse("a blocked log request must not write a report", hasReport(workspace));
+   }
+
+   private static boolean hasReport(Workspace workspace) {
+      Path analyses = workspace.resolve("analyses");
+      if (!Files.isDirectory(analyses)) {
+         return false;
+      }
+      try (var stream = Files.walk(analyses)) {
+         return stream.anyMatch(path -> path.getFileName().toString().equals("report.json"));
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
+   }
+
+   @SuppressWarnings("unchecked")
+   private static Map<String, Object> castMap(Object value) {
+      return new LinkedHashMap<>((Map<String, Object>) value);
    }
 
    private String resource(String path) throws Exception {

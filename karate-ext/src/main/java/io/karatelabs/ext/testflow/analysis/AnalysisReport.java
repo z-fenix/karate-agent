@@ -97,6 +97,20 @@ public record AnalysisReport(
       validateWith("analysis-report.schema.json", document, "analysis report");
       validateWith("analysis-envelope.schema.json", document.get("envelope"),
          "analysis envelope");
+      Map<String, Object> envelope = object(document.get("envelope"));
+      if ("log".equals(envelope.get("workflow"))) {
+         Map<String, Object> typed = optionalObject(document.get("log"));
+         if (typed == null) {
+            throw new IllegalStateException(
+               "a workflow=log report requires the typed log projection");
+         }
+         LogProjection projection = LogProjection.fromMap(typed);
+         List<String> violations = projection.contractViolations();
+         if (!violations.isEmpty()) {
+            throw new IllegalStateException(
+               "a workflow=log report violates the typed log gate: " + violations);
+         }
+      }
    }
 
    private static void validateWith(String resource, Object value, String label) {

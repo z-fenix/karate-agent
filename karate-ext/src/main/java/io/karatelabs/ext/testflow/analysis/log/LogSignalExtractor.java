@@ -20,8 +20,8 @@ public final class LogSignalExtractor {
       "\\b(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|SEVERE|CRITICAL)\\b");
 
    private static final Pattern SERVICE_KEYED = Pattern.compile(
-      "(?i)\\b(?:service|service[_ ]?name|source[_ ]?service|downstream[_ ]?service|app|"
-         + "application|component|logger)\\s*[=:]\\s*[\"']?([A-Za-z0-9_.\\-]+)[\"']?");
+      "(?i)\\b(?:service|service[_ ]?name|source[_ ]?service|downstream[_ ]?service|"
+         + "svc)\\s*[=:]\\s*[\"']?([A-Za-z0-9_.\\-]+)[\"']?");
 
    private static final Pattern SERVICE_TOKEN = Pattern.compile(
       "(?i)\\b([a-z][a-z0-9]*(?:[-_.][a-z0-9]+)*-(?:service|svc))\\b");

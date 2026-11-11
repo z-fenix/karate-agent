@@ -134,7 +134,11 @@ public final class AnalysisFixtures {
       return new AnalysisRequest(null, AnalysisKind.LOG, inputs, "user_supplied", null);
    }
 
-   /** Adversarial caller-controlled values that must be redacted/escaped when persisted. */
+   /**
+    * Adversarial caller-controlled values that must be redacted/escaped when persisted. This uses
+    * a non-log kind because it exercises the common envelope; every LOG request must carry
+    * raw_log and pass the typed gate.
+    */
    public static AnalysisRequest adversarialStandaloneRequest() {
       Map<String, Object> inputs = new LinkedHashMap<>();
       inputs.put("workflowVersion", "1.0 password=hunter2");
@@ -145,7 +149,7 @@ public final class AnalysisFixtures {
          "<img src=x onerror=alert('x')>&", "user_supplied", LOG_SHA, null, null, List.of())));
       inputs.put("libraryMatches", List.of(libraryMatch("<script>alert(1)</script>",
          "3.2.0 token=abc12345", "<img src=x onerror=alert('x')>&")));
-      return new AnalysisRequest(null, AnalysisKind.LOG, inputs, "user_supplied", null);
+      return new AnalysisRequest(null, AnalysisKind.SQL, inputs, "user_supplied", null);
    }
 
    /** Caller-supplied invalid origin carrying a secret; must never persist raw. */

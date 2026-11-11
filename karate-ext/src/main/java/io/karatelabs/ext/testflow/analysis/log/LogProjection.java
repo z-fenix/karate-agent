@@ -286,11 +286,7 @@ public record LogProjection(
       } else {
          for (CallChainNode node : callChain) {
             out.append("- ").append(cell(node.service()))
-               .append("（").append(cell(node.role())).append("）");
-            if (node.failureNode()) {
-               out.append(" — 异常节点（日志支持）");
-            }
-            out.append('\n');
+               .append("（").append(cell(node.role())).append("）\n");
          }
       }
       out.append('\n').append(SECTION_SUSPECTED_MODULES).append("\n\n");

@@ -166,26 +166,24 @@ public final class LogAnalysisWorkflow {
                                                            String errorService,
                                                            boolean mayMarkFailure) {
       List<LogProjection.CallChainNode> chain = new ArrayList<>();
-      int index = 0;
       for (String service : services) {
-         String role;
-         if (service.equals(errorService)) {
-            role = mayMarkFailure ? "异常节点" : "日志中出现的服务（调用关系待确认）";
-         } else {
-            role = index == 0 ? "入口/上游" : "下游";
-         }
          boolean failure = mayMarkFailure && service.equals(errorService);
+         // Appearance order alone is not relationship evidence: only the trace-backed error node
+         // gets a failure label; every other node stays explicitly relationship-unconfirmed.
+         String role = failure ? "异常节点（日志支持）"
+            : "日志中出现（调用关系待确认）";
          chain.add(new LogProjection.CallChainNode(service, role, true, failure,
             "日志原文"));
-         index++;
       }
       return chain;
    }
 
    private static List<String> collectionSuggestions(LogSignals signals, LogInput input) {
       Set<String> values = new LinkedHashSet<>();
-      values.add("trace ID");
-      values.add("补充 trace ID（traceId/requestId/spanId 全链路）");
+      if (!signals.hasTrace()) {
+         values.add("trace ID");
+         values.add("补充 trace ID（traceId/requestId/spanId 全链路）");
+      }
       if (signals.levels().isEmpty()) {
          values.add("补充日志级别（ERROR/WARN）与完整日志片段");
       }
