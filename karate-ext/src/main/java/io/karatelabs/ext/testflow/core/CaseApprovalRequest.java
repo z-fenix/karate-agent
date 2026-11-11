@@ -21,8 +21,19 @@ public record CaseApprovalRequest(
    List<String> acceptedCandidateCaseIds,
    List<String> selectedCaseIds,
    ExecutionPolicy executionPolicy,
-   String comments
+   String comments,
+   PromptTestScope promptScope
 ) {
+
+   /** Backward-compatible T request without an optional Prompt-test scope. */
+   public CaseApprovalRequest(String actor, String origin, String expectedDigest,
+                              List<String> acceptedAuditFindingIds,
+                              List<String> acceptedCandidateCaseIds,
+                              List<String> selectedCaseIds, ExecutionPolicy executionPolicy,
+                              String comments) {
+      this(actor, origin, expectedDigest, acceptedAuditFindingIds, acceptedCandidateCaseIds,
+         selectedCaseIds, executionPolicy, comments, null);
+   }
 
    public CaseApprovalRequest {
       acceptedAuditFindingIds = copyIds(acceptedAuditFindingIds, "acceptedAuditFindingIds");
@@ -34,17 +45,22 @@ public record CaseApprovalRequest(
 
    public CaseApprovalRequest withAcceptedAuditFindingIds(List<String> ids) {
       return new CaseApprovalRequest(actor, origin, expectedDigest, ids, acceptedCandidateCaseIds,
-         selectedCaseIds, executionPolicy, comments);
+         selectedCaseIds, executionPolicy, comments, promptScope);
    }
 
    public CaseApprovalRequest withAcceptedCandidateCaseIds(List<String> ids) {
       return new CaseApprovalRequest(actor, origin, expectedDigest, acceptedAuditFindingIds, ids,
-         selectedCaseIds, executionPolicy, comments);
+         selectedCaseIds, executionPolicy, comments, promptScope);
    }
 
    public CaseApprovalRequest withSelectedCaseIds(List<String> ids) {
       return new CaseApprovalRequest(actor, origin, expectedDigest, acceptedAuditFindingIds,
-         acceptedCandidateCaseIds, ids, executionPolicy, comments);
+         acceptedCandidateCaseIds, ids, executionPolicy, comments, promptScope);
+   }
+
+   public CaseApprovalRequest withPromptScope(PromptTestScope scope) {
+      return new CaseApprovalRequest(actor, origin, expectedDigest, acceptedAuditFindingIds,
+         acceptedCandidateCaseIds, selectedCaseIds, executionPolicy, comments, scope);
    }
 
    /**

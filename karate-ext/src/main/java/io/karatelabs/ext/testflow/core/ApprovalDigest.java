@@ -67,6 +67,16 @@ public final class ApprovalDigest {
    }
 
    public static ApprovalDigest requirements(Workspace workspace) {
+      return requirements(workspace, null);
+   }
+
+   /**
+    * Computes the canonical R definition. An optional Prompt scope is included in the definition
+    * before hashing, so the approved prompt/version/goals/samples are exactly the content the R
+    * digest covers. A null scope leaves every existing digest unchanged.
+    */
+   public static ApprovalDigest requirements(Workspace workspace,
+                                             PromptRequirementScope promptScope) {
       Objects.requireNonNull(workspace, "workspace");
       byte[] sourceBytes = readRequired(workspace, SOURCE_PATH);
       byte[] evidenceBytes = readRequired(workspace, EVIDENCE_PATH);
@@ -140,6 +150,9 @@ public final class ApprovalDigest {
       definition.put("requirements", requirementsDefinition);
       definition.put("evidenceDisposition", disposition);
       definition.put("scope", scope);
+      if (promptScope != null) {
+         definition.put("promptScope", promptScope.toMap());
+      }
       definition.put("artifacts", artifacts);
 
       String digest = Sha256.a(canonicalJson(definition));

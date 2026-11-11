@@ -26,6 +26,22 @@ public final class AnalysisEnvelopeValidator {
     */
    public List<ValidationIssue> validate(AnalysisEnvelope envelope,
                                          boolean allowMissingBugTargets) {
+      return validate(envelope, allowMissingBugTargets, false);
+   }
+
+   /**
+    * Controlled Prompt main-flow reports are {@code user_supplied} analyses whose exact R/T
+    * approval references are verified by {@code PromptTestService}. They may carry those refs, but
+    * still must not invent a formal run or case association. Standalone Prompt analyze keeps the
+    * strict approval-null rule through {@link #validate(AnalysisEnvelope, boolean)}.
+    */
+   public List<ValidationIssue> validatePromptMainFlow(AnalysisEnvelope envelope) {
+      return validate(envelope, false, true);
+   }
+
+   private List<ValidationIssue> validate(AnalysisEnvelope envelope,
+                                          boolean allowMissingBugTargets,
+                                          boolean allowPromptApprovalRefs) {
       List<ValidationIssue> issues = new ArrayList<>();
       if (envelope == null) {
          issues.add(ValidationIssue.of("envelope.required", "an analysis envelope is required"));
@@ -44,7 +60,7 @@ public final class AnalysisEnvelopeValidator {
       validateTarget(envelope.environment(), "environment",
          targetAllowance, issues);
       validateTarget(envelope.version(), "version", targetAllowance, issues);
-      validateTrigger(envelope, issues);
+      validateTrigger(envelope, issues, allowPromptApprovalRefs);
       validateEvidence(envelope, issues);
       validateLibraries(envelope, issues);
       validateCases(envelope, issues);
@@ -66,7 +82,8 @@ public final class AnalysisEnvelopeValidator {
       }
    }
 
-   private void validateTrigger(AnalysisEnvelope envelope, List<ValidationIssue> issues) {
+   private void validateTrigger(AnalysisEnvelope envelope, List<ValidationIssue> issues,
+                                boolean allowPromptApprovalRefs) {
       String trigger = envelope.triggerOrigin();
       if (!AnalysisEnvelope.TRIGGER_FORMAL_RUN.equals(trigger)
          && !AnalysisEnvelope.TRIGGER_USER_SUPPLIED.equals(trigger)) {
@@ -77,7 +94,14 @@ public final class AnalysisEnvelopeValidator {
          issues.add(ValidationIssue.of("formal.runId.missing",
             "a formal_run analysis must be bound to the exact formal run"));
       }
-      if (AnalysisEnvelope.TRIGGER_USER_SUPPLIED.equals(trigger)) {
+      if (envelope.workflow() == AnalysisKind.PROMPT
+         && !AnalysisEnvelope.TRIGGER_USER_SUPPLIED.equals(trigger)) {
+         issues.add(ValidationIssue.of("prompt.trigger.invalid",
+            "a Prompt analysis must use triggerOrigin=user_supplied"));
+      }
+      boolean promptMainFlow = allowPromptApprovalRefs
+         && envelope.workflow() == AnalysisKind.PROMPT;
+      if (AnalysisEnvelope.TRIGGER_USER_SUPPLIED.equals(trigger) && !promptMainFlow) {
          if (envelope.requirementApprovalRef() != null) {
             issues.add(ValidationIssue.of("standalone.approvalRef.unexpected",
                "a standalone analysis must not invent a requirements approval reference"));
@@ -93,6 +117,16 @@ public final class AnalysisEnvelopeValidator {
          if (!envelope.caseIds().isEmpty()) {
             issues.add(ValidationIssue.of("standalone.caseIds.unexpected",
                "a standalone analysis must not invent case association"));
+         }
+      }
+      if (promptMainFlow) {
+         if (envelope.runId() != null) {
+            issues.add(ValidationIssue.of("prompt.runId.unexpected",
+               "a Prompt main-flow report must not invent a formal run reference"));
+         }
+         if (!envelope.caseIds().isEmpty()) {
+            issues.add(ValidationIssue.of("prompt.caseIds.unexpected",
+               "a Prompt main-flow report must not invent business case association"));
          }
       }
       if (!AnalysisEnvelope.VERIFICATION_STATUSES.contains(envelope.verificationStatus())) {

@@ -13,8 +13,14 @@ import io.karatelabs.ext.testflow.analysis.ReviewRecord;
 import io.karatelabs.ext.testflow.analysis.ReviewRequest;
 import io.karatelabs.ext.testflow.analysis.prompt.FreshContextRunner;
 import io.karatelabs.ext.testflow.analysis.prompt.HarnessFreshContextRunner;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptReviewRecord;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptReviewRequest;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptReviewService;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptReviewStatus;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptTestOptions;
 import io.karatelabs.ext.testflow.analysis.prompt.PromptTestRequest;
 import io.karatelabs.ext.testflow.analysis.prompt.PromptTestService;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptTestStatus;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionImport;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionLink;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionScopeImporter;
@@ -24,7 +30,6 @@ import io.karatelabs.ext.testflow.clarification.ResolutionService;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalRequiredException;
 import io.karatelabs.ext.testflow.core.ApprovalService;
-import io.karatelabs.ext.testflow.core.ApprovalDigest;
 import io.karatelabs.ext.testflow.core.ArtifactLimits;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
@@ -107,6 +112,7 @@ public final class TestFlowService {
    private final AuxiliaryAnalysisService analysisService;
    private final AnalysisReviewService analysisReviews;
    private final PromptTestService promptTests;
+   private final PromptReviewService promptReviews;
    private final io.karatelabs.ext.testflow.automation.web.WebAuthoringService webAuthoring;
 
    public TestFlowService(Path projectRoot) {
@@ -151,6 +157,7 @@ public final class TestFlowService {
       this.analysisReviews = new AnalysisReviewService(projectRoot);
       this.promptTests = new PromptTestService(absolute, promptRunner == null
          ? new HarnessFreshContextRunner() : promptRunner);
+      this.promptReviews = new PromptReviewService(absolute);
       this.webAuthoring = sessions == null
          ? new io.karatelabs.ext.testflow.automation.web.WebAuthoringService(absolute)
          : new io.karatelabs.ext.testflow.automation.web.WebAuthoringService(absolute, sessions);
@@ -217,6 +224,33 @@ public final class TestFlowService {
     */
    public AnalysisReport promptTest(PromptTestRequest request) {
       return promptTests.test(request);
+   }
+
+   /**
+    * Production Prompt-test route: all prompt/version/goals/samples and approval identities are
+    * derived from the exact current R/T approvals; only bounded T-scope values may be supplied and
+    * a mismatch blocks before any run.
+    */
+   public AnalysisReport promptTest(String flowId, PromptTestOptions options) {
+      validateFlowId(flowId);
+      return promptTests.test(flowId, options);
+   }
+
+   /** Read-only pointer/partial/error status for the latest controlled Prompt attempt. */
+   public PromptTestStatus promptTestStatus(String flowId) {
+      validateFlowId(flowId);
+      return promptTests.status(flowId);
+   }
+
+   /** External immutable confirmation of one persisted main-flow Prompt report. */
+   public PromptReviewRecord confirmPrompt(PromptReviewRequest request) {
+      return promptReviews.confirm(request);
+   }
+
+   /** Read-only Prompt review/confirmation status; malformed/stale sidecars read as unreviewed. */
+   public PromptReviewStatus promptReviewStatus(String flowId) {
+      validateFlowId(flowId);
+      return promptReviews.status(flowId);
    }
 
    /**
@@ -351,7 +385,7 @@ public final class TestFlowService {
       }
       String digest = null;
       try {
-         digest = ApprovalDigest.requirements(workspace).digest();
+         digest = approvals.currentRequirementsDigestReadOnly(workspace);
       } catch (RuntimeException e) {
          // The definition is incomplete while intake/clarification is still waiting.
       }
@@ -1419,7 +1453,7 @@ public final class TestFlowService {
          }
       }
       try {
-         blockers.addAll(ApprovalDigest.requirements(workspace).blockers());
+         blockers.addAll(approvals.currentRequirementsBlockersReadOnly(workspace));
       } catch (RuntimeException e) {
          if (flow.state() == TestFlowState.AWAITING_REQUIREMENTS_APPROVAL) {
             blockers.add(Files.isRegularFile(reportPath)

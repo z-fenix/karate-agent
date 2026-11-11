@@ -17,8 +17,16 @@ public record ApprovalRequest(
    String expectedDigest,
    List<String> acceptedRiskIds,
    List<String> acceptedExclusionIds,
-   String comments
+   String comments,
+   PromptRequirementScope promptScope
 ) {
+
+   /** Backward-compatible R request without an optional Prompt scope. */
+   public ApprovalRequest(String actor, String origin, String expectedDigest,
+                          List<String> acceptedRiskIds, List<String> acceptedExclusionIds,
+                          String comments) {
+      this(actor, origin, expectedDigest, acceptedRiskIds, acceptedExclusionIds, comments, null);
+   }
 
    public ApprovalRequest {
       acceptedRiskIds = copyIds(acceptedRiskIds, "acceptedRiskIds");
@@ -28,11 +36,17 @@ public record ApprovalRequest(
 
    public ApprovalRequest withExpectedDigest(String digest) {
       return new ApprovalRequest(actor, origin, digest, acceptedRiskIds, acceptedExclusionIds,
-         comments);
+         comments, promptScope);
    }
 
    public ApprovalRequest withAcceptances(List<String> riskIds, List<String> exclusionIds) {
-      return new ApprovalRequest(actor, origin, expectedDigest, riskIds, exclusionIds, comments);
+      return new ApprovalRequest(actor, origin, expectedDigest, riskIds, exclusionIds, comments,
+         promptScope);
+   }
+
+   public ApprovalRequest withPromptScope(PromptRequirementScope scope) {
+      return new ApprovalRequest(actor, origin, expectedDigest, acceptedRiskIds,
+         acceptedExclusionIds, comments, scope);
    }
 
    private static List<String> copyIds(List<String> ids, String name) {

@@ -3,7 +3,6 @@ package io.karatelabs.ext.testflow.analysis.prompt;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -119,11 +118,8 @@ public record PromptGoalAssessment(Map<String, String> answers) {
    /** Normalized answer map used for exact R-approval comparison. */
    public Map<String, String> normalizedAnswers() {
       Map<String, String> normalized = new LinkedHashMap<>();
-      Set<String> seen = new LinkedHashSet<>();
       for (String goal : REQUIRED_GOALS) {
-         if (seen.add(goal)) {
-            normalized.put(goal, answers.getOrDefault(goal, ""));
-         }
+         normalized.put(goal, answers.getOrDefault(goal, ""));
       }
       return normalized;
    }

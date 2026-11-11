@@ -5,6 +5,8 @@ import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.TestFlowService;
 import io.karatelabs.ext.testflow.analysis.AnalysisFixtures;
 import io.karatelabs.ext.testflow.analysis.AnalysisReport;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptFixtures;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptTestRequest;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionFixtures;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
 import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
@@ -960,6 +962,77 @@ public class TestFlowCommandTest {
       } catch (IOException e) {
          throw new UncheckedIOException(e);
       }
+   }
+
+   @Test
+   public void promptTestAndPromptReviewReachTheProductionServiceRoutes() throws Exception {
+      PromptFixtures.install(root);
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request,
+         io.karatelabs.ext.testflow.core.TestFlowState.STATIC_VERIFYING);
+      TestFlowService service = new TestFlowService(root,
+         new PromptFixtures.ScriptedRunner());
+
+      TestFlowCommand command = new TestFlowCommand();
+      command.root = root.toString();
+      command.out = new PrintStream(out, true, StandardCharsets.UTF_8);
+      command.err = new PrintStream(err, true, StandardCharsets.UTF_8);
+      command.env = name -> null;
+      command.serviceFactory = path -> service;
+      command.operation = "prompt-test";
+      command.flowId = PromptFixtures.MAIN_FLOW_ID;
+
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      Map<String, Object> tested = json(out);
+      assertEquals("prompt", tested.get("workflow"));
+      assertEquals("COMPLETE", tested.get("status"));
+      String analysisId = (String) tested.get("analysisId");
+      String digest = (String) tested.get("reportDigest");
+      assertNotNull(analysisId);
+      assertNotNull(digest);
+
+      out.reset();
+      TestFlowCommand review = new TestFlowCommand();
+      review.root = root.toString();
+      review.out = new PrintStream(out, true, StandardCharsets.UTF_8);
+      review.err = new PrintStream(err, true, StandardCharsets.UTF_8);
+      review.env = name -> null;
+      review.serviceFactory = path -> service;
+      review.operation = "prompt-review";
+      review.flowId = PromptFixtures.MAIN_FLOW_ID;
+      review.analysisId = analysisId;
+      review.expectedReportDigest = digest;
+      review.reviewer = "reviewer-cli";
+      review.comments = "CLI human confirmation";
+      review.conclusion = "通过";
+      assertEquals(TestFlowCommand.EXIT_OK, review.run());
+      assertEquals("confirmed", json(out).get("reviewStatus"));
+
+      out.reset();
+      TestFlowCommand status = new TestFlowCommand();
+      status.root = root.toString();
+      status.out = new PrintStream(out, true, StandardCharsets.UTF_8);
+      status.err = new PrintStream(err, true, StandardCharsets.UTF_8);
+      status.env = name -> null;
+      status.serviceFactory = path -> service;
+      status.operation = "prompt-review-status";
+      status.flowId = PromptFixtures.MAIN_FLOW_ID;
+      assertEquals(TestFlowCommand.EXIT_OK, status.run());
+      assertEquals("confirmed", json(out).get("reviewStatus"));
+      assertEquals("通过", json(out).get("confirmedConclusion"));
+
+      out.reset();
+      TestFlowCommand blocked = new TestFlowCommand();
+      blocked.root = root.toString();
+      blocked.out = new PrintStream(out, true, StandardCharsets.UTF_8);
+      blocked.err = new PrintStream(err, true, StandardCharsets.UTF_8);
+      blocked.env = name -> null;
+      blocked.serviceFactory = path -> service;
+      blocked.operation = "prompt-test";
+      blocked.flowId = PromptFixtures.MAIN_FLOW_ID;
+      blocked.promptProvider = "other-provider";
+      assertEquals(TestFlowCommand.EXIT_BLOCKED, blocked.run());
+      assertEquals("BLOCKED", json(out).get("status"));
    }
 
    private static Map<String, Object> json(ByteArrayOutputStream stream) {

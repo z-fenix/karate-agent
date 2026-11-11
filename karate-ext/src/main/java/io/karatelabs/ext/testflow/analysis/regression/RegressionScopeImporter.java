@@ -393,7 +393,7 @@ public final class RegressionScopeImporter {
       }
       String current;
       try {
-         current = ApprovalDigest.requirements(workspace).digest();
+         current = approvals.currentRequirementsDigestReadOnly(workspace);
       } catch (RuntimeException e) {
          throw new IllegalStateException(
             "the current requirements definition cannot be verified at R: "

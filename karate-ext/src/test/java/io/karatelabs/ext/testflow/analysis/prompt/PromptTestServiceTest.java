@@ -8,7 +8,11 @@ import io.karatelabs.ext.testflow.analysis.AnalysisReport;
 import io.karatelabs.ext.testflow.analysis.AnalysisRequest;
 import io.karatelabs.ext.testflow.analysis.AnalysisResult;
 import io.karatelabs.ext.testflow.analysis.AuxiliaryAnalysisService;
+import io.karatelabs.ext.testflow.core.ApprovalRecord;
+import io.karatelabs.ext.testflow.core.ApprovalService;
+import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.TestFlowState;
+import io.karatelabs.ext.testflow.core.Workspace;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,6 +26,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -49,7 +54,7 @@ public class PromptTestServiceTest {
    @Test
    public void twoUnansweredGoalItemsStopBeforeAnyRun() {
       PromptTestRequest request = PromptFixtures.twoUnknownGoals();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
 
       AnalysisReport report = PromptFixtures.service(runner).test(request);
@@ -65,7 +70,7 @@ public class PromptTestServiceTest {
    @Test
    public void missingPromptMeansNoCompleteTestAndNoRun() {
       PromptTestRequest request = PromptFixtures.missingPrompt();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
 
       AnalysisReport report = PromptFixtures.service(runner).test(request);
@@ -79,7 +84,7 @@ public class PromptTestServiceTest {
    @Test
    public void missingRequiredSamplesMeanNoCompleteTestAndNoRun() {
       PromptTestRequest request = PromptFixtures.missingRequiredSamples();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
 
       AnalysisReport report = PromptFixtures.service(runner).test(request);
@@ -93,13 +98,14 @@ public class PromptTestServiceTest {
    @Test
    public void copiedRunsFailAndTheMainFlowIsRestored() {
       PromptTestRequest request = PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      final PromptTestRequest approved = request;
       AtomicInteger counter = new AtomicInteger();
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner(Map.of(),
          req -> PromptFixtures.recordWithSameContext(req, counter.incrementAndGet()));
 
       FreshContextException error = assertThrows(FreshContextException.class,
-         () -> PromptFixtures.service(runner).test(request));
+         () -> PromptFixtures.service(runner).test(approved));
 
       assertEquals(FreshContextException.Kind.COPIED_CONTEXT, error.kind());
       assertEquals(TestFlowState.STATIC_VERIFYING, PromptFixtures.mainFlowState());
@@ -108,7 +114,7 @@ public class PromptTestServiceTest {
    @Test
    public void threeIndependentFreshContextsProduceAStableCompleteReport() throws Exception {
       PromptTestRequest request = PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
 
       AnalysisReport report = PromptFixtures.service(runner).test(request);
@@ -157,7 +163,7 @@ public class PromptTestServiceTest {
    @Test
    public void stabilityComparesCoreFieldsRiskAndStructureNotIdenticalProse() {
       PromptTestRequest request = PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       AtomicInteger counter = new AtomicInteger();
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner(Map.of(),
          req -> PromptFixtures.recordWithProseOnlyDifference(req, counter.incrementAndGet()));
@@ -178,7 +184,7 @@ public class PromptTestServiceTest {
    @Test
    public void missingCoverageDimensionCannotProduceACompletePass() {
       PromptTestRequest request = PromptFixtures.withoutHallucinationDimension();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
 
       AnalysisReport report = PromptFixtures.service(runner).test(request);
@@ -193,7 +199,7 @@ public class PromptTestServiceTest {
    @Test
    public void unapprovedProviderModelRunCountOrBudgetIsRejectedBeforeAnyRun() {
       PromptTestRequest approved = PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(approved, TestFlowState.STATIC_VERIFYING);
+      approved = PromptFixtures.installApprovedMainFlow(approved, TestFlowState.STATIC_VERIFYING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
 
       assertEquals("BLOCKED",
@@ -212,13 +218,14 @@ public class PromptTestServiceTest {
    @Test
    public void runnerReturningAnUnapprovedModelFailsBeforeSemanticEvaluation() {
       PromptTestRequest request = PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      final PromptTestRequest approved = request;
       AtomicInteger counter = new AtomicInteger();
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner(Map.of(),
          req -> PromptFixtures.recordWithUnapprovedModel(req, counter.incrementAndGet()));
 
       FreshContextException error = assertThrows(FreshContextException.class,
-         () -> PromptFixtures.service(runner).test(request));
+         () -> PromptFixtures.service(runner).test(approved));
 
       assertEquals(FreshContextException.Kind.UNAPPROVED_CONFIG, error.kind());
       assertEquals(TestFlowState.STATIC_VERIFYING, PromptFixtures.mainFlowState());
@@ -237,7 +244,7 @@ public class PromptTestServiceTest {
    @Test
    public void unsupportedIndependentFreshContextsWriteNotRunWithoutFabricatedRecords() {
       PromptTestRequest request = PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner().withUnavailable();
 
       AnalysisReport report = PromptFixtures.service(runner).test(request);
@@ -253,7 +260,7 @@ public class PromptTestServiceTest {
    @Test
    public void aRunnerThatSignalsUnsupportedOnFirstRunAlsoProducesNotRun() {
       PromptTestRequest request = PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner(Map.of(), req -> {
          throw FreshContextException.unsupported("no controlled harness");
       });
@@ -268,7 +275,7 @@ public class PromptTestServiceTest {
    @Test
    public void v2DraftNeverOverwritesV1() throws Exception {
       PromptTestRequest request = PromptFixtures.withDraft("draft one", "v2");
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
 
       AnalysisReport first = PromptFixtures.service(runner).test(request);
@@ -287,7 +294,10 @@ public class PromptTestServiceTest {
       assertEquals(v1Before, Files.readString(v1, StandardCharsets.UTF_8));
       assertEquals("draft one", Files.readString(draft, StandardCharsets.UTF_8));
       assertEquals("analyses/prompt-test/prompt-v1.md", rerun.prompt().v1Path());
-      assertEquals("analyses/prompt-test/prompt-v2-draft.md", rerun.prompt().v2DraftPath());
+      assertTrue(rerun.prompt().v2DraftPath().startsWith(
+         "analyses/prompt-test/prompt-v2-draft-"));
+      assertTrue(Files.isRegularFile(Path.of(root.toString()).resolve("test-flows")
+         .resolve(PromptFixtures.MAIN_FLOW_ID).resolve(rerun.prompt().v2DraftPath())));
       assertEquals("analyses/prompt-test/prompt-v1.md", first.prompt().v1Path());
    }
 
@@ -333,7 +343,7 @@ public class PromptTestServiceTest {
    @Test
    public void onlyTheTestFlowServiceRouteEntersPromptTestingAndRestoresTheSavedState() {
       PromptTestRequest request = PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       List<TestFlowState> states = new ArrayList<>();
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner(Map.of(), req -> {
          states.add(PromptFixtures.mainFlowState());
@@ -352,7 +362,7 @@ public class PromptTestServiceTest {
    @Test
    public void diagnosisBranchReturnsToReportingInsteadOfAnIllegalDiagnosingState() {
       PromptTestRequest request = PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.DIAGNOSING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.DIAGNOSING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
 
       AnalysisReport report = new TestFlowService(root, runner).promptTest(request);
@@ -364,7 +374,7 @@ public class PromptTestServiceTest {
    @Test
    public void promptResultsNeverChangeApprovalsBusinessResultsOrCreateProductBugs() {
       PromptTestRequest request = PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       String requirementsBefore = PromptFixtures.readApprovalBytes("requirements",
          PromptFixtures.REQUIREMENT_APPROVAL_ID);
       String casesBefore = PromptFixtures.readApprovalBytes("cases",
@@ -392,7 +402,7 @@ public class PromptTestServiceTest {
    @Test
    public void oneUnansweredGoalPreventsPassButDoesNotBlockRuns() {
       PromptTestRequest request = PromptFixtures.withOneUnknownGoal();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
 
       AnalysisReport report = PromptFixtures.service(runner).test(request);
@@ -407,7 +417,7 @@ public class PromptTestServiceTest {
    @Test
    public void exactRAndTApprovalMismatchBlocksBeforeAnyRun() {
       PromptTestRequest approved = PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(approved, TestFlowState.STATIC_VERIFYING);
+      approved = PromptFixtures.installApprovedMainFlow(approved, TestFlowState.STATIC_VERIFYING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
 
       assertEquals("BLOCKED", PromptFixtures.service(runner)
@@ -422,7 +432,7 @@ public class PromptTestServiceTest {
    @Test
    public void noCompletePassWhenTheApprovedRunCountIsBelowThree() {
       PromptTestRequest request = PromptFixtures.withRuns(2);
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
 
       AnalysisReport report = PromptFixtures.service(runner).test(request);
@@ -433,17 +443,331 @@ public class PromptTestServiceTest {
       assertEquals("INCOMPLETE", report.status());
     }
 
+   @Test
+   public void productionRouteDerivesTheExactScopeAndCompletes() {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
+
+      AnalysisReport report = PromptFixtures.service(runner)
+         .test(request.flowId(), PromptTestOptions.none());
+
+      assertEquals("COMPLETE", report.status());
+      assertEquals(9, report.prompt().runs().size());
+      assertEquals(PromptFixtures.REQUIREMENT_APPROVAL_ID,
+         report.envelope().requirementApprovalRef());
+      assertEquals(PromptFixtures.TEST_APPROVAL_ID, report.envelope().testApprovalRef());
+   }
+
+   @Test
+   public void missingProductionPromptScopeBlocksBeforeAnyRun() {
+      String flowId = PromptFixtures.installApprovedMainFlowWithoutPromptScope(
+         TestFlowState.STATIC_VERIFYING);
+      PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
+
+      AnalysisReport report = PromptFixtures.service(runner)
+         .test(flowId, PromptTestOptions.none());
+
+      assertEquals("BLOCKED", report.status());
+      assertEquals(0, runner.invocations().size());
+      assertNull(report.prompt().approvedProvider());
+      assertNull(report.prompt().approvedRuns());
+      assertNull(report.prompt().approvedBudget());
+   }
+
+   @Test
+   public void productionApprovalSnapshotsUseTheNestedRBindingAndDigestBoundScope()
+      throws Exception {
+      PromptTestRequest request = PromptFixtures.request();
+      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      ApprovalService approvals = new ApprovalService(PromptFixtures.projectRoot());
+      ApprovalRecord requirements = approvals.requirementsApproval(PromptFixtures.MAIN_FLOW_ID);
+      ApprovalRecord tests = approvals.casesApproval(PromptFixtures.MAIN_FLOW_ID);
+      Workspace workspace = Workspace.open(PromptFixtures.projectRoot(),
+         PromptFixtures.MAIN_FLOW_ID);
+
+      Map<String, Object> requirementSnapshot = parse(workspace.resolve(
+         requirements.snapshot().path()));
+      Map<String, Object> testSnapshot = parse(workspace.resolve(tests.snapshot().path()));
+      assertNotNull(requirementSnapshot.get("promptScope"));
+      Map<?, ?> binding = (Map<?, ?>) testSnapshot.get("requirementsApproval");
+      assertNotNull("production T must use the nested requirementsApproval shape", binding);
+      assertEquals(requirements.approvalId(), binding.get("approvalId"));
+      assertEquals(requirements.digest(), binding.get("digest"));
+      assertNotNull(testSnapshot.get("promptScope"));
+      assertFalse(testSnapshot.containsKey("requirementsApprovalId"));
+      assertFalse(testSnapshot.containsKey("promptTesting"));
+      assertFalse(requirementSnapshot.containsKey("promptTesting"));
+   }
+
+   @Test
+   public void aggregateBudgetIsPreflightedExactAndMappedToBudgetExceeded() {
+      PromptTestRequest exact = PromptFixtures.withBudget(2700);
+      exact = PromptFixtures.installApprovedMainFlow(exact, TestFlowState.STATIC_VERIFYING);
+      AtomicInteger exactCounter = new AtomicInteger();
+      PromptFixtures.ScriptedRunner exactRunner = new PromptFixtures.ScriptedRunner(Map.of(),
+         req -> PromptFixtures.recordWithBudget(req, exactCounter.incrementAndGet(), 300));
+      AnalysisReport report = PromptFixtures.service(exactRunner).test(exact);
+      assertEquals("COMPLETE", report.status());
+      assertEquals(9, report.prompt().runs().size());
+
+      Path overrunRoot = newFolder("budget-overrun");
+      PromptFixtures.install(overrunRoot);
+      PromptTestRequest overrun = PromptFixtures.withBudget(900);
+      overrun = PromptFixtures.installApprovedMainFlow(overrun,
+         TestFlowState.STATIC_VERIFYING);
+      AtomicInteger overCounter = new AtomicInteger();
+      PromptFixtures.ScriptedRunner overRunner = new PromptFixtures.ScriptedRunner(Map.of(),
+         req -> PromptFixtures.recordWithBudget(req, overCounter.incrementAndGet(), 500));
+      PromptTestRequest overrunRequest = overrun;
+      FreshContextException error = assertThrows(FreshContextException.class,
+         () -> PromptFixtures.service(overRunner).test(overrunRequest));
+      assertEquals(FreshContextException.Kind.BUDGET_EXCEEDED, error.kind());
+      assertTrue(overCounter.get() >= 2);
+      assertEquals(400L, overRunner.invocations().get(1).budget());
+      assertEquals(TestFlowState.STATIC_VERIFYING, PromptFixtures.mainFlowState());
+      Map<?, ?> partial = (Map<?, ?>) PromptFixtures.flowData().get("promptTestPartial");
+      assertNotNull(partial);
+      assertEquals(1, ((List<?>) partial.get("runIds")).size());
+      PromptTestStatus partialStatus = PromptFixtures.service(
+         new PromptFixtures.ScriptedRunner()).status(PromptFixtures.MAIN_FLOW_ID);
+      assertNotNull(partialStatus.partial());
+      assertEquals(1, partialStatus.partial().get("runIds") instanceof List<?> list ? list.size()
+         : 0);
+
+      Path zeroRoot = newFolder("budget-zero");
+      PromptFixtures.install(zeroRoot);
+      PromptTestRequest zero = PromptFixtures.withBudget(0);
+      zero = PromptFixtures.installApprovedMainFlow(zero, TestFlowState.STATIC_VERIFYING);
+      PromptFixtures.ScriptedRunner zeroRunner = new PromptFixtures.ScriptedRunner();
+      AnalysisReport zeroReport = PromptFixtures.service(zeroRunner).test(zero);
+      assertEquals("BLOCKED", zeroReport.status());
+      assertEquals(0, zeroRunner.invocations().size());
+      assertTrue(zeroReport.prompt().issues().stream()
+         .anyMatch(issue -> "PROMPT-BUDGET-INVALID".equals(issue.id())));
+   }
+
+   @Test
+   public void aLaterBlockedRequestNeverOverwritesThePriorCompleteReport() throws Exception {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
+      AnalysisReport complete = PromptFixtures.service(runner).test(request);
+      Workspace workspace = Workspace.open(PromptFixtures.projectRoot(),
+         PromptFixtures.MAIN_FLOW_ID);
+      Path completeJson = workspace.resolve(complete.jsonPath());
+      byte[] before = Files.readAllBytes(completeJson);
+
+      AnalysisReport blocked = PromptFixtures.service(runner)
+         .test(PromptFixtures.withProvider("other-provider"));
+
+      assertEquals("BLOCKED", blocked.status());
+      assertNotEquals(complete.analysisId(), blocked.analysisId());
+      assertTrue(Files.isRegularFile(completeJson));
+      assertArrayEquals(before, Files.readAllBytes(completeJson));
+      assertTrue(Files.isRegularFile(workspace.resolve(blocked.jsonPath())));
+      Map<?, ?> pointer = (Map<?, ?>) PromptFixtures.flowData().get("promptTest");
+      assertEquals(blocked.analysisId(), pointer.get("analysisId"));
+      assertEquals(blocked.reportDigest(), pointer.get("reportDigest"));
+   }
+
+   @Test
+   public void partialRunsAreDisclosedWhenALaterRunIsUnsupported() {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      AtomicInteger counter = new AtomicInteger();
+      PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner(Map.of(), req -> {
+         int value = counter.incrementAndGet();
+         if (value > 2) {
+            throw FreshContextException.unsupported("later run unavailable");
+         }
+         return PromptFixtures.defaultRecord(req, value);
+      });
+
+      AnalysisReport report = PromptFixtures.service(runner).test(request);
+
+      assertEquals("NOT_RUN", report.status());
+      assertEquals(2, report.prompt().runs().size());
+      assertTrue(report.prompt().issues().stream()
+         .anyMatch(issue -> "PROMPT-NOT-RUN-PARTIAL".equals(issue.id())));
+      for (PromptRunRecord record : report.prompt().runs()) {
+         assertTrue(PromptFixtures.runFileExists(record.runId()));
+      }
+      assertEquals(TestFlowState.STATIC_VERIFYING, PromptFixtures.mainFlowState());
+   }
+
+   @Test
+   public void staleCanonicalCasesBlockATPromptBeforeAnyRun() throws Exception {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      Workspace workspace = Workspace.open(PromptFixtures.projectRoot(),
+         PromptFixtures.MAIN_FLOW_ID);
+      Path canonical = workspace.resolve("design/canonical-cases.json");
+      Map<String, Object> document = parse(canonical);
+      List<?> cases = (List<?>) document.get("cases");
+      @SuppressWarnings("unchecked")
+      Map<String, Object> first = (Map<String, Object>) cases.get(0);
+      first.put("title", String.valueOf(first.get("title")) + " changed after T");
+      Files.writeString(canonical, Json.of(document).toStringPretty(),
+         StandardCharsets.UTF_8);
+      PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
+
+      AnalysisReport report = PromptFixtures.service(runner).test(request);
+
+      assertEquals("BLOCKED", report.status());
+      assertEquals(0, runner.invocations().size());
+   }
+
+   @Test
+   public void staleRequirementsDefinitionBlocksBeforeAnyRun() {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      ApprovalFixtures.changeAcceptedRequirementText();
+      PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
+
+      AnalysisReport report = PromptFixtures.service(runner).test(request);
+
+      assertEquals("BLOCKED", report.status());
+      assertEquals(0, runner.invocations().size());
+      assertTrue(report.prompt().issues().stream()
+         .anyMatch(issue -> "PROMPT-APPROVAL-STALE".equals(issue.id())));
+   }
+
+   @Test
+   public void versionArchiveIsContentBoundAndSameSlugNeverCollidesSilently() {
+      PromptTestRequest request = PromptFixtures.request();
+      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      Workspace workspace = Workspace.open(PromptFixtures.projectRoot(),
+         PromptFixtures.MAIN_FLOW_ID);
+
+      String first = PromptTestService.archivePrompt(workspace, "prompt A", "1");
+      String second = PromptTestService.archivePrompt(workspace, "prompt B", "v1");
+
+      assertNotEquals(first, second);
+      assertEquals("prompt A", PromptFixtures.read(workspace.resolve(first)));
+      assertEquals("prompt B", PromptFixtures.read(workspace.resolve(second)));
+   }
+
+   @Test
+   public void promptScopesAreCoveredByTheProductionRAndTDefinitionDigests() throws Exception {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      Workspace workspace = Workspace.open(PromptFixtures.projectRoot(),
+         PromptFixtures.MAIN_FLOW_ID);
+      ApprovalService approvals = new ApprovalService(PromptFixtures.projectRoot());
+      ApprovalRecord requirements = approvals.requirementsApproval(PromptFixtures.MAIN_FLOW_ID);
+
+      io.karatelabs.ext.testflow.core.PromptRequirementScope requirementScope =
+         new io.karatelabs.ext.testflow.core.PromptRequirementScope(request.prompt(),
+            request.promptVersion(), request.goals().normalizedAnswers(), List.of());
+      assertNotEquals(io.karatelabs.ext.testflow.core.ApprovalDigest
+            .requirements(workspace).digest(),
+         io.karatelabs.ext.testflow.core.ApprovalDigest
+            .requirements(workspace, requirementScope).digest());
+      assertEquals(requirements.digest(),
+         approvals.currentRequirementsDigest(PromptFixtures.MAIN_FLOW_ID));
+
+      io.karatelabs.ext.testflow.core.PromptTestScope testScope =
+         new io.karatelabs.ext.testflow.core.PromptTestScope(request.sampleMatrix(),
+            request.provider(), request.model(), request.independentRuns(), request.budget());
+      List<String> selected = io.karatelabs.ext.testflow.core.ApprovalFixtures
+         .selectedFormalIds(workspace);
+      io.karatelabs.ext.testflow.core.CaseApprovalRequest.ExecutionPolicy policy =
+         io.karatelabs.ext.testflow.core.ApprovalFixtures.validPolicy();
+      assertNotEquals(approvals.currentCasesDigest(PromptFixtures.MAIN_FLOW_ID, selected,
+            policy, null),
+         approvals.currentCasesDigest(PromptFixtures.MAIN_FLOW_ID, selected, policy,
+            testScope));
+   }
+
+   @Test
+   public void promptMainFlowEnvelopeAllowsExactApprovalsWhileStandaloneStaysStrict() {
+      io.karatelabs.ext.testflow.analysis.AnalysisEnvelope main =
+         new io.karatelabs.ext.testflow.analysis.AnalysisEnvelope(
+            io.karatelabs.ext.testflow.analysis.AnalysisKind.PROMPT, "1.0", "req-1", "case-1",
+            null, List.of(), "staging", "2.1.0",
+            io.karatelabs.ext.testflow.analysis.AnalysisEnvelope.TRIGGER_USER_SUPPLIED,
+            List.of(),
+            io.karatelabs.ext.testflow.analysis.AnalysisEnvelope.VERIFICATION_INSUFFICIENT,
+            List.of(),
+            io.karatelabs.ext.testflow.analysis.AnalysisEnvelope.REVIEW_UNREVIEWED, null);
+      io.karatelabs.ext.testflow.analysis.AnalysisEnvelopeValidator validator =
+         new io.karatelabs.ext.testflow.analysis.AnalysisEnvelopeValidator();
+      assertEquals(List.of(), validator.validatePromptMainFlow(main));
+      assertFalse(validator.validate(main).isEmpty());
+
+      io.karatelabs.ext.testflow.analysis.AnalysisEnvelope standalone =
+         new io.karatelabs.ext.testflow.analysis.AnalysisEnvelope(
+            io.karatelabs.ext.testflow.analysis.AnalysisKind.PROMPT, "1.0", null, null, null,
+            List.of(), "staging", "2.1.0",
+            io.karatelabs.ext.testflow.analysis.AnalysisEnvelope.TRIGGER_USER_SUPPLIED,
+            List.of(),
+            io.karatelabs.ext.testflow.analysis.AnalysisEnvelope.VERIFICATION_INSUFFICIENT,
+            List.of(),
+            io.karatelabs.ext.testflow.analysis.AnalysisEnvelope.REVIEW_UNREVIEWED, null);
+      assertEquals(List.of(), validator.validate(standalone));
+
+      io.karatelabs.ext.testflow.analysis.AnalysisEnvelope wrongTrigger =
+         new io.karatelabs.ext.testflow.analysis.AnalysisEnvelope(
+            io.karatelabs.ext.testflow.analysis.AnalysisKind.PROMPT, "1.0", "req-1", "case-1",
+            "run-1", List.of(), "staging", "2.1.0",
+            io.karatelabs.ext.testflow.analysis.AnalysisEnvelope.TRIGGER_FORMAL_RUN,
+            List.of(),
+            io.karatelabs.ext.testflow.analysis.AnalysisEnvelope.VERIFICATION_INSUFFICIENT,
+            List.of(),
+            io.karatelabs.ext.testflow.analysis.AnalysisEnvelope.REVIEW_UNREVIEWED, null);
+      assertFalse(validator.validatePromptMainFlow(wrongTrigger).isEmpty());
+   }
+
+   @Test
+   public void aFailedRestoreMovesToFailedAndDisclosesTheError() throws Exception {
+      Path restoreRoot = newFolder("restore-failure");
+      io.karatelabs.ext.testflow.core.Workspace workspace =
+         io.karatelabs.ext.testflow.core.Workspace.create(restoreRoot,
+            "restore-fail-flow");
+      io.karatelabs.ext.testflow.core.FlowStore store =
+         new io.karatelabs.ext.testflow.core.FlowStore(workspace);
+      store.create(io.karatelabs.ext.testflow.core.TestFlowMode.REQUIREMENT_TO_AUTOMATION);
+
+      IllegalStateException error = assertThrows(IllegalStateException.class,
+         () -> PromptTestService.restoreStateOrFail(store,
+            TestFlowState.STATIC_VERIFYING, new RuntimeException("original failure")));
+
+      assertTrue(error.getMessage().contains("could not return"));
+      assertEquals(TestFlowState.FAILED, store.load().state());
+      Map<?, ?> disclosure = (Map<?, ?>) store.load().data().get("promptTestError");
+      assertNotNull(disclosure);
+      assertEquals("original failure", disclosure.get("message"));
+   }
+
+   private Path newFolder(String name) {
+      try {
+         return temp.newFolder(name + "-" + System.nanoTime()).toPath();
+      } catch (Exception e) {
+         throw new IllegalStateException(e);
+      }
+   }
+
+   private static Map<String, Object> parse(Path path) throws Exception {
+      Object parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
+      assertTrue(parsed instanceof Map<?, ?>);
+      @SuppressWarnings("unchecked")
+      Map<String, Object> map = (Map<String, Object>) parsed;
+      return map;
+   }
+
    private void assertRejectedWithoutReport(String name, ErrorCase errorCase) throws Exception {
       Path caseRoot = temp.newFolder(name + "-" + System.nanoTime()).toPath();
       PromptFixtures.install(caseRoot);
       PromptTestRequest request = PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      final PromptTestRequest approved = request;
       AtomicInteger counter = new AtomicInteger();
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner(Map.of(),
          req -> recordFor(errorCase, req, counter.incrementAndGet()));
 
       FreshContextException error = assertThrows(FreshContextException.class,
-         () -> PromptFixtures.service(runner).test(request));
+         () -> PromptFixtures.service(runner).test(approved));
 
       assertTrue(name + ": expected a rejection kind, got " + error.kind(),
          List.of(FreshContextException.Kind.INVALID_RECORD,
@@ -452,7 +776,7 @@ public class PromptTestServiceTest {
       assertEquals(TestFlowState.STATIC_VERIFYING, PromptFixtures.mainFlowState());
       assertFalse(Files.exists(caseRoot.resolve("test-flows")
          .resolve(PromptFixtures.MAIN_FLOW_ID)
-         .resolve("analyses/prompt-test/prompt-test-report.json")));
+         .resolve("analyses/prompt-test/reports")));
    }
 
    private static PromptRunRecord recordFor(ErrorCase errorCase, FreshContextRequest request,

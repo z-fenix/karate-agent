@@ -27,6 +27,11 @@
 
 ## 受控执行与运行记录
 
+生产 `HarnessFreshContextRunner` 在 T 批准的 prompt 后追加结构化评估协议：除正常回答外必须输出
+`CORE <field>=<value>`、`RISK=P0|P1|P2`、`CONTRADICTION=handled|unhandled`、
+`HALLUCINATION=restrained|unsafe`、`SUMMARY=...` 和 Markdown 标题。缺少/非法 marker 的输出记为
+`NOT_RUN`/不支持，不得误报 P0 `不通过`。
+
 每次真实运行必须保存独立记录，包含：
 
 - sample ID / run ID；

@@ -7,6 +7,7 @@ import io.karatelabs.ext.testflow.core.ApprovalRequiredException;
 import io.karatelabs.ext.testflow.core.ApprovalService;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.FlowStore;
+import io.karatelabs.ext.testflow.core.PromptRequirementScope;
 import io.karatelabs.ext.testflow.core.TestFlowSnapshot;
 import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.TestFlowStateMachine;
@@ -760,11 +761,20 @@ public final class DesignFixtures {
    private static ApprovalService approvals;
 
    public static void installCaseReview(Path root) {
-      installBase(root, false);
+      installBase(root, false, null);
+   }
+
+   /**
+    * Installs the complete real R/T design fixture with an optional Prompt scope included in the
+    * R definition digest. The flow remains at AWAITING_CASE_APPROVAL so the caller can approve T.
+    */
+   public static void installCaseReviewWithPromptScope(Path root,
+                                                        PromptRequirementScope promptScope) {
+      installBase(root, false, promptScope);
    }
 
    public static void installCaseReviewForReview(Path root) {
-      installBase(root, true);
+      installBase(root, true, null);
    }
 
    /**
@@ -814,15 +824,18 @@ public final class DesignFixtures {
       installDesignBindingAndData(approvals.requirementsApproval(FLOW_ID));
    }
 
-   private static void installBase(Path root, boolean reviewOnly) {
+   private static void installBase(Path root, boolean reviewOnly,
+                                   PromptRequirementScope promptScope) {
       ApprovalFixtures.install(root);
       projectRoot = root.toAbsolutePath().normalize();
       workspace = ApprovalFixtures.workspace();
       approvals = ApprovalFixtures.approvals();
       ApprovalRecord approval;
       try {
-         approval = approvals.approveRequirements(FLOW_ID,
-            ApprovalFixtures.validRWithDesignEvidence(generalDesignEvidence()));
+         approval = approvals.approveRequirements(FLOW_ID, promptScope == null
+            ? ApprovalFixtures.validRWithDesignEvidence(generalDesignEvidence())
+            : ApprovalFixtures.validRWithDesignEvidenceAndPromptScope(
+               generalDesignEvidence(), promptScope));
       } catch (Exception e) {
          throw new IllegalStateException("cannot install case review fixture", e);
       }

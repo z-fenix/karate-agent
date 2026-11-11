@@ -110,12 +110,36 @@ public final class ApprovalService {
       Workspace workspace = Workspace.open(projectRoot, flowId);
       FlowStore store = new FlowStore(workspace);
       try {
-         return store.withLock(() -> ApprovalDigest.requirements(workspace).digest());
+         return store.withLock(() ->
+            currentRequirementsDigest(workspace, requirementsApproval(flowId)));
       } catch (RuntimeException e) {
          throw e;
       } catch (Exception e) {
          throw new IllegalStateException("cannot compute requirements digest", e);
       }
+   }
+
+   private String currentRequirementsDigest(Workspace workspace, ApprovalRecord approval) {
+      return ApprovalDigest.requirements(workspace,
+         promptRequirementScope(workspace, approval)).digest();
+   }
+
+   /**
+    * Non-locking current R digest for callers that already hold the flow lock. It derives the
+    * optional Prompt scope from the currently persisted R approval so the digest remains exactly
+    * the digest the human approved.
+    */
+   public String currentRequirementsDigestReadOnly(Workspace workspace) {
+      Objects.requireNonNull(workspace, "workspace");
+      return currentRequirementsDigest(workspace,
+         requirementsApproval(workspace.flowId()));
+   }
+
+   /** Non-locking current R blockers including the persisted optional Prompt scope. */
+   public List<String> currentRequirementsBlockersReadOnly(Workspace workspace) {
+      Objects.requireNonNull(workspace, "workspace");
+      return ApprovalDigest.requirements(workspace,
+         promptRequirementScope(workspace, requirementsApproval(workspace.flowId()))).blockers();
    }
 
    /**
@@ -148,14 +172,25 @@ public final class ApprovalService {
    public String currentCasesDigest(String flowId, List<String> selectedCaseIds,
                                     CaseApprovalRequest.ExecutionPolicy executionPolicy)
       throws ApprovalRequiredException {
+      return currentCasesDigest(flowId, selectedCaseIds, executionPolicy, null);
+   }
+
+   /**
+    * Same preview including an optional Prompt-test scope so the external T approver can pin the
+    * exact matrix/provider/model/independent-run count/budget digest.
+    */
+   public String currentCasesDigest(String flowId, List<String> selectedCaseIds,
+                                    CaseApprovalRequest.ExecutionPolicy executionPolicy,
+                                    PromptTestScope promptScope)
+      throws ApprovalRequiredException {
       validateFlowId(flowId);
       Objects.requireNonNull(selectedCaseIds, "selectedCaseIds");
       Objects.requireNonNull(executionPolicy, "executionPolicy");
       Workspace workspace = Workspace.open(projectRoot, flowId);
       FlowStore store = new FlowStore(workspace);
       try {
-         return store.withLock(() -> buildTDefinition(workspace, selectedCaseIds, executionPolicy)
-            .digest());
+         return store.withLock(() -> buildTDefinition(workspace, selectedCaseIds,
+            executionPolicy, promptScope).digest());
       } catch (ApprovalRequiredException | IllegalArgumentException e) {
          throw e;
       } catch (RuntimeException e) {
@@ -313,7 +348,7 @@ public final class ApprovalService {
       }
       String currentRequirements;
       try {
-         currentRequirements = ApprovalDigest.requirements(workspace).digest();
+         currentRequirements = currentRequirementsDigest(workspace, requirements);
       } catch (RuntimeException e) {
          return false;
       }
@@ -324,7 +359,8 @@ public final class ApprovalService {
          List<String> selected = strings(record.get("selectedCaseIds"));
          CaseApprovalRequest.ExecutionPolicy policy =
             policyFromMap(asMap(record.get("executionPolicy")));
-         return buildTDefinition(workspace, selected, policy, true).digest()
+         return buildTDefinition(workspace, selected, policy,
+            PromptTestScope.fromMap(record.get("promptScope")), true).digest()
             .equals(approval.digest());
       } catch (ApprovalRequiredException | RuntimeException e) {
          return false;
@@ -372,7 +408,7 @@ public final class ApprovalService {
       validateAuthority(request);
 
       ClarificationReport report = loadReport(workspace);
-      ApprovalDigest digest = ApprovalDigest.requirements(workspace);
+      ApprovalDigest digest = ApprovalDigest.requirements(workspace, request.promptScope());
       if (request.expectedDigest() == null || request.expectedDigest().isBlank()) {
          throw new ApprovalRequiredException(
             "an explicit expected digest is required to approve requirements");
@@ -452,7 +488,7 @@ public final class ApprovalService {
       validateAuthority(request.actor(), request.origin());
 
       TDefinition definition = buildTDefinition(workspace, request.selectedCaseIds(),
-         request.executionPolicy());
+         request.executionPolicy(), request.promptScope());
       if (request.expectedDigest() == null || request.expectedDigest().isBlank()) {
          throw new ApprovalRequiredException(
             "an explicit expected T digest is required to approve cases");
@@ -491,6 +527,9 @@ public final class ApprovalService {
       record.put("selectedCaseIds", sorted(request.selectedCaseIds()));
       record.put("executionPolicy", policyMap(request.executionPolicy()));
       record.put("requirementsApprovalId", definition.requirementsApprovalId());
+      if (definition.promptScope() != null) {
+         record.put("promptScope", definition.promptScope().toMap());
+      }
       record.put("comments", request.comments());
       byte[] recordBytes = pretty(record);
       workspace.writeNew("approvals/cases-" + approvalId + ".json", recordBytes);
@@ -584,17 +623,29 @@ public final class ApprovalService {
       definition.put("caseRevisions", caseRevisionsDefinition(workspace));
       definition.put("selectedCaseIds", List.copyOf(new TreeSet<>(selected)));
       definition.put("executionPolicy", policyMap(policy));
+      PromptTestScope promptScope = PromptTestScope.fromMap(record.get("promptScope"));
+      if (promptScope != null) {
+         definition.put("promptScope", promptScope.toMap());
+      }
       return definition;
    }
 
    private TDefinition buildTDefinition(Workspace workspace, List<String> selectedCaseIds,
                                         CaseApprovalRequest.ExecutionPolicy policy)
       throws ApprovalRequiredException {
-      return buildTDefinition(workspace, selectedCaseIds, policy, false);
+      return buildTDefinition(workspace, selectedCaseIds, policy, null, false);
    }
 
    private TDefinition buildTDefinition(Workspace workspace, List<String> selectedCaseIds,
                                         CaseApprovalRequest.ExecutionPolicy policy,
+                                        PromptTestScope promptScope)
+      throws ApprovalRequiredException {
+      return buildTDefinition(workspace, selectedCaseIds, policy, promptScope, false);
+   }
+
+   private TDefinition buildTDefinition(Workspace workspace, List<String> selectedCaseIds,
+                                        CaseApprovalRequest.ExecutionPolicy policy,
+                                        PromptTestScope promptScope,
                                         boolean allowTerminal)
       throws ApprovalRequiredException {
       TestFlowSnapshot flow = new FlowStore(workspace).load();
@@ -611,7 +662,7 @@ public final class ApprovalService {
       }
       String currentRequirements;
       try {
-         currentRequirements = ApprovalDigest.requirements(workspace).digest();
+         currentRequirements = currentRequirementsDigest(workspace, requirements);
       } catch (RuntimeException e) {
          throw new ApprovalRequiredException(
             "the requirements definition is not available for case approval", e);
@@ -673,8 +724,12 @@ public final class ApprovalService {
       definition.put("caseRevisions", caseRevisionsDefinition(workspace));
       definition.put("selectedCaseIds", List.copyOf(new TreeSet<>(selected)));
       definition.put("executionPolicy", policyMap(policy));
+      if (promptScope != null) {
+         definition.put("promptScope", promptScope.toMap());
+      }
       String digest = Sha256.a(canonicalJson(definition));
-      return new TDefinition(digest, definition, cases, audit, requirements.approvalId());
+      return new TDefinition(digest, definition, cases, audit, requirements.approvalId(),
+         promptScope);
    }
 
    private boolean isCurrentCasesLocked(Workspace workspace, String flowId,
@@ -704,7 +759,7 @@ public final class ApprovalService {
       }
       String currentRequirements;
       try {
-         currentRequirements = ApprovalDigest.requirements(workspace).digest();
+         currentRequirements = currentRequirementsDigest(workspace, requirements);
       } catch (RuntimeException e) {
          return false;
       }
@@ -715,7 +770,8 @@ public final class ApprovalService {
          List<String> selected = strings(record.get("selectedCaseIds"));
          CaseApprovalRequest.ExecutionPolicy policy =
             policyFromMap(asMap(record.get("executionPolicy")));
-         return buildTDefinition(workspace, selected, policy).digest().equals(approval.digest());
+         return buildTDefinition(workspace, selected, policy,
+            PromptTestScope.fromMap(record.get("promptScope"))).digest().equals(approval.digest());
       } catch (ApprovalRequiredException | RuntimeException e) {
          return false;
       }
@@ -772,7 +828,8 @@ public final class ApprovalService {
          return false;
       }
       try {
-         return requirements.digest().equals(ApprovalDigest.requirements(workspace).digest());
+         return requirements.digest().equals(
+            currentRequirementsDigest(workspace, requirements));
       } catch (RuntimeException e) {
          return false;
       }
@@ -1160,7 +1217,7 @@ public final class ApprovalService {
 
    private record TDefinition(String digest, Map<String, Object> definition,
                               List<CanonicalCase> cases, CaseAudit audit,
-                              String requirementsApprovalId) {
+                              String requirementsApprovalId, PromptTestScope promptScope) {
    }
 
    private void validateGate(Workspace workspace, ApprovalRequest request, ApprovalDigest digest,
@@ -1300,7 +1357,7 @@ public final class ApprovalService {
       }
       String current;
       try {
-         current = ApprovalDigest.requirements(workspace).digest();
+         current = currentRequirementsDigest(workspace, approval);
       } catch (RuntimeException e) {
          invalidate(workspace, store, approval.approvalId());
          return false;
@@ -1310,6 +1367,24 @@ public final class ApprovalService {
          return false;
       }
       return true;
+   }
+
+   private PromptRequirementScope promptRequirementScope(Workspace workspace,
+                                                         ApprovalRecord approval) {
+      if (approval == null) {
+         return null;
+      }
+      Path snapshotPath = workspace.resolve(approval.snapshot().path());
+      if (!Files.isRegularFile(snapshotPath)) {
+         return null;
+      }
+      try {
+         Map<String, Object> snapshot = parseObject(Files.readAllBytes(snapshotPath),
+            snapshotPath);
+         return PromptRequirementScope.fromMap(snapshot.get("promptScope"));
+      } catch (IOException | RuntimeException e) {
+         return null;
+      }
    }
 
    private boolean snapshotIntact(Workspace workspace, ApprovalRecord approval) {

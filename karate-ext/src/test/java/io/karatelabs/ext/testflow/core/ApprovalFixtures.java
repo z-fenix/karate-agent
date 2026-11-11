@@ -85,6 +85,15 @@ public final class ApprovalFixtures {
       return request();
    }
 
+   /** Real R request whose optional Prompt scope is included in the R definition digest. */
+   public static ApprovalRequest validRWithDesignEvidenceAndPromptScope(
+      Map<String, Object> designEvidence, PromptRequirementScope promptScope) {
+      writeValidDefinition(designEvidence, true);
+      String digest = ApprovalDigest.requirements(workspace, promptScope).digest();
+      return new ApprovalRequest("tester", "cli", digest, List.of("Q002"), List.of("N001"),
+         "accepted remaining P1 risk and exclusion with Prompt scope", promptScope);
+   }
+
    /** Approved definition without structured design evidence; design must fail closed. */
    public static ApprovalRequest validRWithoutDesignEvidence() {
       writeValidDefinition(null, false);
@@ -194,6 +203,11 @@ public final class ApprovalFixtures {
     * acceptance always names the actual set rather than an invented subset.
     */
    public static CaseApprovalRequest validT() {
+      return validT(null);
+   }
+
+   /** Real T request including an optional Prompt-test scope in the T definition digest. */
+   public static CaseApprovalRequest validT(PromptTestScope promptScope) {
       if (workspace == null || approvals == null) {
          throw new IllegalStateException("install the case-review fixture before validT()");
       }
@@ -201,13 +215,14 @@ public final class ApprovalFixtures {
       CaseApprovalRequest.ExecutionPolicy policy = validPolicy();
       String digest;
       try {
-         digest = approvals.currentCasesDigest(FLOW_ID, selected, policy);
+         digest = approvals.currentCasesDigest(FLOW_ID, selected, policy, promptScope);
       } catch (ApprovalRequiredException e) {
          throw new IllegalStateException("cannot compute the fixture T digest", e);
       }
       return new CaseApprovalRequest("tester", "cli", digest,
          nonBlockingFindingIds(workspace), candidateIds(workspace), selected, policy,
-         "explicit T approval of the actual candidates, audit warnings and execution policy");
+         "explicit T approval of the actual candidates, audit warnings and execution policy",
+         promptScope);
    }
 
    private static List<Map<String, Object>> cases(Workspace target) {

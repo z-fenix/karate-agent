@@ -7,6 +7,7 @@ import io.karatelabs.ext.testflow.StartRequest;
 import io.karatelabs.ext.testflow.TestFlowService;
 import io.karatelabs.ext.testflow.analysis.AnalysisBlockedException;
 import io.karatelabs.ext.testflow.analysis.AnalysisKind;
+import io.karatelabs.ext.testflow.analysis.AnalysisReport;
 import io.karatelabs.ext.testflow.analysis.AnalysisRequest;
 import io.karatelabs.ext.testflow.analysis.AnalysisResult;
 import io.karatelabs.ext.testflow.analysis.AnalysisReviewStaleException;
@@ -62,7 +63,7 @@ import picocli.CommandLine.Parameters;
    mixinStandardHelpOptions = true,
    description = {"Drive the built-in end-to-end QA test flow: "
       + "start|status|resolve|approve|revise|resume|export|analyze|review|link-regression|"
-      + "import-regression. "
+      + "import-regression|prompt-test|prompt-review|prompt-review-status. "
       + "Exit codes: 0 success, 1 error, 2 usage, 3 blocked, 4 approval required, "
       + "5 conflict (EXIT_CONFLICT, e.g. stale analysis review)"}
 )
@@ -79,7 +80,8 @@ public class TestFlowCommand implements Callable<Integer> {
       index = "0",
       arity = "1",
       description = {"operation: start, status, resolve, approve, revise, resume, export, "
-         + "analyze, review, link-regression or import-regression"}
+         + "analyze, review, link-regression, import-regression, prompt-test, prompt-review or "
+         + "prompt-review-status"}
    )
    String operation;
 
@@ -211,8 +213,40 @@ public class TestFlowCommand implements Callable<Integer> {
    String reviewer;
 
    @Option(names = {"--expected-report-digest"},
-      description = {"review: the exact report digest the human reviewed"})
+      description = {"review/prompt-review: the exact report digest the human reviewed"})
    String expectedReportDigest;
+
+   @Option(names = {"--prompt-sample-matrix"}, split = ",",
+      description = {"prompt-test: bounded sample-matrix ids (must match the T approval)"})
+   List<String> promptSampleMatrix;
+
+   @Option(names = {"--prompt-provider"},
+      description = {"prompt-test: provider (must match the T approval)"})
+   String promptProvider;
+
+   @Option(names = {"--prompt-model"},
+      description = {"prompt-test: model (must match the T approval)"})
+   String promptModel;
+
+   @Option(names = {"--prompt-runs"},
+      description = {"prompt-test: independent run count (must match the T approval)"})
+   Integer promptRuns;
+
+   @Option(names = {"--prompt-budget"},
+      description = {"prompt-test: aggregate token budget (must match the T approval)"})
+   Long promptBudget;
+
+   @Option(names = {"--prompt-draft"},
+      description = {"prompt-test: optional v2 draft prompt text (never overwrites v1)"})
+   String promptDraft;
+
+   @Option(names = {"--prompt-draft-version"},
+      description = {"prompt-test: optional v2 draft version label"})
+   String promptDraftVersion;
+
+   @Option(names = {"--conclusion"},
+      description = {"prompt-review: explicit confirmed conclusion 通过/基本可用/不通过"})
+   String conclusion;
 
    @Option(names = {"--reason"}, description = {"Human reason for an authorized revision"})
    String reason;
@@ -272,9 +306,13 @@ public class TestFlowCommand implements Callable<Integer> {
             case "review" -> review(service);
             case "link-regression" -> linkRegression(service);
             case "import-regression" -> importRegression(service);
+            case "prompt-test" -> promptTest(service);
+            case "prompt-review" -> promptReview(service);
+            case "prompt-review-status" -> promptReviewStatus(service);
             default -> usage("unknown test-flow operation '" + operation
                + "'; expected start, status, resolve, approve, revise, resume, export, analyze, "
-               + "review, link-regression or import-regression");
+               + "review, link-regression, import-regression, prompt-test, prompt-review or "
+               + "prompt-review-status");
          };
       } catch (ApprovalRequiredException e) {
          return failure(EXIT_APPROVAL_REQUIRED, 409, "APPROVAL_REQUIRED", e);
@@ -282,6 +320,8 @@ public class TestFlowCommand implements Callable<Integer> {
          return blockedAnalysis(e);
       } catch (AnalysisReviewStaleException e) {
          return failure(EXIT_CONFLICT, 409, "ANALYSIS_REVIEW_STALE", e);
+      } catch (io.karatelabs.ext.testflow.analysis.prompt.PromptReviewStaleException e) {
+         return failure(EXIT_CONFLICT, 409, "PROMPT_REVIEW_STALE", e);
       } catch (IllegalArgumentException e) {
          return failure(EXIT_USAGE, 400, "BAD_REQUEST", e);
       } catch (SecurityException e) {
@@ -424,10 +464,12 @@ public class TestFlowCommand implements Callable<Integer> {
       value.put("regression", result.report().regressionDocument());
       value.put("log", result.report().logDocument());
       value.put("bug", result.report().bugDocument());
-      value.put("prompt", result.report().promptDocument());
-      value.put("status", result.report().status());
-      value.put("conclusion", result.report().conclusion());
-      value.put("missingDimensions", result.report().missingDimensions());
+      if (result.report().promptDocument() != null) {
+         value.put("prompt", result.report().promptDocument());
+         value.put("status", result.report().status());
+         value.put("conclusion", result.report().conclusion());
+         value.put("missingDimensions", result.report().missingDimensions());
+      }
       value.put("bugId", result.report().bugId());
       value.put("envelope", result.report().envelope().toMap());
       value.put("businessTestVerdict", result.businessTestVerdict());
@@ -450,6 +492,49 @@ public class TestFlowCommand implements Callable<Integer> {
       value.put("source", record.source());
       value.put("permissions", record.permissions().toMap());
       print(value);
+      return EXIT_OK;
+   }
+
+   private int promptTest(TestFlowService service) {
+      requireFlowId("prompt-test");
+      io.karatelabs.ext.testflow.analysis.prompt.PromptTestOptions options =
+         new io.karatelabs.ext.testflow.analysis.prompt.PromptTestOptions(
+            promptSampleMatrix, promptProvider, promptModel, promptRuns, promptBudget,
+            promptDraft, promptDraftVersion, null, null);
+      AnalysisReport report = service.promptTest(flowId, options);
+      Map<String, Object> value = new LinkedHashMap<>();
+      value.put("flowId", flowId);
+      value.put("analysisId", report.analysisId());
+      value.put("workflow", report.envelope().workflow().wireName());
+      value.put("status", report.status());
+      value.put("conclusion", report.conclusion());
+      value.put("missingDimensions", report.missingDimensions());
+      value.put("reportDigest", report.reportDigest());
+      value.put("jsonPath", report.jsonPath());
+      value.put("markdownPath", report.markdownPath());
+      value.put("prompt", report.promptDocument());
+      value.put("businessTestVerdict", null);
+      print(value);
+      return "BLOCKED".equals(report.status()) ? EXIT_BLOCKED : EXIT_OK;
+   }
+
+   private int promptReview(TestFlowService service) {
+      requireFlowId("prompt-review");
+      io.karatelabs.ext.testflow.analysis.prompt.PromptReviewRequest request =
+         new io.karatelabs.ext.testflow.analysis.prompt.PromptReviewRequest(flowId,
+            required("analysisId", analysisId),
+            required("expectedReportDigest", expectedReportDigest),
+            required("reviewer", reviewer), required("comments", comments),
+            required("conclusion", conclusion), "cli");
+      io.karatelabs.ext.testflow.analysis.prompt.PromptReviewRecord record =
+         service.confirmPrompt(request);
+      print(record.toMap());
+      return EXIT_OK;
+   }
+
+   private int promptReviewStatus(TestFlowService service) {
+      requireFlowId("prompt-review-status");
+      print(service.promptReviewStatus(flowId).toMap());
       return EXIT_OK;
    }
 

@@ -10,11 +10,16 @@ import io.karatelabs.ext.testflow.StartRequest;
 import io.karatelabs.ext.testflow.TestFlowService;
 import io.karatelabs.ext.testflow.analysis.AnalysisBlockedException;
 import io.karatelabs.ext.testflow.analysis.AnalysisKind;
+import io.karatelabs.ext.testflow.analysis.AnalysisReport;
 import io.karatelabs.ext.testflow.analysis.AnalysisRequest;
 import io.karatelabs.ext.testflow.analysis.AnalysisResult;
 import io.karatelabs.ext.testflow.analysis.AnalysisReviewStaleException;
 import io.karatelabs.ext.testflow.analysis.ReviewRecord;
 import io.karatelabs.ext.testflow.analysis.ReviewRequest;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptReviewRecord;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptReviewRequest;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptReviewStaleException;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptTestOptions;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionImport;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionLink;
 import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
@@ -75,6 +80,9 @@ public final class TestFlow extends JsDispatch {
       fn("export", (JavaInvokable) args -> export(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("analyze", (JavaInvokable) args -> analyze(JsApi.arg(args, 0)));
       fn("review", (JavaInvokable) args -> review(JsApi.arg(args, 0)));
+      fn("promptTest", (JavaInvokable) args -> promptTest(JsApi.arg(args, 0)));
+      fn("promptReview", (JavaInvokable) args -> promptReview(JsApi.arg(args, 0)));
+      fn("promptReviewStatus", (JavaInvokable) args -> promptReviewStatus(JsApi.str(args, 0)));
       fn("linkRegression", (JavaInvokable) args -> linkRegression(JsApi.arg(args, 0)));
       fn("importRegression", (JavaInvokable) args -> importRegression(JsApi.arg(args, 0)));
    }
@@ -96,6 +104,9 @@ public final class TestFlow extends JsDispatch {
       fn("export", (JavaInvokable) args -> export(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("analyze", (JavaInvokable) args -> analyze(JsApi.arg(args, 0)));
       fn("review", (JavaInvokable) args -> review(JsApi.arg(args, 0)));
+      fn("promptTest", (JavaInvokable) args -> promptTest(JsApi.arg(args, 0)));
+      fn("promptReview", (JavaInvokable) args -> promptReview(JsApi.arg(args, 0)));
+      fn("promptReviewStatus", (JavaInvokable) args -> promptReviewStatus(JsApi.str(args, 0)));
       fn("linkRegression", (JavaInvokable) args -> linkRegression(JsApi.arg(args, 0)));
       fn("importRegression", (JavaInvokable) args -> importRegression(JsApi.arg(args, 0)));
    }
@@ -351,10 +362,12 @@ public final class TestFlow extends JsDispatch {
          value.put("regression", result.report().regressionDocument());
          value.put("log", result.report().logDocument());
          value.put("bug", result.report().bugDocument());
-         value.put("prompt", result.report().promptDocument());
-         value.put("status", result.report().status());
-         value.put("conclusion", result.report().conclusion());
-         value.put("missingDimensions", result.report().missingDimensions());
+         if (result.report().promptDocument() != null) {
+            value.put("prompt", result.report().promptDocument());
+            value.put("status", result.report().status());
+            value.put("conclusion", result.report().conclusion());
+            value.put("missingDimensions", result.report().missingDimensions());
+         }
          value.put("bugId", result.report().bugId());
          value.put("envelope", result.report().envelope().toMap());
          value.put("businessTestVerdict", result.businessTestVerdict());
@@ -455,6 +468,78 @@ public final class TestFlow extends JsDispatch {
          return value;
       } catch (AnalysisReviewStaleException e) {
          return error(409, "ANALYSIS_REVIEW_STALE", e);
+      } catch (RuntimeException e) {
+         return error(e);
+      }
+   }
+
+   private Map<String, Object> promptTest(Object options) {
+      Map<String, Object> values = map(options);
+      if (values == null) {
+         return missing("TestFlow.promptTest({flowId, sampleMatrix?, provider?, model?, "
+            + "independentRuns?, budget?, draftPrompt?, draftVersion?}) needs an explicit object; "
+            + "prompt/version/goals/samples and R/T identities are derived from current approvals");
+      }
+      try {
+         List<String> matrix = null;
+         Object rawMatrix = values.get("sampleMatrix");
+         if (rawMatrix instanceof List<?> list) {
+            matrix = new ArrayList<>();
+            for (Object element : list) {
+               if (element instanceof String text) {
+                  matrix.add(text);
+               }
+            }
+         }
+         Integer runs = values.get("independentRuns") instanceof Number number
+            ? number.intValue() : null;
+         Long budget = values.get("budget") instanceof Number number
+            ? number.longValue() : null;
+         PromptTestOptions testOptions = new PromptTestOptions(matrix,
+            string(values, "provider"), string(values, "model"), runs, budget,
+            string(values, "draftPrompt"), string(values, "draftVersion"), null, null);
+         String flowId = require(values, "flowId");
+         AnalysisReport report = serviceInstance().promptTest(flowId, testOptions);
+         Map<String, Object> value = new LinkedHashMap<>();
+         value.put("flowId", flowId);
+         value.put("analysisId", report.analysisId());
+         value.put("workflow", report.envelope().workflow().wireName());
+         value.put("status", report.status());
+         value.put("conclusion", report.conclusion());
+         value.put("missingDimensions", report.missingDimensions());
+         value.put("reportDigest", report.reportDigest());
+         value.put("jsonPath", report.jsonPath());
+         value.put("markdownPath", report.markdownPath());
+         value.put("prompt", report.promptDocument());
+         value.put("businessTestVerdict", null);
+         return value;
+      } catch (RuntimeException e) {
+         return error(e);
+      }
+   }
+
+   private Map<String, Object> promptReview(Object options) {
+      Map<String, Object> values = map(options);
+      if (values == null) {
+         return missing("TestFlow.promptReview({flowId, analysisId, expectedReportDigest, "
+            + "reviewerRef, comments, conclusion}) needs an explicit confirmation object");
+      }
+      try {
+         PromptReviewRecord record = serviceInstance().confirmPrompt(new PromptReviewRequest(
+            require(values, "flowId"), require(values, "analysisId"),
+            require(values, "expectedReportDigest"), require(values, "reviewerRef"),
+            require(values, "comments"), require(values, "conclusion"), "jsapi"));
+         return record.toMap();
+      } catch (PromptReviewStaleException e) {
+         return error(409, "PROMPT_REVIEW_STALE", e);
+      } catch (RuntimeException e) {
+         return error(e);
+      }
+   }
+
+   private Map<String, Object> promptReviewStatus(String flowId) {
+      try {
+         return serviceInstance().promptReviewStatus(flowId).toMap();
       } catch (RuntimeException e) {
          return error(e);
       }

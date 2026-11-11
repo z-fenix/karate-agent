@@ -12,6 +12,8 @@ import io.karatelabs.ext.testflow.core.ApprovalDigest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalService;
 import io.karatelabs.ext.testflow.core.FlowStore;
+import io.karatelabs.ext.testflow.core.PromptRequirementScope;
+import io.karatelabs.ext.testflow.core.PromptTestScope;
 import io.karatelabs.ext.testflow.core.TestFlowMode;
 import io.karatelabs.ext.testflow.core.TestFlowSnapshot;
 import io.karatelabs.ext.testflow.core.TestFlowState;
@@ -52,11 +54,20 @@ public final class PromptTestService {
 
    public static final String WORKFLOW_VERSION = "1.0";
    public static final String REPORT_DIR = "analyses/prompt-test";
-   public static final String REPORT_JSON = REPORT_DIR + "/prompt-test-report.json";
-   public static final String REPORT_MD = REPORT_DIR + "/prompt-test-report.md";
+   public static final String REPORTS_DIR = REPORT_DIR + "/reports";
    public static final String RUNS_DIR = REPORT_DIR + "/runs";
    public static final String V2_DRAFT = REPORT_DIR + "/prompt-v2-draft.md";
    public static final String DATA_KEY = "promptTest";
+   public static final String ERROR_KEY = "promptTestError";
+   public static final String PARTIAL_KEY = "promptTestPartial";
+
+   public static String reportJsonPath(String analysisId) {
+      return REPORTS_DIR + "/" + analysisId + "/report.json";
+   }
+
+   public static String reportMarkdownPath(String analysisId) {
+      return REPORTS_DIR + "/" + analysisId + "/report.md";
+   }
 
    private static final TestFlowStateMachine MACHINE = new TestFlowStateMachine();
    private static final Pattern SAFE_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
@@ -81,8 +92,21 @@ public final class PromptTestService {
       this.runner = Objects.requireNonNull(runner, "runner");
    }
 
-   public AnalysisReport test(PromptTestRequest request) {
-      Objects.requireNonNull(request, "request");
+   /** Read-only pointer/partial/error status; it never mutates the flow or report. */
+   public PromptTestStatus status(String flowId) {
+      Objects.requireNonNull(flowId, "flowId");
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      TestFlowSnapshot flow = new FlowStore(workspace).load();
+      Map<String, Object> pointer = object(flow.data().get(DATA_KEY));
+      Map<String, Object> partial = object(flow.data().get(PARTIAL_KEY));
+      Map<String, Object> error = object(flow.data().get(ERROR_KEY));
+      return new PromptTestStatus(flowId, pointer, partial, error,
+         pointer == null ? null : string(pointer.get("status")),
+         pointer == null ? null : string(pointer.get("conclusion")),
+         PromptTestStatus.runIds(pointer));
+   }
+
+   public AnalysisReport test(PromptTestRequest request) {      Objects.requireNonNull(request, "request");
       Workspace workspace;
       try {
          workspace = Workspace.open(projectRoot, request.flowId());
@@ -91,8 +115,9 @@ public final class PromptTestService {
             "Prompt testing requires an existing main flow: " + request.flowId(), e);
       }
       FlowStore store = new FlowStore(workspace);
+      List<String> preflight = approvalPreflight(request.flowId());
       try {
-         return store.withLock(() -> testLocked(workspace, store, request));
+         return store.withLock(() -> testLocked(workspace, store, request, preflight));
       } catch (RuntimeException e) {
          throw e;
       } catch (Exception e) {
@@ -100,25 +125,149 @@ public final class PromptTestService {
       }
    }
 
+   /**
+    * Production route: derive the exact prompt/version/goals/samples and R/T approval identities
+    * from the current approvals, then apply only the bounded external T-scope options. Caller
+    * values that differ from the exact T approval are rejected by the normal gate.
+    */
+   public AnalysisReport test(String flowId, PromptTestOptions options) {
+      Objects.requireNonNull(flowId, "flowId");
+      PromptTestRequest request = resolveRequest(flowId,
+         options == null ? PromptTestOptions.none() : options);
+      return test(request);
+   }
+
+   private PromptTestRequest resolveRequest(String flowId, PromptTestOptions options) {
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      ApprovalService approvals = new ApprovalService(projectRoot);
+      ApprovalRecord requirements;
+      ApprovalRecord cases;
+      try {
+         requirements = approvals.requirementsApproval(flowId);
+         cases = approvals.casesApproval(flowId);
+      } catch (RuntimeException e) {
+         requirements = null;
+         cases = null;
+      }
+      PromptRequirementScope requirementScope = requirements == null ? null
+         : readRequirementScope(workspace, requirements);
+      PromptTestScope testScope = cases == null ? null : readTestScope(workspace, cases);
+      String prompt = requirementScope == null ? null : requirementScope.prompt();
+      String promptVersion = requirementScope == null ? null : requirementScope.promptVersion();
+      PromptGoalAssessment goals = requirementScope == null
+         ? PromptGoalAssessment.empty()
+         : new PromptGoalAssessment(requirementScope.goals());
+      List<PromptTestRequest.Sample> samples = requirementScope == null
+         ? List.of() : toRequestSamples(requirementScope.samples());
+      List<String> matrix = options.sampleMatrix() != null ? options.sampleMatrix()
+         : testScope == null ? List.of() : testScope.sampleMatrix();
+      String provider = options.provider() != null ? options.provider()
+         : testScope == null ? null : testScope.provider();
+      String model = options.model() != null ? options.model()
+         : testScope == null ? null : testScope.model();
+      int runs = options.independentRuns() != null ? options.independentRuns()
+         : testScope == null ? 0 : testScope.independentRuns();
+      long budget = options.budget() != null ? options.budget()
+         : testScope == null ? 0L : testScope.budget();
+      return new PromptTestRequest(flowId,
+         requirements == null ? null : requirements.approvalId(),
+         cases == null ? null : cases.approvalId(), prompt, promptVersion, goals, samples,
+         matrix, provider, model, runs, budget,
+         options.environment() == null ? "unspecified" : options.environment(),
+         options.version() == null ? "unspecified" : options.version(),
+         options.draftPrompt(), options.draftVersion());
+   }
+
+   private List<String> approvalPreflight(String flowId) {
+      List<String> blockers = new ArrayList<>();
+      ApprovalService approvals = new ApprovalService(projectRoot);
+      ApprovalRecord requirements = null;
+      ApprovalRecord cases = null;
+      try {
+         requirements = approvals.requirementsApproval(flowId);
+         cases = approvals.casesApproval(flowId);
+      } catch (RuntimeException e) {
+         blockers.add("the current R/T approvals are unreadable");
+      }
+      if (requirements != null && !approvals.isCurrent(requirements)) {
+         blockers.add("the current R approval is stale; the definition changed after approval");
+      }
+      if (cases != null && !approvals.isCurrentCasesReadOnly(cases)) {
+         blockers.add("the current T approval is stale; cases/audit/policy changed after approval");
+      }
+      return List.copyOf(blockers);
+   }
+
+   private PromptRequirementScope readRequirementScope(Workspace workspace,
+                                                       ApprovalRecord approval) {
+      try {
+         Path path = workspace.resolve(approval.snapshot().path());
+         if (!Files.isRegularFile(path)) {
+            return null;
+         }
+         return PromptRequirementScope.fromMap(
+            parseObject(Files.readAllBytes(path)).get("promptScope"));
+      } catch (IOException | RuntimeException e) {
+         return null;
+      }
+   }
+
+   private PromptTestScope readTestScope(Workspace workspace, ApprovalRecord approval) {
+      try {
+         Path recordPath = workspace.resolve(
+            "approvals/cases-" + approval.approvalId() + ".json");
+         if (Files.isRegularFile(recordPath)) {
+            PromptTestScope scope = PromptTestScope.fromMap(
+               parseObject(Files.readAllBytes(recordPath)).get("promptScope"));
+            if (scope != null) {
+               return scope;
+            }
+         }
+         Path snapshotPath = workspace.resolve(approval.snapshot().path());
+         if (!Files.isRegularFile(snapshotPath)) {
+            return null;
+         }
+         return PromptTestScope.fromMap(
+            parseObject(Files.readAllBytes(snapshotPath)).get("promptScope"));
+      } catch (IOException | RuntimeException e) {
+         return null;
+      }
+   }
+
+   private static List<PromptTestRequest.Sample> toRequestSamples(
+      List<PromptRequirementScope.PromptSample> samples) {
+      List<PromptTestRequest.Sample> values = new ArrayList<>();
+      for (PromptRequirementScope.PromptSample sample : samples) {
+         values.add(new PromptTestRequest.Sample(sample.sampleId(), sample.input(),
+            sample.dimensions(), sample.required()));
+      }
+      return List.copyOf(values);
+   }
+
    private AnalysisReport testLocked(Workspace workspace, FlowStore store,
-                                     PromptTestRequest request) {
+                                     PromptTestRequest request, List<String> preflightBlockers) {
       TestFlowSnapshot snapshot = store.load();
       if (snapshot.mode() != TestFlowMode.REQUIREMENT_TO_AUTOMATION) {
          throw new IllegalArgumentException(
             "Prompt testing runs only in a main requirement-to-automation flow");
       }
       TestFlowState savedState = snapshot.state();
-      if (savedState != TestFlowState.STATIC_VERIFYING
-         && savedState != TestFlowState.DIAGNOSING) {
+      boolean postT = savedState == TestFlowState.STATIC_VERIFYING
+         || savedState == TestFlowState.DIAGNOSING;
+      if (!postT && preflightBlockers.isEmpty()) {
          throw new IllegalStateException(
             "Prompt testing runs only after T in STATIC_VERIFYING or DIAGNOSING, not "
                + savedState);
       }
 
       List<PromptProjection.Issue> issues = new ArrayList<>();
-      boolean blocked = false;
+      boolean blocked = !preflightBlockers.isEmpty();
       boolean incomplete = false;
       ApprovalScope scope = null;
+      for (String blocker : preflightBlockers) {
+         issues.add(new PromptProjection.Issue("PROMPT-APPROVAL-STALE", "P1", "approval",
+            redact(blocker)));
+      }
       try {
          scope = verifyApprovals(workspace, request);
       } catch (PromptBlockedException e) {
@@ -157,56 +306,73 @@ public final class PromptTestService {
          issues.add(new PromptProjection.Issue("PROMPT-SAMPLES-MISSING", "P1", "input",
             "required Prompt samples are missing; a complete test is impossible"));
       }
+      if (request.budget() <= 0) {
+         blocked = true;
+         issues.add(new PromptProjection.Issue("PROMPT-BUDGET-INVALID", "P1", "budget",
+            "a zero or unset budget cannot authorize any fresh-context run"));
+      }
+      if (request.independentRuns() < 3) {
+         incomplete = true;
+         issues.add(new PromptProjection.Issue("PROMPT-RUNS-INSUFFICIENT", "P1", "runs",
+            "fewer than three genuinely independent fresh-context runs were approved"));
+      }
       if (!request.missingDimensions().isEmpty()) {
          incomplete = true;
       }
 
       if (blocked) {
+         String analysisId = "prompt-test-" + UUID.randomUUID();
          PromptProjection projection = projection(request, scope,
             PromptTestRequest.STATUS_BLOCKED, List.of(), false, false, false, false, List.of(),
             dedupe(issues), List.of("先完善目标、prompt、必需样本与 R/T 批准后重新测试"), null,
             null, null);
          return persistWithoutStateChange(workspace, store, request, savedState, projection,
-            scope);
+            scope, analysisId);
       }
 
       if (!runner.available()) {
+         String analysisId = "prompt-test-" + UUID.randomUUID();
          PromptProjection projection = notRunProjection(request, scope,
-            "controlled independent fresh-context execution is not supported in this environment");
+            "controlled independent fresh-context execution is not supported in this environment",
+            List.of());
          return persistWithoutStateChange(workspace, store, request, savedState, projection,
-            scope);
+            scope, analysisId);
       }
 
       String v1Path = writePromptFiles(workspace, request);
-      String v2DraftPath = blank(request.draftPrompt()) ? null : V2_DRAFT;
+      String v2DraftPath = writeDraftFile(workspace, request);
       store.update(current -> MACHINE.transition(current, TestFlowState.PROMPT_TESTING));
-      List<PromptRunRecord> records;
+      List<PromptRunRecord> records = new ArrayList<>();
       try {
-         records = runAll(workspace, request);
+         runAll(workspace, request, records);
       } catch (FreshContextException e) {
-         restoreState(store, savedState);
+         disclosePartial(store, records, e);
+         restoreStateOrFail(store, savedState, e);
          if (e.notRun()) {
-            PromptProjection projection = notRunProjection(request, scope, e.getMessage());
+            String analysisId = "prompt-test-" + UUID.randomUUID();
+            PromptProjection projection = notRunProjection(request, scope, e.getMessage(),
+               records);
             return persistWithoutStateChange(workspace, store, request, savedState, projection,
-               scope);
+               scope, analysisId);
          }
          throw e;
       } catch (RuntimeException e) {
-         restoreState(store, savedState);
+         restoreStateOrFail(store, savedState, e);
          throw e;
       }
 
+      String analysisId = "prompt-test-" + UUID.randomUUID();
       try {
          PromptProjection projection = evaluate(request, scope, records, incomplete, v1Path,
             v2DraftPath);
-         AnalysisReport report = persistReport(workspace, request, projection, scope);
+         AnalysisReport report = persistReport(workspace, request, projection, scope, analysisId);
          TestFlowState target = savedState == TestFlowState.STATIC_VERIFYING
             ? TestFlowState.STATIC_VERIFYING : TestFlowState.REPORTING;
          Map<String, Object> data = Map.of(DATA_KEY, pointer(request, report, savedState));
          store.update(current -> withData(MACHINE.transition(current, target), data));
          return report;
       } catch (RuntimeException e) {
-         restoreState(store, savedState);
+         restoreStateOrFail(store, savedState, e);
          throw e;
       }
    }
@@ -239,42 +405,61 @@ public final class PromptTestService {
       }
       Map<String, Object> requirementSnapshot = verifiedSnapshot(workspace, requirements);
       Map<String, Object> testSnapshot = verifiedSnapshot(workspace, cases);
-      if (!requirements.approvalId().equals(
-         string(testSnapshot.get("requirementsApprovalId")))) {
+      Map<String, Object> requirementsBinding =
+         object(testSnapshot.get("requirementsApproval"));
+      if (requirementsBinding == null) {
          throw new PromptBlockedException(
-            "the T approval is not bound to the exact R approval");
+            "the T snapshot has no nested requirementsApproval binding");
       }
-      Map<String, Object> requirementPrompt = object(requirementSnapshot.get("promptTesting"));
-      Map<String, Object> testPrompt = object(testSnapshot.get("promptTesting"));
-      if (requirementPrompt == null) {
+      if (!requirements.approvalId().equals(string(requirementsBinding.get("approvalId")))
+         || !requirements.digest().equals(string(requirementsBinding.get("digest")))) {
+         throw new PromptBlockedException(
+            "the T snapshot's nested requirementsApproval does not bind the exact R identity");
+      }
+      PromptRequirementScope requirementScope =
+         PromptRequirementScope.fromMap(requirementSnapshot.get("promptScope"));
+      PromptTestScope testScope = PromptTestScope.fromMap(testSnapshot.get("promptScope"));
+      if (requirementScope == null) {
          throw new PromptBlockedException(
             "the R approval snapshot has no approved Prompt scope");
       }
-      if (testPrompt == null) {
+      if (testScope == null) {
          throw new PromptBlockedException(
             "the T approval snapshot has no approved sample matrix/config/budget");
       }
-      if (!Objects.equals(string(requirementPrompt.get("prompt")), request.prompt())) {
+      try {
+         if (!ApprovalDigest.requirements(workspace, requirementScope).digest()
+            .equals(requirements.digest())) {
+            throw new PromptBlockedException(
+               "the R Prompt scope is not the exact content covered by the R approval digest");
+         }
+      } catch (PromptBlockedException e) {
+         throw e;
+      } catch (RuntimeException e) {
+         throw new PromptBlockedException(
+            "the R Prompt scope cannot be re-bound to the requirements definition: "
+               + e.getMessage());
+      }
+      if (!Objects.equals(requirementScope.prompt(), request.prompt())) {
          throw new PromptBlockedException(
             "the request prompt does not exactly match the R-approved prompt");
       }
-      if (!Objects.equals(string(requirementPrompt.get("promptVersion")),
-         request.promptVersion())) {
+      if (!Objects.equals(requirementScope.promptVersion(), request.promptVersion())) {
          throw new PromptBlockedException(
             "the request prompt version does not exactly match the R-approved version");
       }
-      if (!Objects.equals(normalizeGoals(requirementPrompt.get("goals")),
+      if (!Objects.equals(normalizeGoals(requirementScope.goals()),
          request.goals() == null ? normalizeGoals(null) : request.goals().normalizedAnswers())) {
          throw new PromptBlockedException(
             "the request goals do not exactly match the six R-approved goal answers");
       }
       List<PromptTestRequest.Sample> approvedSamples =
-         parseSamples(requirementPrompt.get("samples"));
+         toRequestSamples(requirementScope.samples());
       if (!sameSamples(approvedSamples, request.samples())) {
          throw new PromptBlockedException(
             "the request samples do not exactly match the R-approved samples");
       }
-      List<String> approvedMatrix = strings(testPrompt.get("sampleMatrix"));
+      List<String> approvedMatrix = testScope.sampleMatrix();
       if (!approvedMatrix.equals(request.sampleMatrix())) {
          throw new PromptBlockedException(
             "the request sample matrix does not exactly match the T-approved matrix");
@@ -283,23 +468,21 @@ public final class PromptTestService {
          throw new PromptBlockedException(
             "the T-approved sample matrix does not exactly cover the R-approved samples");
       }
-      if (!Objects.equals(string(testPrompt.get("provider")), request.provider())
-         || !Objects.equals(string(testPrompt.get("model")), request.model())) {
+      if (!Objects.equals(testScope.provider(), request.provider())
+         || !Objects.equals(testScope.model(), request.model())) {
          throw new PromptBlockedException(
             "the request provider/model do not exactly match the T approval");
       }
-      int approvedRuns = intValue(testPrompt.get("independentRuns"));
-      if (approvedRuns != request.independentRuns()) {
+      if (testScope.independentRuns() != request.independentRuns()) {
          throw new PromptBlockedException(
             "the request independent run count does not exactly match the T approval");
       }
-      long approvedBudget = longValue(testPrompt.get("budget"));
-      if (approvedBudget != request.budget()) {
+      if (testScope.budget() != request.budget()) {
          throw new PromptBlockedException(
             "the request budget does not exactly match the T approval");
       }
-      return new ApprovalScope(string(testPrompt.get("provider")),
-         string(testPrompt.get("model")), approvedRuns, approvedBudget);
+      return new ApprovalScope(testScope.provider(), testScope.model(),
+         testScope.independentRuns(), testScope.budget());
    }
 
    private Map<String, Object> verifiedSnapshot(Workspace workspace, ApprovalRecord approval) {
@@ -336,15 +519,20 @@ public final class PromptTestService {
    // Controlled independent runs
    // ------------------------------------------------------------------
 
-   private List<PromptRunRecord> runAll(Workspace workspace, PromptTestRequest request) {
-      List<PromptRunRecord> records = new ArrayList<>();
+   private void runAll(Workspace workspace, PromptTestRequest request,
+                       List<PromptRunRecord> records) {
       long consumed = 0L;
       for (PromptTestRequest.Sample sample : request.samples()) {
          for (int attempt = 1; attempt <= request.independentRuns(); attempt++) {
+            long remaining = request.budget() - consumed;
+            if (remaining <= 0L) {
+               throw FreshContextException.budget(
+                  "approved aggregate budget is exhausted before the next fresh-context run");
+            }
             String runId = "prompt-run-" + UUID.randomUUID();
             FreshContextRequest fresh = new FreshContextRequest(request.flowId(),
                sample.sampleId(), runId, attempt, request.prompt(), request.promptVersion(),
-               sample.input(), request.provider(), request.model(), request.budget(),
+               sample.input(), request.provider(), request.model(), remaining,
                request.independentRuns());
             PromptRunRecord raw;
             try {
@@ -356,16 +544,16 @@ public final class PromptTestService {
                   "fresh-context runner failed without a controlled record: " + e.getMessage());
             }
             PromptRunRecord record = validateAndNormalize(raw, fresh, request, records);
+            if (record.budgetConsumed() > remaining) {
+               throw FreshContextException.budget(
+                  "a run exceeded the remaining approved budget: " + record.budgetConsumed()
+                     + " > " + remaining);
+            }
             saveRun(workspace, record);
             records.add(record);
             consumed += record.budgetConsumed();
-            if (consumed > request.budget()) {
-               throw FreshContextException.budget(
-                  "the independent runs exceeded the approved budget");
-            }
          }
       }
-      return records;
    }
 
    private PromptRunRecord validateAndNormalize(PromptRunRecord raw, FreshContextRequest fresh,
@@ -420,9 +608,10 @@ public final class PromptTestService {
       if (raw.budgetConsumed() < 0) {
          throw FreshContextException.invalidRecord("a run has a negative budget consumption");
       }
-      if (raw.budgetConsumed() > request.budget()) {
+      if (raw.budgetConsumed() > fresh.budget()) {
          throw FreshContextException.budget(
-            "a run exceeded the approved budget: " + raw.budgetConsumed());
+            "a run exceeded the remaining approved budget: " + raw.budgetConsumed()
+               + " > " + fresh.budget());
       }
       if (raw.quickEvaluation() == null) {
          throw FreshContextException.invalidRecord(
@@ -659,10 +848,10 @@ public final class PromptTestService {
                Boolean.TRUE.equals(row.get("answered"))));
          }
       }
-      String approvedProvider = scope == null ? request.provider() : scope.provider();
-      String approvedModel = scope == null ? request.model() : scope.model();
-      int approvedRuns = scope == null ? request.independentRuns() : scope.independentRuns();
-      long approvedBudget = scope == null ? request.budget() : scope.budget();
+      String approvedProvider = scope == null ? null : scope.provider();
+      String approvedModel = scope == null ? null : scope.model();
+      Integer approvedRuns = scope == null ? null : scope.independentRuns();
+      Long approvedBudget = scope == null ? null : scope.budget();
       return new PromptProjection(status, request.promptVersion(), sha256(request.prompt()),
          goals, unanswered, request.missingRequiredSamples(), request.missingDimensions(),
          request.provider(), request.model(), approvedProvider, approvedModel,
@@ -672,14 +861,48 @@ public final class PromptTestService {
    }
 
    private static PromptProjection notRunProjection(PromptTestRequest request,
-                                                    ApprovalScope scope, String reason) {
-      List<PromptProjection.Issue> issues = List.of(new PromptProjection.Issue(
+                                                    ApprovalScope scope, String reason,
+                                                    List<PromptRunRecord> records) {
+      List<PromptProjection.Issue> issues = new ArrayList<>();
+      issues.add(new PromptProjection.Issue(
          "PROMPT-NOT-RUN", "P2", "not-run", redact(reason)));
-      return projection(request, scope, PromptTestRequest.STATUS_NOT_RUN, List.of(), false,
-         false, false, false, dimensionsWithoutRuns(request), issues,
+      if (!records.isEmpty()) {
+         List<String> runIds = new ArrayList<>();
+         for (PromptRunRecord record : records) {
+            runIds.add(record.runId());
+         }
+         issues.add(new PromptProjection.Issue("PROMPT-NOT-RUN-PARTIAL", "P1", "runs",
+            "the run stopped after real fresh-context records were saved: " + runIds));
+      }
+      List<PromptProjection.Dimension> dimensions = dimensionsForRecords(request, records);
+      return projection(request, scope, PromptTestRequest.STATUS_NOT_RUN, records, false,
+         false, false, false, dimensions, issues,
          List.of("配置可用的受控独立 fresh-context 运行环境后重新测试",
             "不得伪造运行、输出、时间或记录"),
          null, null, null);
+   }
+
+   private static List<PromptProjection.Dimension> dimensionsForRecords(
+      PromptTestRequest request, List<PromptRunRecord> records) {
+      List<PromptProjection.Dimension> dimensions = new ArrayList<>();
+      for (String dimension : PromptTestRequest.REQUIRED_DIMENSIONS) {
+         List<String> sampleIds = new ArrayList<>();
+         for (PromptTestRequest.Sample sample : request.samples()) {
+            if (sample.dimensions().contains(dimension)
+               && request.sampleMatrix().contains(sample.sampleId())) {
+               sampleIds.add(sample.sampleId());
+            }
+         }
+         int runCount = 0;
+         for (PromptRunRecord record : records) {
+            if (sampleIds.contains(record.sampleId())) {
+               runCount++;
+            }
+         }
+         dimensions.add(new PromptProjection.Dimension(dimension, sampleIds, runCount, false,
+            sampleIds.isEmpty() ? "未覆盖" : runCount == 0 ? "未运行" : "未完成"));
+      }
+      return dimensions;
    }
 
    private static List<PromptProjection.Dimension> dimensionsWithoutRuns(PromptTestRequest request) {
@@ -715,19 +938,22 @@ public final class PromptTestService {
                                                      PromptTestRequest request,
                                                      TestFlowState savedState,
                                                      PromptProjection projection,
-                                                     ApprovalScope scope) {
-      AnalysisReport report = persistReport(workspace, request, projection, scope);
+                                                     ApprovalScope scope, String analysisId) {
+      AnalysisReport report = persistReport(workspace, request, projection, scope, analysisId);
       Map<String, Object> data = Map.of(DATA_KEY, pointer(request, report, savedState));
       store.update(current -> withData(current, data));
       return report;
    }
 
    private AnalysisReport persistReport(Workspace workspace, PromptTestRequest request,
-                                        PromptProjection projection, ApprovalScope scope) {
+                                        PromptProjection projection, ApprovalScope scope,
+                                        String analysisId) {
       String markdown = projection.markdown();
       byte[] markdownBytes = markdown.getBytes(StandardCharsets.UTF_8);
+      String markdownPath = reportMarkdownPath(analysisId);
+      String jsonPath = reportJsonPath(analysisId);
       io.karatelabs.ext.testflow.core.ArtifactRef markdownRef =
-         workspace.replaceAtomic(REPORT_MD, markdownBytes);
+         workspace.replaceAtomic(markdownPath, markdownBytes);
       AnalysisEnvelope envelope = new AnalysisEnvelope(AnalysisKind.PROMPT, WORKFLOW_VERSION,
          scope == null ? null : request.requirementApprovalRef(),
          scope == null ? null : request.testApprovalRef(), null, List.of(),
@@ -737,9 +963,15 @@ public final class PromptTestService {
             ? AnalysisEnvelope.VERIFICATION_INSUFFICIENT
             : AnalysisEnvelope.VERIFICATION_PENDING,
          List.of(), AnalysisEnvelope.REVIEW_UNREVIEWED, null);
-      String analysisId = "prompt-test-" + UUID.randomUUID();
+      List<io.karatelabs.ext.testflow.core.ValidationIssue> envelopeIssues =
+         new io.karatelabs.ext.testflow.analysis.AnalysisEnvelopeValidator()
+            .validatePromptMainFlow(envelope);
+      if (!envelopeIssues.isEmpty()) {
+         throw new IllegalStateException(
+            "Prompt main-flow envelope is invalid: " + envelopeIssues);
+      }
       AnalysisReport placeholder = new AnalysisReport(analysisId, envelope,
-         markdownRef.path(), REPORT_JSON, ZERO_DIGEST, null, null, null, null, null,
+         markdownRef.path(), jsonPath, ZERO_DIGEST, null, null, null, null, null,
          projection.toMap(), markdown);
       Map<String, Object> document = placeholder.toDocument(request.flowId(),
          markdownRef.sha256());
@@ -747,26 +979,64 @@ public final class PromptTestService {
       byte[] json = pretty(document);
       String digest = Sha256.a(json);
       io.karatelabs.ext.testflow.core.ArtifactRef jsonRef =
-         workspace.replaceAtomic(REPORT_JSON, json);
-      if (!REPORT_JSON.equals(jsonRef.path())) {
+         workspace.replaceAtomic(jsonPath, json);
+      if (!jsonPath.equals(jsonRef.path())) {
          throw new IllegalStateException("Prompt report path was unexpectedly replaced");
       }
       return new AnalysisReport(analysisId, envelope, markdownRef.path(), jsonRef.path(), digest,
          null, null, null, null, null, projection.toMap(), markdown);
    }
 
+   /** Content-bound v1 archive; same slug with different bytes gets a deterministic hash name. */
    private String writePromptFiles(Workspace workspace, PromptTestRequest request) {
-      String slug = versionSlug(request.promptVersion());
-      String v1Path = REPORT_DIR + "/prompt-" + slug + ".md";
-      if (!Files.exists(workspace.resolve(v1Path))) {
-         io.karatelabs.ext.testflow.core.ArtifactRef ref = workspace.writeNew(v1Path,
-            request.prompt().getBytes(StandardCharsets.UTF_8));
-         v1Path = ref.path();
+      return archivePrompt(workspace, request.prompt(), request.promptVersion());
+   }
+
+   static String archivePrompt(Workspace workspace, String prompt, String version) {
+      String slug = versionSlug(version);
+      byte[] bytes = prompt.getBytes(StandardCharsets.UTF_8);
+      String base = REPORT_DIR + "/prompt-" + slug + ".md";
+      Path basePath = workspace.resolve(base);
+      if (!Files.exists(basePath)) {
+         return workspace.writeNew(base, bytes).path();
       }
-      if (!blank(request.draftPrompt()) && !Files.exists(workspace.resolve(V2_DRAFT))) {
-         workspace.writeNew(V2_DRAFT, request.draftPrompt().getBytes(StandardCharsets.UTF_8));
+      try {
+         if (java.util.Arrays.equals(Files.readAllBytes(basePath), bytes)) {
+            return base;
+         }
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read the existing Prompt archive", e);
       }
-      return v1Path;
+      String suffix = Sha256.a(bytes).substring(0, 12);
+      String contentPath = REPORT_DIR + "/prompt-" + slug + "-" + suffix + ".md";
+      if (!Files.exists(workspace.resolve(contentPath))) {
+         return workspace.writeNew(contentPath, bytes).path();
+      }
+      return contentPath;
+   }
+
+   private String writeDraftFile(Workspace workspace, PromptTestRequest request) {
+      return blank(request.draftPrompt()) ? null : archiveDraft(workspace, request.draftPrompt());
+   }
+
+   static String archiveDraft(Workspace workspace, String draft) {
+      byte[] bytes = draft.getBytes(StandardCharsets.UTF_8);
+      if (!Files.exists(workspace.resolve(V2_DRAFT))) {
+         return workspace.writeNew(V2_DRAFT, bytes).path();
+      }
+      try {
+         if (java.util.Arrays.equals(Files.readAllBytes(workspace.resolve(V2_DRAFT)), bytes)) {
+            return V2_DRAFT;
+         }
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read the existing Prompt v2 draft", e);
+      }
+      String suffix = Sha256.a(bytes).substring(0, 12);
+      String contentPath = REPORT_DIR + "/prompt-v2-draft-" + suffix + ".md";
+      if (!Files.exists(workspace.resolve(contentPath))) {
+         return workspace.writeNew(contentPath, bytes).path();
+      }
+      return contentPath;
    }
 
    private static String versionSlug(String version) {
@@ -799,14 +1069,63 @@ public final class PromptTestService {
       return pointer;
    }
 
-   private static void restoreState(FlowStore store, TestFlowState savedState) {
+   private static void disclosePartial(FlowStore store, List<PromptRunRecord> records,
+                                       RuntimeException cause) {
+      if (records.isEmpty()) {
+         return;
+      }
+      List<String> runIds = new ArrayList<>();
+      for (PromptRunRecord record : records) {
+         runIds.add(record.runId());
+      }
+      Map<String, Object> partial = new LinkedHashMap<>();
+      partial.put("runIds", runIds);
+      partial.put("failure", redact(cause.getMessage()));
+      if (cause instanceof FreshContextException typed) {
+         partial.put("kind", typed.kind().name());
+      }
+      try {
+         store.update(current -> withData(current, Map.of(PARTIAL_KEY, partial)));
+      } catch (RuntimeException ignored) {
+         // The original failure remains authoritative; the data pointer is best-effort.
+      }
+   }
+
+   static void restoreStateOrFail(FlowStore store, TestFlowState savedState,
+                                  RuntimeException cause) {
       TestFlowState target = savedState == TestFlowState.STATIC_VERIFYING
          ? TestFlowState.STATIC_VERIFYING : TestFlowState.REPORTING;
       try {
          store.update(current -> current.state() == target
             ? current : MACHINE.transition(current, target));
-      } catch (RuntimeException ignored) {
-         // Keep the original failure; a retry can recover a visibly unsettled flow.
+      } catch (RuntimeException restoreFailure) {
+         String message = "Prompt testing failed and the flow could not return to "
+            + target + ": " + restoreFailure.getMessage();
+         try {
+            store.update(current -> {
+               TestFlowSnapshot next = current;
+               if (!current.state().isTerminal()) {
+                  try {
+                     next = MACHINE.transition(current, TestFlowState.FAILED);
+                  } catch (RuntimeException failedTransition) {
+                     next = current;
+                  }
+               }
+               Map<String, Object> error = new LinkedHashMap<>();
+               error.put("message", redact(cause.getMessage()));
+               error.put("restoreFailure", redact(restoreFailure.getMessage()));
+               error.put("targetState", target.name());
+               return withData(next, Map.of(ERROR_KEY, error));
+            });
+         } catch (RuntimeException failedToo) {
+            throw new IllegalStateException(message + "; the flow may remain in PROMPT_TESTING",
+               cause);
+         }
+         TestFlowState after = store.load().state();
+         String disclosure = after == TestFlowState.FAILED
+            ? "; the flow was moved to FAILED"
+            : "; the flow remains in " + after + " and requires explicit recovery";
+         throw new IllegalStateException(message + disclosure, cause);
       }
    }
 

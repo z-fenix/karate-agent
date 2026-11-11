@@ -14,6 +14,8 @@ import io.karatelabs.ext.testflow.StartRequest;
 import io.karatelabs.ext.testflow.TestFlowService;
 import io.karatelabs.ext.testflow.analysis.AnalysisFixtures;
 import io.karatelabs.ext.testflow.analysis.AnalysisReport;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptFixtures;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptTestRequest;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionFixtures;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
 import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
@@ -90,10 +92,14 @@ public class TestFlowTest {
          result.get("requirementsDigest"));
       assertEquals("the JSAPI must expose exactly the implemented verbs",
          Set.of("start", "status", "resolve", "approve", "revise", "resume", "export",
-            "analyze", "review", "linkRegression", "importRegression"),
+            "analyze", "review", "promptTest", "promptReview", "promptReviewStatus",
+            "linkRegression", "importRegression"),
          new LinkedHashSet<>(api.jsKeys()));
       assertNotNull(api.jsGet("analyze"));
       assertNotNull(api.jsGet("review"));
+      assertNotNull(api.jsGet("promptTest"));
+      assertNotNull(api.jsGet("promptReview"));
+      assertNotNull(api.jsGet("promptReviewStatus"));
 
       // A real restricted stage run never exposes the external control namespace.
       Path stageRoot = temp.newFolder("bindings").toPath();
@@ -321,6 +327,47 @@ public class TestFlowTest {
       Map<?, ?> permissions = (Map<?, ?>) reviewed.get("permissions");
       assertEquals(false, permissions.get("canExecute"));
       assertEquals(false, permissions.get("canPublish"));
+   }
+
+   @Test
+   public void promptTestReviewAndStatusReachTheSharedServiceRoutes() throws Exception {
+      Path root = temp.newFolder("prompt-api").toPath();
+      PromptFixtures.install(root);
+      PromptTestRequest request = PromptFixtures.request();
+      PromptFixtures.installApprovedMainFlow(request,
+         io.karatelabs.ext.testflow.core.TestFlowState.STATIC_VERIFYING);
+      TestFlow api = new TestFlow(new TestFlowService(root,
+         new PromptFixtures.ScriptedRunner()));
+
+      JavaCallable promptTest = (JavaCallable) api.jsGet("promptTest");
+      Map<String, Object> tested = asMap(promptTest.call(null,
+         Map.of("flowId", PromptFixtures.MAIN_FLOW_ID)));
+      assertEquals("prompt", tested.get("workflow"));
+      assertEquals("COMPLETE", tested.get("status"));
+      assertNotNull(tested.get("analysisId"));
+      assertNotNull(tested.get("reportDigest"));
+
+      JavaCallable promptReview = (JavaCallable) api.jsGet("promptReview");
+      Map<String, Object> reviewed = asMap(promptReview.call(null, Map.of(
+         "flowId", PromptFixtures.MAIN_FLOW_ID,
+         "analysisId", tested.get("analysisId"),
+         "expectedReportDigest", tested.get("reportDigest"),
+         "reviewerRef", "reviewer-jsapi",
+         "comments", "JSAPI human confirmation",
+         "conclusion", "通过")));
+      assertEquals("confirmed", reviewed.get("reviewStatus"));
+      assertEquals("通过", reviewed.get("confirmedConclusion"));
+
+      JavaCallable promptStatus = (JavaCallable) api.jsGet("promptReviewStatus");
+      Map<String, Object> status = asMap(promptStatus.call(null,
+         PromptFixtures.MAIN_FLOW_ID));
+      assertEquals("confirmed", status.get("reviewStatus"));
+      assertEquals("通过", status.get("confirmedConclusion"));
+
+      Map<String, Object> blocked = asMap(promptTest.call(null, Map.of(
+         "flowId", PromptFixtures.MAIN_FLOW_ID,
+         "provider", "other-provider")));
+      assertEquals("BLOCKED", blocked.get("status"));
    }
 
    @Test

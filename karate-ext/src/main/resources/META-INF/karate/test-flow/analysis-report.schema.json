@@ -671,9 +671,9 @@
         "approvedProvider": { "type": ["string", "null"] },
         "approvedModel": { "type": ["string", "null"] },
         "independentRuns": { "type": "integer", "minimum": 0 },
-        "approvedRuns": { "type": "integer", "minimum": 0 },
+        "approvedRuns": { "type": ["integer", "null"], "minimum": 0 },
         "budget": { "type": "integer", "minimum": 0 },
-        "approvedBudget": { "type": "integer", "minimum": 0 },
+        "approvedBudget": { "type": ["integer", "null"], "minimum": 0 },
         "runs": {
           "type": "array",
           "items": { "$ref": "#/$defs/promptRun" }

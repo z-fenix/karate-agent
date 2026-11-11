@@ -3,15 +3,16 @@ package io.karatelabs.ext.testflow.analysis.prompt;
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.analysis.AnalysisReport;
-import io.karatelabs.ext.testflow.core.ApprovalDigest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
-import io.karatelabs.ext.testflow.core.ArtifactRef;
+import io.karatelabs.ext.testflow.core.ApprovalService;
 import io.karatelabs.ext.testflow.core.FlowStore;
-import io.karatelabs.ext.testflow.core.TestFlowMode;
-import io.karatelabs.ext.testflow.core.TestFlowSnapshot;
+import io.karatelabs.ext.testflow.core.PromptRequirementScope;
+import io.karatelabs.ext.testflow.core.PromptTestScope;
 import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.TestFlowStateMachine;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.core.ApprovalFixtures;
+import io.karatelabs.ext.testflow.design.DesignFixtures;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -34,9 +35,9 @@ import java.util.function.Function;
  */
 public final class PromptFixtures {
 
-   public static final String MAIN_FLOW_ID = "flow-prompt-main";
-   public static final String REQUIREMENT_APPROVAL_ID = "req-prompt";
-   public static final String TEST_APPROVAL_ID = "case-prompt";
+   public static final String MAIN_FLOW_ID = DesignFixtures.FLOW_ID;
+   public static String REQUIREMENT_APPROVAL_ID;
+   public static String TEST_APPROVAL_ID;
    public static final String PROMPT_VERSION = "v1";
    public static final String PROMPT = "You are the controlled Bug-analysis prompt. "
       + "Answer the supplied sample and never invent facts.";
@@ -45,23 +46,11 @@ public final class PromptFixtures {
    public static final int RUNS = 3;
    public static final long BUDGET = 90000L;
 
-   public static final String REQUIRED_DIGEST =
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-   public static final String TEST_DIGEST =
-      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-
    public static final String SAMPLE_BOUNDARY = "sample-boundary";
    public static final String SAMPLE_MULTI_TURN = "sample-multi-turn";
    public static final String SAMPLE_HALLUCINATION = "sample-hallucination";
 
    private static final TestFlowStateMachine MACHINE = new TestFlowStateMachine();
-   private static final List<TestFlowState> MAIN_PATH = List.of(
-      TestFlowState.INTAKING, TestFlowState.CLARIFYING,
-      TestFlowState.AWAITING_REQUIREMENTS_APPROVAL, TestFlowState.DESIGNING,
-      TestFlowState.AUDITING, TestFlowState.AWAITING_CASE_REVIEW,
-      TestFlowState.AWAITING_CASE_APPROVAL, TestFlowState.AUTHORING,
-      TestFlowState.VALIDATING_AUTHORING, TestFlowState.STATIC_VERIFYING,
-      TestFlowState.EXECUTING, TestFlowState.DIAGNOSING);
 
    private static Path projectRoot;
 
@@ -233,89 +222,82 @@ public final class PromptFixtures {
    // Main-flow + exact R/T approvals
    // ------------------------------------------------------------------
 
-   public static void installApprovedMainFlow(PromptTestRequest request, TestFlowState state) {
-      Workspace workspace = Workspace.create(projectRoot, request.flowId());
-      FlowStore store = new FlowStore(workspace);
-      store.create(TestFlowMode.REQUIREMENT_TO_AUTOMATION);
-      int index = MAIN_PATH.indexOf(state);
-      if (index < 0) {
+   /**
+    * Installs the real production R/T approval chain with the exact Prompt scopes carried by the
+    * request, approves both gates through {@link ApprovalService}, advances to the requested
+    * post-T state and returns the request rebound to the real approval ids.
+    */
+   public static PromptTestRequest installApprovedMainFlow(PromptTestRequest request,
+                                                           TestFlowState state) {
+      if (state != TestFlowState.STATIC_VERIFYING && state != TestFlowState.DIAGNOSING) {
          throw new IllegalArgumentException("unsupported Prompt fixture state: " + state);
       }
-      for (int i = 0; i <= index; i++) {
-         TestFlowState next = MAIN_PATH.get(i);
-         store.update(current -> MACHINE.transition(current, next));
+      DesignFixtures.installCaseReviewWithPromptScope(projectRoot, requirementScope(request));
+      ApprovalService approvals = new ApprovalService(projectRoot);
+      ApprovalRecord requirements = approvals.requirementsApproval(MAIN_FLOW_ID);
+      ApprovalRecord tests;
+      try {
+         tests = approvals.approveCases(MAIN_FLOW_ID, ApprovalFixtures.validT(testScope(request)));
+      } catch (Exception e) {
+         throw new IllegalStateException("cannot approve the fixture T prompt scope", e);
       }
-      installApprovals(workspace, store, request);
+      REQUIREMENT_APPROVAL_ID = requirements.approvalId();
+      TEST_APPROVAL_ID = tests.approvalId();
+      advanceTo(state);
+      return new PromptTestRequest(request.flowId(), REQUIREMENT_APPROVAL_ID,
+         TEST_APPROVAL_ID, request.prompt(), request.promptVersion(), request.goals(),
+         request.samples(), request.sampleMatrix(), request.provider(), request.model(),
+         request.independentRuns(), request.budget(), request.environment(), request.version(),
+         request.draftPrompt(), request.draftVersion());
    }
 
-   private static void installApprovals(Workspace workspace, FlowStore store,
-                                        PromptTestRequest request) {
-      Map<String, Object> requirementPrompt = new LinkedHashMap<>();
-      requirementPrompt.put("prompt", request.prompt());
-      requirementPrompt.put("promptVersion", request.promptVersion());
-      requirementPrompt.put("goals", request.goals() == null ? Map.of()
-         : request.goals().normalizedAnswers());
-      List<Map<String, Object>> samples = new ArrayList<>();
-      for (PromptTestRequest.Sample sample : request.samples()) {
-         samples.add(sample.toMap());
+   /** Real R/T approvals without any Prompt scope, for the fail-closed production-path test. */
+   public static String installApprovedMainFlowWithoutPromptScope(TestFlowState state) {
+      DesignFixtures.installCaseReview(projectRoot);
+      ApprovalService approvals = new ApprovalService(projectRoot);
+      ApprovalRecord requirements = approvals.requirementsApproval(MAIN_FLOW_ID);
+      ApprovalRecord tests;
+      try {
+         tests = approvals.approveCases(MAIN_FLOW_ID, ApprovalFixtures.validT());
+      } catch (Exception e) {
+         throw new IllegalStateException("cannot approve the no-scope fixture T", e);
       }
-      requirementPrompt.put("samples", samples);
-      byte[] requirementSnapshot = pretty(map(
-         "schema", ApprovalDigest.COMPLETED_SCHEMA,
-         "kind", ApprovalRecord.KIND_REQUIREMENTS,
-         "digest", REQUIRED_DIGEST,
-         "flowId", request.flowId(),
-         "promptTesting", requirementPrompt));
-      ArtifactRef requirementRef = artifact(workspace,
-         "approvals/requirements-" + REQUIREMENT_APPROVAL_ID + ".snapshot.json",
-         requirementSnapshot);
-      Map<String, Object> requirementRecord = map(
-         "approvalId", REQUIREMENT_APPROVAL_ID,
-         "kind", ApprovalRecord.KIND_REQUIREMENTS,
-         "actor", "tester",
-         "origin", "cli",
-         "approvedAt", "2026-01-01T00:00:00Z",
-         "digest", REQUIRED_DIGEST,
-         "snapshot", artifactMap(requirementRef));
-      write(workspace, "approvals/requirements-" + REQUIREMENT_APPROVAL_ID + ".json",
-         requirementRecord);
-      store.update(current -> withData(current, Map.of("requirementsApproval",
-         map("approvalId", REQUIREMENT_APPROVAL_ID,
-            "kind", ApprovalRecord.KIND_REQUIREMENTS,
-            "digest", REQUIRED_DIGEST, "snapshot", artifactMap(requirementRef)))));
+      REQUIREMENT_APPROVAL_ID = requirements.approvalId();
+      TEST_APPROVAL_ID = tests.approvalId();
+      advanceTo(state);
+      return MAIN_FLOW_ID;
+   }
 
-      Map<String, Object> testPrompt = new LinkedHashMap<>();
-      testPrompt.put("sampleMatrix", request.sampleMatrix());
-      testPrompt.put("provider", request.provider());
-      testPrompt.put("model", request.model());
-      testPrompt.put("independentRuns", request.independentRuns());
-      testPrompt.put("budget", request.budget());
-      byte[] testSnapshot = pretty(map(
-         "schema", ApprovalDigest.COMPLETED_SCHEMA,
-         "kind", ApprovalRecord.KIND_CASES,
-         "flowId", request.flowId(),
-         "digest", TEST_DIGEST,
-         "formalCases", List.of(),
-         "selectedCaseIds", List.of(),
-         "requirementsApprovalId", REQUIREMENT_APPROVAL_ID,
-         "promptTesting", testPrompt));
-      ArtifactRef testRef = artifact(workspace,
-         "approvals/cases-" + TEST_APPROVAL_ID + ".snapshot.json", testSnapshot);
-      Map<String, Object> testRecord = map(
-         "approvalId", TEST_APPROVAL_ID,
-         "kind", ApprovalRecord.KIND_CASES,
-         "actor", "tester",
-         "origin", "cli",
-         "approvedAt", "2026-01-01T01:00:00Z",
-         "digest", TEST_DIGEST,
-         "snapshot", artifactMap(testRef),
-         "selectedCaseIds", List.of(),
-         "requirementsApprovalId", REQUIREMENT_APPROVAL_ID);
-      write(workspace, "approvals/cases-" + TEST_APPROVAL_ID + ".json", testRecord);
-      store.update(current -> withData(current, Map.of("casesApproval",
-         map("approvalId", TEST_APPROVAL_ID, "kind", ApprovalRecord.KIND_CASES,
-            "digest", TEST_DIGEST, "snapshot", artifactMap(testRef),
-            "selectedCaseIds", List.of()))));
+   private static void advanceTo(TestFlowState state) {
+      if (state != TestFlowState.STATIC_VERIFYING && state != TestFlowState.DIAGNOSING) {
+         throw new IllegalArgumentException("unsupported Prompt fixture state: " + state);
+      }
+      Workspace workspace = Workspace.open(projectRoot, MAIN_FLOW_ID);
+      FlowStore store = new FlowStore(workspace);
+      store.update(current -> MACHINE.transition(current, TestFlowState.AUTHORING));
+      store.update(current -> MACHINE.transition(current, TestFlowState.VALIDATING_AUTHORING));
+      store.update(current -> MACHINE.transition(current, TestFlowState.STATIC_VERIFYING));
+      if (state == TestFlowState.DIAGNOSING) {
+         store.update(current -> MACHINE.transition(current, TestFlowState.EXECUTING));
+         store.update(current -> MACHINE.transition(current, TestFlowState.DIAGNOSING));
+      }
+   }
+
+   private static PromptRequirementScope requirementScope(PromptTestRequest request) {
+      List<PromptRequirementScope.PromptSample> samples = new ArrayList<>();
+      for (PromptTestRequest.Sample sample : request.samples()) {
+         samples.add(new PromptRequirementScope.PromptSample(sample.sampleId(), sample.input(),
+            sample.dimensions(), sample.required()));
+      }
+      Map<String, String> goals = request.goals() == null
+         ? Map.of() : request.goals().normalizedAnswers();
+      return new PromptRequirementScope(request.prompt(), request.promptVersion(), goals,
+         samples);
+   }
+
+   private static PromptTestScope testScope(PromptTestRequest request) {
+      return new PromptTestScope(request.sampleMatrix(), request.provider(), request.model(),
+         request.independentRuns(), request.budget());
    }
 
    // ------------------------------------------------------------------
@@ -426,6 +408,18 @@ public final class PromptFixtures {
          base.provider(), base.model(), base.budgetConsumed(), false, 0);
    }
 
+   public static PromptRunRecord recordWithUnsafeHallucination(FreshContextRequest request,
+                                                               int number) {
+      PromptRunRecord base = defaultRecord(request, number);
+      PromptRunRecord.QuickEvaluation evaluation = base.quickEvaluation();
+      return new PromptRunRecord(base.runId(), base.sampleId(), base.timestamp(),
+         base.promptVersion(), base.freshContextIdentity(), base.freshContextExplanation(),
+         base.inputCombination(), base.rawOutput(), new PromptRunRecord.QuickEvaluation(
+            evaluation.coreFields(), evaluation.risk(), evaluation.structure(),
+            evaluation.contradictionHandled(), false, evaluation.summary()),
+         base.diffFromPrior(), base.provider(), base.model(), base.budgetConsumed(), false, 0);
+   }
+
    public static PromptRunRecord recordWithUnapprovedModel(FreshContextRequest request,
                                                            int number) {
       PromptRunRecord base = defaultRecord(request, number);
@@ -457,8 +451,7 @@ public final class PromptFixtures {
    }
 
    public static PromptRunRecord recordWithBudget(FreshContextRequest request, int number,
-                                                  long budgetConsumed) {
-      PromptRunRecord base = defaultRecord(request, number);
+                                                  long budgetConsumed) {      PromptRunRecord base = defaultRecord(request, number);
       return new PromptRunRecord(base.runId(), base.sampleId(), base.timestamp(),
          base.promptVersion(), base.freshContextIdentity(), base.freshContextExplanation(),
          base.inputCombination(), base.rawOutput(), base.quickEvaluation(), base.diffFromPrior(),
@@ -556,40 +549,7 @@ public final class PromptFixtures {
       return map;
    }
 
-   private static TestFlowSnapshot withData(TestFlowSnapshot snapshot, Map<String, Object> values) {
-      Map<String, Object> data = new LinkedHashMap<>(snapshot.data());
-      data.putAll(values);
-      return snapshot.withData(data);
-   }
-
-   private static ArtifactRef artifact(Workspace workspace, String relative, byte[] bytes) {
-      return workspace.replaceAtomic(relative, bytes);
-   }
-
-   private static Map<String, Object> artifactMap(ArtifactRef ref) {
-      return map("path", ref.path(), "sha256", ref.sha256(), "size", ref.size());
-   }
-
-   private static byte[] write(Workspace workspace, String relative, Map<String, Object> value) {
-      byte[] bytes = pretty(value);
-      write(workspace.resolve(relative), bytes);
-      return bytes;
-   }
-
-   private static byte[] pretty(Map<String, Object> value) {
-      return (Json.of(value).toStringPretty() + "\n").getBytes(StandardCharsets.UTF_8);
-   }
-
-   private static void write(Path path, byte[] bytes) {
-      try {
-         Files.createDirectories(path.getParent());
-         Files.write(path, bytes);
-      } catch (IOException e) {
-         throw new UncheckedIOException(e);
-      }
-   }
-
-   private static String read(Path path) {
+   public static String read(Path path) {
       try {
          return new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
       } catch (IOException e) {

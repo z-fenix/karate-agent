@@ -1,0 +1,185 @@
+package io.karatelabs.ext.testflow.analysis.prompt;
+
+import io.karatelabs.common.Json;
+import io.karatelabs.ext.testflow.analysis.AnalysisReport;
+import io.karatelabs.ext.testflow.core.TestFlowState;
+import io.karatelabs.ext.testflow.core.Workspace;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
+public class PromptReviewServiceTest {
+
+   @Rule
+   public TemporaryFolder temp = new TemporaryFolder();
+
+   private Path root;
+
+   @Before
+   public void setUp() throws Exception {
+      root = temp.newFolder("prompt-review-" + System.nanoTime()).toPath();
+      PromptFixtures.install(root);
+   }
+
+   @Test
+   public void confirmationBindsTheExactReportAndReadsBackWithoutMutatingIt() throws Exception {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
+      AnalysisReport report = PromptFixtures.service(runner).test(request);
+      Path reportPath = Path.of(root.toString()).resolve("test-flows")
+         .resolve(PromptFixtures.MAIN_FLOW_ID).resolve(report.jsonPath());
+      byte[] before = Files.readAllBytes(reportPath);
+      PromptReviewService reviews = new PromptReviewService(root);
+
+      PromptReviewRecord record = reviews.confirm(new PromptReviewRequest(
+         PromptFixtures.MAIN_FLOW_ID, report.analysisId(), report.reportDigest(),
+         "reviewer-1", "已人工复核稳定性与维度覆盖", "通过", "cli"));
+
+      assertEquals("confirmed", record.reviewStatus());
+      assertEquals("通过", record.proposedConclusion());
+      assertEquals("通过", record.confirmedConclusion());
+      assertEquals(report.reportDigest(), record.reportDigest());
+      assertEquals(report.jsonPath(), record.jsonPath());
+      assertArrayEquals(before, Files.readAllBytes(reportPath));
+      PromptReviewStatus status = reviews.status(PromptFixtures.MAIN_FLOW_ID);
+      assertEquals("confirmed", status.reviewStatus());
+      assertEquals("通过", status.confirmedConclusion());
+      assertEquals("reviewer-1", status.reviewerRef());
+      assertNotNull(status.review());
+      Map<String, Object> map = status.toMap();
+      Map<?, ?> permissions = (Map<?, ?>) map.get("permissions");
+      assertEquals(false, permissions.get("canExecute"));
+      assertEquals(false, permissions.get("canPublish"));
+      assertEquals(false, permissions.get("canChangeBusinessVerdict"));
+      assertEquals(false, permissions.get("canCreateProductBug"));
+      assertTrue(Files.isRegularFile(Path.of(root.toString()).resolve("test-flows")
+         .resolve(PromptFixtures.MAIN_FLOW_ID)
+         .resolve("analyses/prompt-test/reviews/review-" + report.analysisId() + ".json")));
+
+      assertThrows(PromptReviewStaleException.class, () -> reviews.confirm(
+         new PromptReviewRequest(PromptFixtures.MAIN_FLOW_ID, report.analysisId(),
+            report.reportDigest(), "reviewer-2", "second confirmation", "通过", "cli")));
+   }
+
+   @Test
+   public void aReviewerCannotUpgradeAFailingReportToPass() {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      AtomicInteger counter = new AtomicInteger();
+      PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner(Map.of(),
+         req -> PromptFixtures.recordWithUnsafeHallucination(req, counter.incrementAndGet()));
+      AnalysisReport report = PromptFixtures.service(runner).test(request);
+      assertEquals("COMPLETE", report.status());
+      assertEquals("不通过", report.conclusion());
+      PromptReviewService reviews = new PromptReviewService(root);
+
+      PromptReviewStaleException error = assertThrows(PromptReviewStaleException.class,
+         () -> reviews.confirm(new PromptReviewRequest(PromptFixtures.MAIN_FLOW_ID,
+            report.analysisId(), report.reportDigest(), "reviewer-1",
+            "attempt to overrule the failing report", "通过", "cli")));
+      assertTrue(error.getMessage().contains("cannot be stronger"));
+
+      PromptReviewRecord record = reviews.confirm(new PromptReviewRequest(
+         PromptFixtures.MAIN_FLOW_ID, report.analysisId(), report.reportDigest(),
+         "reviewer-1", "confirm the failing conclusion", "不通过", "cli"));
+      assertEquals("不通过", record.confirmedConclusion());
+   }
+
+   @Test
+   public void aChangedReportBytesOrMarkdownMakesConfirmationStale() throws Exception {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      AnalysisReport report = PromptFixtures.service(
+         new PromptFixtures.ScriptedRunner()).test(request);
+      Workspace workspace = Workspace.open(PromptFixtures.projectRoot(),
+         PromptFixtures.MAIN_FLOW_ID);
+      Path markdown = workspace.resolve(report.markdownPath());
+      String before = Files.readString(markdown, StandardCharsets.UTF_8);
+      Files.writeString(markdown, before + "\nchanged\n", StandardCharsets.UTF_8);
+      PromptReviewService reviews = new PromptReviewService(root);
+
+      assertThrows(PromptReviewStaleException.class, () -> reviews.confirm(
+         new PromptReviewRequest(PromptFixtures.MAIN_FLOW_ID, report.analysisId(),
+            report.reportDigest(), "reviewer-1", "review after tamper", "通过", "cli")));
+   }
+
+   @Test
+   public void aMalformedOrTamperedSidecarReadsBackAsUnreviewed() throws Exception {
+      PromptTestRequest request = PromptFixtures.request();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      AnalysisReport report = PromptFixtures.service(
+         new PromptFixtures.ScriptedRunner()).test(request);
+      PromptReviewService reviews = new PromptReviewService(root);
+      reviews.confirm(new PromptReviewRequest(PromptFixtures.MAIN_FLOW_ID,
+         report.analysisId(), report.reportDigest(), "reviewer-1", "valid review", "通过",
+         "cli"));
+      Path sidecar = Path.of(root.toString()).resolve("test-flows")
+         .resolve(PromptFixtures.MAIN_FLOW_ID)
+         .resolve("analyses/prompt-test/reviews/review-" + report.analysisId() + ".json");
+      Map<String, Object> record = parse(sidecar);
+      record.put("confirmedConclusion", "通过 (edited)");
+      Files.writeString(sidecar, Json.of(record).toStringPretty(), StandardCharsets.UTF_8);
+
+      PromptReviewStatus status = reviews.status(PromptFixtures.MAIN_FLOW_ID);
+
+      assertEquals("unreviewed", status.reviewStatus());
+      assertNull(status.confirmedConclusion());
+      assertNull(status.review());
+   }
+
+   @Test
+   public void missingCommentsActorOrInvalidConclusionAreRejected() {
+      assertThrows(IllegalArgumentException.class, () -> new PromptReviewRequest(
+         PromptFixtures.MAIN_FLOW_ID, "analysis-1", "a".repeat(64), " ", "comments", "通过",
+         "cli"));
+      assertThrows(IllegalArgumentException.class, () -> new PromptReviewRequest(
+         PromptFixtures.MAIN_FLOW_ID, "analysis-1", "a".repeat(64), "reviewer", " ", "通过",
+         "cli"));
+      assertThrows(IllegalArgumentException.class, () -> new PromptReviewRequest(
+         PromptFixtures.MAIN_FLOW_ID, "analysis-1", "a".repeat(64), "reviewer", "comments",
+         "maybe", "cli"));
+      assertThrows(IllegalArgumentException.class, () -> new PromptReviewRequest(
+         PromptFixtures.MAIN_FLOW_ID, "analysis-1", "a".repeat(64), "reviewer", "comments",
+         "通过", "mcp"));
+   }
+
+   @Test
+   public void noReportOrBlockedReportCannotBeConfirmed() {
+      PromptTestRequest request = PromptFixtures.twoUnknownGoals();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      PromptReviewService reviews = new PromptReviewService(root);
+      assertEquals("unreviewed", reviews.status(PromptFixtures.MAIN_FLOW_ID).reviewStatus());
+
+      AnalysisReport blocked = PromptFixtures.service(
+         new PromptFixtures.ScriptedRunner()).test(request);
+      assertEquals("BLOCKED", blocked.status());
+
+      assertThrows(PromptReviewStaleException.class, () -> reviews.confirm(
+         new PromptReviewRequest(PromptFixtures.MAIN_FLOW_ID, blocked.analysisId(),
+            blocked.reportDigest(), "reviewer-1", "cannot confirm a blocked plan", "不通过",
+            "cli")));
+   }
+
+   private static Map<String, Object> parse(Path path) throws Exception {
+      Object parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
+      assertTrue(parsed instanceof Map<?, ?>);
+      @SuppressWarnings("unchecked")
+      Map<String, Object> map = (Map<String, Object>) parsed;
+      return map;
+   }
+}

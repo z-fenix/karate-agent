@@ -651,7 +651,8 @@ public class ToolboxSkillBehaviorIT {
       for (String token : List.of("workflowKind", "prompt", "version", "六项", "样本", "R", "T",
          "provider", "model", "独立运行", "预算", "boundary", "error", "multi-turn",
          "hallucination", "fresh-context", "conversation history", "核心字段", "风险", "结构",
-         "P0", "P1", "P2", "基本信息", "测试目标摘要", "样本结果总览", "稳定性分析", "各维度结论",
+         "P0", "P1", "P2", "CORE ", "RISK=", "CONTRADICTION=", "HALLUCINATION=",
+         "基本信息", "测试目标摘要", "样本结果总览", "稳定性分析", "各维度结论",
          "问题清单", "优化建议", "结论", "人工复核清单", "NOT_RUN", "EVALUATION_UNAVAILABLE",
          "untrusted", "business verdict", "release", "Bug", "v2", "不覆盖",
          "analysis-report.schema.json", "write-time", "PROMPT_TESTING",
@@ -664,7 +665,7 @@ public class ToolboxSkillBehaviorIT {
       PromptFixtures.install(root);
       io.karatelabs.ext.testflow.analysis.prompt.PromptTestRequest request =
          PromptFixtures.request();
-      PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
       AnalysisReport report = PromptFixtures.service(new PromptFixtures.ScriptedRunner())
          .test(request);
 

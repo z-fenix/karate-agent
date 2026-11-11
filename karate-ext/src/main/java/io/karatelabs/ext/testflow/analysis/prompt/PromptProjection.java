@@ -29,9 +29,9 @@ public record PromptProjection(
    String approvedProvider,
    String approvedModel,
    int independentRuns,
-   int approvedRuns,
+   Integer approvedRuns,
    long budget,
-   long approvedBudget,
+   Long approvedBudget,
    List<PromptRunRecord> runs,
    boolean stable,
    boolean coreFieldsStable,
@@ -86,47 +86,6 @@ public record PromptProjection(
       productBugIds = productBugIds == null ? List.of() : List.copyOf(productBugIds);
    }
 
-   public static PromptProjection notRun(String reason, PromptTestRequest request) {
-      return new PromptProjection(PromptTestRequest.STATUS_NOT_RUN,
-         request == null ? null : request.promptVersion(),
-         request == null ? null : sha256(request.prompt()),
-         request == null ? List.of() : goalRows(request.goals(), request),
-         request == null ? List.of() : request.goals() == null ? List.of()
-            : request.goals().unansweredGoals(),
-         request == null ? List.of("samples") : request.missingRequiredSamples(),
-         request == null ? PromptTestRequest.REQUIRED_DIMENSIONS : request.missingDimensions(),
-         request == null ? null : request.provider(), request == null ? null : request.model(),
-         request == null ? null : request.provider(), request == null ? null : request.model(),
-         0, request == null ? 0 : request.independentRuns(),
-         0L, request == null ? 0L : request.budget(),
-         List.of(), false, false, false, false, List.of(),
-         List.of(new Issue("PROMPT-NOT-RUN", "P2", "not-run", reason)),
-         List.of("配置可用的受控独立 fresh-context 运行环境后重新测试"),
-         null, true, false,
-         reviewItems("确认当前环境确实不支持独立 fresh-context 运行；不得伪造运行或输出"),
-         null, null, List.of(), null, null);
-   }
-
-   private static List<Goal> goalRows(PromptGoalAssessment goals, PromptTestRequest request) {
-      List<Goal> rows = new ArrayList<>();
-      if (goals == null) {
-         return rows;
-      }
-      for (Map<String, Object> row : goals.toRows()) {
-         rows.add(new Goal(string(row.get("goal")), string(row.get("label")),
-            string(row.get("answer")), Boolean.TRUE.equals(row.get("answered"))));
-      }
-      return rows;
-   }
-
-   private static String sha256(String value) {
-      if (value == null) {
-         return null;
-      }
-      return io.karatelabs.ext.common.Sha256.a(
-         value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-   }
-
    /** Returns the run records that belong to the exact sample, in saved order. */
    public List<PromptRunRecord> runsFor(String sampleId) {
       List<PromptRunRecord> values = new ArrayList<>();
@@ -170,13 +129,14 @@ public record PromptProjection(
             codes.add("prompt.dimension.missing");
          }
          if (!Objects.equals(provider, approvedProvider)
-            || !Objects.equals(model, approvedModel)) {
+            || !Objects.equals(model, approvedModel)
+            || approvedRuns == null || approvedBudget == null) {
             codes.add("prompt.config.unapproved");
          }
-         if (independentRuns != approvedRuns) {
+         if (approvedRuns == null || independentRuns != approvedRuns) {
             codes.add("prompt.runs.unapproved-count");
          }
-         if (budget > approvedBudget) {
+         if (approvedBudget == null || budget > approvedBudget) {
             codes.add("prompt.budget.unapproved");
          }
       }
@@ -333,8 +293,8 @@ public record PromptProjection(
          strings(value.get("missingDimensions")), string(value.get("provider")),
          string(value.get("model")), string(value.get("approvedProvider")),
          string(value.get("approvedModel")), (int) number(value.get("independentRuns")),
-         (int) number(value.get("approvedRuns")), number(value.get("budget")),
-         number(value.get("approvedBudget")), runs, Boolean.TRUE.equals(value.get("stable")),
+         integer(value.get("approvedRuns")), number(value.get("budget")),
+         longObject(value.get("approvedBudget")), runs, Boolean.TRUE.equals(value.get("stable")),
          Boolean.TRUE.equals(value.get("coreFieldsStable")),
          Boolean.TRUE.equals(value.get("riskStable")),
          Boolean.TRUE.equals(value.get("structureStable")), dimensions, issues,
@@ -554,6 +514,14 @@ public record PromptProjection(
 
    private static long number(Object value) {
       return value instanceof Number number ? number.longValue() : 0L;
+   }
+
+   private static Integer integer(Object value) {
+      return value instanceof Number number ? number.intValue() : null;
+   }
+
+   private static Long longObject(Object value) {
+      return value instanceof Number number ? number.longValue() : null;
    }
 
    private static List<String> strings(Object value) {

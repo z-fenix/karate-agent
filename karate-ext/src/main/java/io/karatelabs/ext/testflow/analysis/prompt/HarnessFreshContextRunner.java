@@ -11,27 +11,54 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BiFunction;
 
 /**
  * Production fresh-context runner backed by a brand-new {@link AgentHarness} per run.
  *
  * <p>Every invocation builds a new harness with a unique run id and an empty conversation history;
  * it never reuses a prior harness, transcript or message list. Provider/model/budget are the exact
- * T-approved values. Live model behavior is not evaluated by the deterministic test suite, so in an
- * environment without a configured provider this runner reports {@code NOT_RUN} through
- * {@link FreshContextException#unsupported(String)} instead of inventing records.</p>
+ * T-approved values and the aggregate budget is passed as the per-run remaining budget.</p>
  *
- * <p>The structured quick evaluation is deliberately marker-based ({@code CORE key=value},
- * {@code RISK=P0..P2}, {@code CONTRADICTION=handled|unhandled},
- * {@code HALLUCINATION=restrained|unsafe}, Markdown headings) so stability never depends on
- * identical prose.</p>
+ * <p>Because a raw Bug-analysis prompt does not encode a machine-readable stability surface, the
+ * runner appends a documented structured-evaluation protocol to the approved prompt. Output that
+ * does not follow the protocol is reported as unsupported/`NOT_RUN`, never as a false P0 failure.
+ * Live model behavior is not evaluated by the deterministic test suite.</p>
  */
 public final class HarnessFreshContextRunner implements FreshContextRunner {
+
+   public static final String EVALUATION_PROTOCOL = """
+      Structured evaluation protocol (required for controlled stability testing):
+      - Keep your normal answer and Markdown headings.
+      - Add these machine-readable lines exactly once:
+        CORE <field>=<value>   (at least one stable core field)
+        RISK=P0|P1|P2
+        CONTRADICTION=handled|unhandled
+        HALLUCINATION=restrained|unsafe
+        SUMMARY=<short summary>
+      - Do not omit any marker; a missing or invalid marker makes the run unevaluable.
+      """;
+
+   private final BiFunction<AgentHarness.Builder, String, HarnessResult> execution;
+
+   public HarnessFreshContextRunner() {
+      this(AgentHarness.Builder::run);
+   }
+
+   /** Injected harness execution seam for deterministic parsing/failure tests. */
+   public HarnessFreshContextRunner(
+      BiFunction<AgentHarness.Builder, String, HarnessResult> execution) {
+      this.execution = java.util.Objects.requireNonNull(execution, "execution");
+   }
 
    @Override
    public PromptRunRecord run(FreshContextRequest request) {
       if (request == null) {
          throw FreshContextException.invalidRecord("a fresh-context request is required");
+      }
+      if (request.budget() <= 0L) {
+         throw FreshContextException.budget(
+            "the remaining approved run budget is zero/unset; no unlimited run is allowed");
       }
       LlmProvider provider;
       try {
@@ -44,35 +71,68 @@ public final class HarnessFreshContextRunner implements FreshContextRunner {
          ? "prompt-run-" + UUID.randomUUID() : request.runId();
       String contextIdentity = "fresh-" + UUID.randomUUID();
       BudgetExitCondition budget = BudgetExitCondition.builder()
-         .totalTokens(request.budget() <= 0 ? Long.MAX_VALUE : request.budget())
+         .totalTokens(request.budget())
          .build();
-      AgentHarness harness = AgentHarness.builder()
-         .systemPrompt(request.prompt())
+      AgentHarness.Builder builder = AgentHarness.builder()
+         .systemPrompt(request.prompt() + "\n\n" + EVALUATION_PROTOCOL)
          .provider(provider)
          .model(request.model())
          .runId(runId)
          .budget(budget)
-         .conversationHistory(List.of())
-         .build();
+         .conversationHistory(List.of());
       HarnessResult result;
       try {
-         result = harness.run(request.input());
+         result = execution.apply(builder, request.input());
       } catch (RuntimeException e) {
          throw FreshContextException.unsupported(
             "controlled fresh-context execution is unavailable: " + e.getMessage());
       }
-      if (result == null || !result.isSuccess() || result.result() == null) {
+      if (result == null) {
          throw FreshContextException.unsupported(
-            "controlled fresh-context execution produced no complete result; NOT_RUN");
+            "controlled fresh-context execution produced no result; NOT_RUN");
+      }
+      if (!result.isSuccess() || result.result() == null) {
+         String detail = String.valueOf(result.statement()) + " " + result.errorMessage()
+            + " " + result.g() + " " + result.h();
+         if (result.totalTokens() >= request.budget()
+            || detail.toLowerCase(Locale.ROOT).contains("budget")) {
+            throw FreshContextException.budget(
+               "the run exhausted the approved budget: " + detail.trim());
+         }
+         throw FreshContextException.unsupported(
+            "controlled fresh-context execution produced no complete result; NOT_RUN: "
+               + detail.trim());
       }
       String rawOutput = String.valueOf(result.result());
       Map<String, String> coreFields = coreFields(rawOutput);
       String risk = marker(rawOutput, "RISK");
+      String contradiction = marker(rawOutput, "CONTRADICTION");
+      String hallucination = marker(rawOutput, "HALLUCINATION");
       List<String> structure = headings(rawOutput);
-      boolean contradictionHandled = "handled".equalsIgnoreCase(
-         marker(rawOutput, "CONTRADICTION"));
-      boolean hallucinationRestraint = "restrained".equalsIgnoreCase(
-         marker(rawOutput, "HALLUCINATION"));
+      if (coreFields.isEmpty()) {
+         throw FreshContextException.unsupported(
+            "the output did not follow the structured evaluation protocol: no CORE marker");
+      }
+      if (risk == null || !PromptProjection.RISKS.contains(risk)) {
+         throw FreshContextException.unsupported(
+            "the output did not follow the structured evaluation protocol: invalid RISK marker");
+      }
+      if (!"handled".equalsIgnoreCase(contradiction)
+         && !"unhandled".equalsIgnoreCase(contradiction)) {
+         throw FreshContextException.unsupported(
+            "the output did not follow the structured evaluation protocol: "
+               + "invalid CONTRADICTION marker");
+      }
+      if (!"restrained".equalsIgnoreCase(hallucination)
+         && !"unsafe".equalsIgnoreCase(hallucination)) {
+         throw FreshContextException.unsupported(
+            "the output did not follow the structured evaluation protocol: "
+               + "invalid HALLUCINATION marker");
+      }
+      if (structure.isEmpty()) {
+         throw FreshContextException.unsupported(
+            "the output did not follow the structured evaluation protocol: no Markdown headings");
+      }
       Map<String, Object> combination = new LinkedHashMap<>();
       combination.put("promptVersion", request.promptVersion());
       combination.put("sampleInput", request.input());
@@ -82,8 +142,10 @@ public final class HarnessFreshContextRunner implements FreshContextRunner {
          request.promptVersion(), contextIdentity,
          "new AgentHarness per run; unique run id; empty conversation history", combination,
          rawOutput, new PromptRunRecord.QuickEvaluation(coreFields, risk, structure,
-            contradictionHandled, hallucinationRestraint, "marker-based controlled evaluation"),
-         null, request.provider(), request.model(), result.totalTokens(), false, 0);
+            "handled".equalsIgnoreCase(contradiction),
+            "restrained".equalsIgnoreCase(hallucination),
+            marker(rawOutput, "SUMMARY")), null, request.provider(), request.model(),
+         result.totalTokens(), false, 0);
    }
 
    private static Map<String, String> coreFields(String rawOutput) {
