@@ -40,7 +40,20 @@ public class LocalApiWebEndToEndIT {
             + "diagnose and export the approved API + desktop Web scope; see retained summary.json",
             TestFlowState.COMPLETED, result.state());
          result.assertActualApiWebAcceptance();
+         flow.recordMeasuredAcceptance();
       }
+   }
+
+   @Test
+   public void inaccessibleOwnedBrowserStartupCleansOnlyItsPartialProfile() throws Exception {
+      io.karatelabs.ext.testflow.automation.web.OwnedBrowserSafetyTest.assertPartialStartupCleanup(
+         java.nio.file.Path.of("target/test-flow-e2e/browser-startup", "run-" + java.util.UUID.randomUUID()).toAbsolutePath());
+   }
+
+   @Test
+   public void ownedBrowserCloseSettlesItsHelpersBeforeRemovingTheProfile() throws Exception {
+      io.karatelabs.ext.testflow.automation.web.OwnedBrowserSafetyTest.assertOwnedClose(
+         java.nio.file.Path.of("target/test-flow-e2e/browser-close", "run-" + java.util.UUID.randomUUID()).toAbsolutePath());
    }
 
    @Test
@@ -67,8 +80,8 @@ public class LocalApiWebEndToEndIT {
          String tSnapshot = Sha256.a(Files.readAllBytes(flow.workspace().resolve(t.snapshot().path())));
          var changed = flow.workspace().resolve(requirementsChanged ? "requirements/ledger.md" : "design/canonical-cases.json");
          Files.writeString(changed, Files.readString(changed).replace(
-            requirementsChanged ? "JSON total 5" : "Zero lower boundary, reviewed",
-            requirementsChanged ? "JSON total 6" : "Changed without T authorization"));
+            requirementsChanged ? "total 5" : "Zero lower boundary, reviewed",
+            requirementsChanged ? "total 6" : "Changed without T authorization"));
          assertEquals("APPROVAL_REQUIRED", flow.call("resume", FlowProbe.FLOW_ID).get("code"));
          assertEquals(requirementsChanged ? TestFlowState.CLARIFYING : TestFlowState.AUDITING, flow.state());
          assertEquals(!requirementsChanged, flow.service.status(FlowProbe.FLOW_ID).requirementsApprovalCurrent());

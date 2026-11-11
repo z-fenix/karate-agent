@@ -159,8 +159,16 @@ final class ProductionFormalRunner {
       }
       if (!evidence.runId().isBlank()) {
          try {
-            persistWorkspaceEvidence(workspace, record, evidence);
-         } catch (RuntimeException e) {
+            for (ArtifactRef artifact : record.artifacts()) {
+               Path original = workspace.projectRoot().resolve(artifact.path()).normalize();
+               Path owned = workspace.projectRoot().resolve("runs").resolve(record.runId()).toRealPath();
+               if (!original.toRealPath().startsWith(owned)) throw new SecurityException("native artifact escapes owned run");
+               byte[] bytes = Files.readAllBytes(original);
+               if (bytes.length != artifact.size() || !Sha256.a(bytes).equals(artifact.sha256()))
+                  throw new SecurityException("native artifact changed before mirror");
+               workspace.replaceAtomic(artifact.path(), bytes);
+            }
+         } catch (IOException | RuntimeException e) {
             issues.add("evidence.mirror:" + message(e));
          }
       }
@@ -192,6 +200,21 @@ final class ProductionFormalRunner {
       // reuses the replay-carried check artifact and never re-reads the saved source; any residual
       // record problem becomes an issue on the returned Pending instead of releasing the key.
       List<String> issues = new ArrayList<>();
+      // Capture the actual terminal page before closing this run's owned session. These bytes
+      // remain Web-channel evidence; they are never relabelled as native REST Runner reports.
+      List<ArtifactRef> observedArtifacts = new ArrayList<>(evidence.artifacts());
+      try {
+         String dom = session.dom();
+         if (dom == null || dom.isBlank()) throw new IllegalStateException("formal Web DOM is unavailable");
+         observedArtifacts.add(workspace.replaceAtomic("runs/" + runId + "/dom.html", dom.getBytes(StandardCharsets.UTF_8)));
+         observedArtifacts.add(session.screenshot(workspace, "runs/" + runId + "/screenshots/final.png", "formal terminal page"));
+      } catch (RuntimeException captureFailure) {
+         issues.add("evidence.web-capture:" + message(captureFailure));
+      }
+      evidence = new RunEvidence(evidence.schema(), evidence.runId(), evidence.origin(), evidence.mode(),
+         evidence.terminalStatus(), evidence.settled(), evidence.dryRun(), evidence.modelInvoked(), evidence.cleanReset(),
+         evidence.simulated(), evidence.sourceDigest(), evidence.approvedCaseDigest(), evidence.target(), evidence.selectedUnits(),
+         evidence.executedUnits(), evidence.assertions(), observedArtifacts, evidence.attributes());
       byte[] checkBytes = null;
       try {
          checkBytes = Files.readAllBytes(workspace.resolve(manifest.scriptRef()));
@@ -275,6 +298,9 @@ final class ProductionFormalRunner {
          artifacts.add(meta.check());
       }
       artifacts.add(meta.artifact());
+      for (ArtifactRef artifact : evidence.artifacts()) {
+         if (artifact.path().startsWith("runs/" + runId + "/") && !artifacts.contains(artifact)) artifacts.add(artifact);
+      }
       ArtifactRef evidenceRef = evidenceArtifact("runs/" + runId
          + "/testflow-run-evidence.json", evidence, issues);
       if (evidenceRef != null) {

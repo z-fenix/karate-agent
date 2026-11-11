@@ -671,6 +671,9 @@ public final class TestFlowService {
       }
       if (isPostAuthoring(flow.state())) {
          invalidateStaleCasesIfNeeded(workspace, store);
+         if (isPostAuthoring(store.load().state())) {
+            new io.karatelabs.ext.testflow.automation.PostApprovalCoordinator(workspace, stageExecutor, exportRedactor).resume();
+         }
          return status(workspace.flowId());
       }
       return status(workspace.flowId());
@@ -1455,6 +1458,9 @@ public final class TestFlowService {
 
    private List<String> statusBlockers(Workspace workspace, TestFlowSnapshot flow) {
       LinkedHashSet<String> blockers = new LinkedHashSet<>();
+      if (flow.state() == TestFlowState.BLOCKED && flow.data().get("blockers") instanceof List<?> postApproval) {
+         for (Object reason : postApproval) if (reason instanceof String text) blockers.add(exportRedactor.apply(text));
+      }
       Object inputRequired = flow.data().get("inputRequired");
       if (Boolean.TRUE.equals(inputRequired)) {
          blockers.add("input-required");

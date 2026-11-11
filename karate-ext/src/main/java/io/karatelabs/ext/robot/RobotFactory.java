@@ -226,6 +226,60 @@ public class RobotFactory implements SimpleObject {
       return var7;
    }
 
+   /** Launch-only channel ownership: never resolves an ambient interactive attach URL. */
+   public static Bot createOwned(Path directory, Consumer<String> logCallback) {
+      String attach = System.getenv("KARATE_CDP_URL");
+      if (attach != null && !attach.isBlank()) {
+         throw new SecurityException("launch-only browser refuses ambient CDP attachment");
+      }
+      Path profile = directory.toAbsolutePath().normalize().resolve("profile");
+      if (Files.exists(profile) || Files.isSymbolicLink(profile)) {
+         throw new SecurityException("owned browser requires a fresh isolated profile");
+      }
+      createChromePreferences(profile.toString());
+      CdpDriverOptions options = CdpDriverOptions.builder().userDataDir(profile.toString())
+         .host("127.0.0.1").timeout(15000).pageLoadStrategy(PageLoadStrategy.DOMCONTENT)
+         .addOptions(List.of("--disable-background-networking", "--disable-component-update",
+            "--disable-default-apps", "--disable-sync", "--no-default-browser-check",
+            "--metrics-recording-only", "--disable-domain-reliability", "--no-pings",
+            "--disable-features=OptimizationHints,MediaRouter,Translate", "about:blank")).build();
+      CdpLauncher launcher = CdpLauncher.start(options);
+      CdpDriver driver = null;
+      try {
+         driver = CdpDriver.connect(launcher.getWebSocketUrl(), options);
+         int id = INSTANCE_SEQ.incrementAndGet();
+         Bot bot = new Bot(id, driver, logCallback, false);
+         bot.setAttached(false);
+         bot.setOnDestroy(() -> closeOwnedLauncher(launcher));
+         bot.getAgentDriver().setScreenshotsDir(directory.resolve("screenshots"));
+         AGENTS.put(id, bot);
+         return bot;
+      } catch (RuntimeException | Error failure) {
+         try { if (driver != null) driver.quit(); }
+         finally { launcher.closeAndWait(); }
+         throw failure;
+      }
+   }
+
+   private static void closeOwnedLauncher(CdpLauncher launcher) {
+      try {
+         // This URL came only from this launch, never an ambient attach setting. Graceful browser
+         // shutdown lets its network/cache helpers flush before the isolated profile is removed.
+         var browser = io.karatelabs.driver.cdp.CdpClient.connect(launcher.getWebSocketUrl(), java.time.Duration.ofSeconds(5));
+         try { logger.debug("owned browser graceful close response: {}", browser.browserMethod("Browser.close").send()); }
+         finally { browser.close(); }
+      } catch (RuntimeException closed) {
+         logger.debug("owned browser graceful close ended: {}", closed.getClass().getSimpleName());
+      } finally {
+         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+         while (launcher.isRunning() && System.nanoTime() < deadline) {
+            try { Thread.sleep(50); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); break; }
+         }
+         launcher.closeAndWait(); // bounded fallback, only this launcher's own process
+      }
+   }
+
    private static String resolveAttachUrl(String var0) {
       String var1 = var0 != null && !var0.isEmpty() ? var0 : System.getenv("KARATE_CDP_URL");
       return var1 != null && !var1.isEmpty() ? var1 : null;

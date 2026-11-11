@@ -147,9 +147,10 @@ public final class KarateRunGateway implements RunGateway {
          if (observationAdapter instanceof ProtocolRunCapture capture) {
             writeAtomic(runsRoot.resolve(runId).resolve("testflow-native-protocol.json"), MAPPER.writeValueAsBytes(capture.proof(runId)));
          }
+         // Finalize meta before capturing its digest in the run evidence inventory.
+         mergeMeta(request, runId, source, observation);
          RunEvidence evidence = buildEvidence(request, runId, terminalStatus, source, observation);
          writeAtomic(runsRoot.resolve(runId).resolve(EVIDENCE_FILE), evidenceBytes(evidence));
-         mergeMeta(request, runId, source, observation);
          artifacts = artifacts(runId);
       } catch (RuntimeException e) {
          if (!(observationAdapter instanceof ProtocolRunCapture) || total == 0) throw e;
@@ -475,7 +476,17 @@ public final class KarateRunGateway implements RunGateway {
          return expected;
       }
       String actual = extract(error, "actual:");
-      return actual;
+      if (!actual.isBlank()) return actual;
+      // The native Runner's scalar Match failure has no "actual:" label. Accept only
+      // its exact top-level EQUALS shape and corroborate the recorded expected literal
+      // against the saved assertion. Nested/object/multiline failures remain incomplete.
+      if (error != null) {
+         Matcher scalar = Pattern.compile("(?s)^match failed: EQUALS\\R\\s*\\$ \\| not equal \\((STRING|NUMBER|BOOLEAN|NULL):(STRING|NUMBER|BOOLEAN|NULL)\\)\\R\\s*([^\\r\\n]+)\\R\\s*([^\\r\\n]+)\\s*$").matcher(error.trim());
+         if (scalar.matches() && unquote(scalar.group(4)).equals(expected)) {
+            return unquote(scalar.group(3));
+         }
+      }
+      return "";
    }
 
    private static String extract(String error, String label) {

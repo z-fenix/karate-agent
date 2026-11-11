@@ -46,6 +46,8 @@ public interface WebDriverSessionProvider {
 
    static WebDriverSessionProvider robot() {
       return new WebDriverSessionProvider() {
+         private final java.util.Map<WebDriverSession, Path> owned = java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
+
          @Override
          public WebDriverSession open(Path projectRoot) {
             return open(projectRoot, "single");
@@ -53,19 +55,41 @@ public interface WebDriverSessionProvider {
 
          @Override
          public WebDriverSession open(Path projectRoot, String batchId) {
+            String attach = System.getenv("KARATE_CDP_URL");
+            if (attach != null && !attach.isBlank()) {
+               throw new SecurityException("launch-only browser refuses ambient CDP attachment");
+            }
             Path directory = scratchDirectory(projectRoot, batchId);
-            Bot bot = RobotFactory.createDirect(false, false, directory, null);
-            return BotWebDriverSession.owned(bot);
+            try {
+               Path root = projectRoot.toRealPath();
+               Files.createDirectories(directory.getParent());
+               if (!directory.getParent().toRealPath().startsWith(root)
+                  || Files.exists(directory) || Files.isSymbolicLink(directory)) {
+                  throw new SecurityException("owned browser scratch must be fresh and confined");
+               }
+               Files.createDirectory(directory);
+            } catch (IOException e) {
+               throw new IllegalStateException("cannot create owned browser scratch", e);
+            }
+            try {
+               Bot bot = RobotFactory.createOwned(directory, null);
+               WebDriverSession session = BotWebDriverSession.owned(bot);
+               owned.put(session, directory);
+               return session;
+            } catch (RuntimeException | Error failure) {
+               deleteOwnedScratch(directory);
+               throw failure;
+            }
          }
 
          @Override
          public void close(Path projectRoot, String batchId, WebDriverSession session) {
+            Path directory = owned.remove(session);
+            if (directory == null) return; // A path/batch name alone never establishes ownership.
             try {
-               if (session != null) {
-                  session.close();
-               }
+               session.close();
             } finally {
-               deleteOwnedScratch(scratchDirectory(projectRoot, batchId));
+               deleteOwnedScratch(directory);
             }
          }
       };
@@ -89,21 +113,29 @@ public interface WebDriverSessionProvider {
          || !"runs".equals(directory.getParent().getFileName().toString())) {
          return;
       }
-      if (!Files.isDirectory(directory)) {
+      if (!Files.isDirectory(directory, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+         || Files.isSymbolicLink(directory.getParent())) {
          return;
       }
-      try (Stream<Path> walk = Files.walk(directory)) {
-         walk.sorted(Comparator.reverseOrder()).forEach(path -> {
-            try {
-               Files.deleteIfExists(path);
-            } catch (IOException e) {
-               LOGGER.debug("could not remove owned Web browser scratch {}: {}",
-                  path, e.getMessage());
-            }
-         });
-      } catch (IOException e) {
-         LOGGER.debug("could not enumerate owned Web browser scratch {}: {}",
-            directory, e.getMessage());
+      try {
+         if (!directory.getParent().toRealPath().equals(directory.getParent().toAbsolutePath().normalize())) return;
+      } catch (IOException unavailable) { return; }
+      // Chrome's short-lived owned helpers may finish flushing just after its parent exits.
+      // Re-enumerate only this captured directory for at most three seconds, without following links.
+      for (int attempt = 0; attempt < 30; attempt++) {
+         try (Stream<Path> walk = Files.walk(directory)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(path -> {
+               try { Files.deleteIfExists(path); }
+               catch (IOException pendingFlush) { /* bounded re-enumeration below */ }
+            });
+         } catch (IOException pendingFlush) { /* bounded re-enumeration below */ }
+         if (!Files.exists(directory, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+         try { Thread.sleep(100); }
+         catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("owned browser cleanup interrupted", interrupted);
+         }
       }
+      throw new IllegalStateException("owned browser scratch cleanup did not settle within three seconds");
    }
 }

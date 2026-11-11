@@ -20,13 +20,13 @@ public class LocalShowcaseSutTest {
          assertEquals(List.of(), sut.requests());
          Response red = get(sut.origin() + "/api/sum?a=2&b=3");
          assertEquals(200, red.status());
-         assertEquals(Map.of("total", 4), Json.parseStrict(red.body()));
+         assertEquals(Map.of("code", 0, "total", 4), Json.parseStrict(red.body()));
          Response boundary = get(sut.origin() + "/api/sum?a=0&b=0");
          assertEquals(200, boundary.status());
-         assertEquals(Map.of("total", 0), Json.parseStrict(boundary.body()));
+         assertEquals(Map.of("code", 0, "total", 0), Json.parseStrict(boundary.body()));
          Response invalid = get(sut.origin() + "/api/sum");
          assertEquals(400, invalid.status());
-         assertEquals(Map.of("error", "missing"), Json.parseStrict(invalid.body()));
+         assertEquals(Map.of("code", 4001, "error", "missing"), Json.parseStrict(invalid.body()));
          Response page = get(sut.origin() + "/showcase");
          assertEquals(200, page.status());
          try (var in = getClass().getResourceAsStream("/test-flow-e2e/showcase.html")) {

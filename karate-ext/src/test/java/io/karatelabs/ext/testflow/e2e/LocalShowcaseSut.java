@@ -50,11 +50,11 @@ final class LocalShowcaseSut implements AutoCloseable {
          } else if ("/api/sum".equals(exchange.getRequestURI().getPath())) {
             String query = exchange.getRequestURI().getRawQuery();
             if ("a=2&b=3".equals(query)) {
-               json(exchange, 200, Map.of("total", 4)); // deliberate local product-red behavior
+               json(exchange, 200, Map.of("code", 0, "total", 4)); // deliberate local product-red behavior
             } else if ("a=0&b=0".equals(query)) {
-               json(exchange, 200, Map.of("total", 0));
+               json(exchange, 200, Map.of("code", 0, "total", 0));
             } else {
-               json(exchange, 400, Map.of("error", "missing"));
+               json(exchange, 400, Map.of("code", 4001, "error", "missing"));
             }
          } else {
             json(exchange, 404, Map.of("error", "notfound"));

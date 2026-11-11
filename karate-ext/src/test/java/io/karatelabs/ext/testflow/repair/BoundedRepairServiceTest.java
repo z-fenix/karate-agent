@@ -281,6 +281,21 @@ public class BoundedRepairServiceTest {
             requests.get() >= 2);
          assertTrue(Files.isRegularFile(setup.workspace()
             .resolve("execution/formal/" + result.formalRunId() + ".json")));
+         assertTrue("completion must publish final refreshed inventory, not leave the pre-repair digest",
+            Files.isRegularFile(setup.workspace().resolve("automation/manifest.json")));
+         Map<?, ?> inventory = (Map<?, ?>) io.karatelabs.common.Json.parseStrict(Files.readString(setup.workspace().resolve("automation/manifest.json")));
+         Map<?, ?> published = (Map<?, ?>) ((List<?>) inventory.get("manifests")).getFirst();
+         assertEquals(result.afterSourceDigest(), published.get("sourceDigest"));
+         assertEquals("verified-green", published.get("technicalValidation"));
+         assertFalse(((List<?>) published.get("authoringRunIds")).isEmpty());
+         var refreshed = tools.jackson.databind.json.JsonMapper.builder().build().convertValue(published, AutomationManifest.class);
+         var request = io.karatelabs.ext.testflow.execution.ExecutionRequest.builder().workspace(setup.workspace())
+            .manifests(List.of(refreshed)).configVersion("cfg-1").build();
+         var owner = io.karatelabs.ext.testflow.execution.FormalExecutionService.at(project);
+         var adopted = owner.bindCompletedRegression(request, "completed-regression", result.regressionBatchId());
+         assertEquals(result.formalRunId(), adopted.runs().getFirst().runId());
+         assertEquals(result.regressionBatchId(), owner.reconcile(request, "completed-regression").batchId());
+         assertEquals(2, requests.get());
       } finally {
          server.stop(0);
       }
@@ -321,7 +336,7 @@ public class BoundedRepairServiceTest {
    }
 
    @Test
-   public void fabricatedVerifiedClaimIsIgnoredAndCannotDriveFormalExecution()
+   public void fabricatedVerifiedClaimIsIgnoredWhileRealProductRedQualifiesFormalConfirmation()
       throws Exception {
       java.util.concurrent.atomic.AtomicInteger requests =
          new java.util.concurrent.atomic.AtomicInteger();
@@ -351,13 +366,11 @@ public class BoundedRepairServiceTest {
 
          assertFalse("a forged verified-green claim must not become Task 4 green",
             AutomationManifest.VERIFIED_GREEN.equals(result.validationStatus()));
-         assertEquals(AutomationManifest.INCONCLUSIVE, result.validationStatus());
-         assertTrue(codes(result).contains("validation.not-eligible"));
-         assertFalse(result.complete());
-         assertTrue("fabricated records must not drive formal execution",
-            result.formalRunId().isBlank());
-         assertEquals("", result.formalTerminalStatus());
-         assertEquals("only the real authoring validation may call the SUT", 1, requests.get());
+         assertEquals(AutomationManifest.VALIDATED_PRODUCT_RED, result.validationStatus());
+         assertTrue(codes(result).toString(), result.complete());
+         assertFalse("only the new real authoring proof, not the forged claim, may qualify this formal run", result.formalRunId().isBlank());
+         assertEquals("failed", result.formalTerminalStatus());
+         assertEquals("real authoring plus independent product-red confirmation", 2, requests.get());
          String afterDigest = Sha256.a(after);
          Path evidence = setup.workspace().resolve("automation/evidence/USR-001-repair-"
             + afterDigest.substring(0, 12) + "-authoring-evidence.json");
@@ -662,8 +675,7 @@ public class BoundedRepairServiceTest {
       java.util.concurrent.atomic.AtomicInteger requests =
          new java.util.concurrent.atomic.AtomicInteger();
       java.util.concurrent.atomic.AtomicReference<String> body =
-         new java.util.concurrent.atomic.AtomicReference<>(
-            RepairProductionFixtures.redBody());
+         new java.util.concurrent.atomic.AtomicReference<>("not-json");
       com.sun.net.httpserver.HttpServer server = RepairProductionFixtures.server(requests, body);
       server.start();
       try {

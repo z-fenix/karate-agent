@@ -110,7 +110,7 @@ public final class BoundedRepairService {
    }
 
    /** Durable consumed-attempt count for observability and deterministic contention tests. */
-   int usedRepairs(RepairContext context) {
+   public int usedRepairs(RepairContext context) {
       return usedAttempts(context);
    }
 
@@ -326,7 +326,8 @@ public final class BoundedRepairService {
             : RepairResult.DECISION_COMPLETION_REJECTED,
          complete, issues, validationStatus, formalRunId, formalTerminal, batch,
          regressionIncomplete, List.copyOf(disclosures));
-      return locked(() -> finalizeCompletion(context, attemptId, plan, result, batch));
+      CompletionPlan completedPlan = new CompletionPlan(plan.attempt(), formalManifest, formalManifests, null);
+      return locked(() -> finalizeCompletion(context, attemptId, completedPlan, result, batch));
    }
 
    private CompletionPlan prepareCompletion(RepairContext context, String attemptId,
@@ -468,6 +469,10 @@ public final class BoundedRepairService {
             result.regressionIncomplete(), result.disclosures());
          persistCompletion(context, attemptId, rejected, batch);
          return rejected;
+      }
+      if (result.complete() && batch != null) {
+         io.karatelabs.ext.testflow.automation.ConditionalAuthoringService.publish(workspace,
+            plan.manifests().stream().map(manifest -> new io.karatelabs.ext.testflow.automation.AuthoringResult(manifest, List.of(), false, "yes")).toList());
       }
       persistCompletion(context, attemptId, result, batch);
       return result;

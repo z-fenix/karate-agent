@@ -9,7 +9,7 @@ final class ExecutionPolicy {
    static final List<String> SELECTED = List.of("API-RED", "API-BOUNDARY", "API-INVALID", "WEB-001");
 
    static CaseApprovalRequest.ExecutionPolicy localApiAndWeb(String origin) {
-      return new CaseApprovalRequest.ExecutionPolicy("owned-local-showcase:" + origin,
+      return new CaseApprovalRequest.ExecutionPolicy("owned-local-showcase",
          List.of("127.0.0.1"), List.of("http", "rest"), List.of("chrome"),
          List.of("anonymous-local-reader"), List.of(), List.of(), List.of(), "none", 0, 2);
    }

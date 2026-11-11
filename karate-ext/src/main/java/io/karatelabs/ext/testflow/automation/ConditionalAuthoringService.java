@@ -46,7 +46,9 @@ public final class ConditionalAuthoringService {
       catch (Exception e) { throw new IllegalStateException("conditional authoring failed", e); }
    }
 
-   static void publish(Workspace workspace, List<AuthoringResult> results) {
+   /** Shared sidecar publisher for channel authoring and trusted repair completion. Publication
+    * alone grants no eligibility: static/formal owners independently recheck R/T and saved bytes. */
+   public static void publish(Workspace workspace, List<AuthoringResult> results) {
       if (results.isEmpty()) return;
       List<Object> entries = new ArrayList<>();
       if (Files.exists(workspace.resolve(ApprovedEvidenceIndex.MANIFEST_FILE))) {

@@ -6,9 +6,9 @@ Only read-only GET requests and an isolated desktop Chrome profile are allowed. 
 external services, browser recording, database, tracker, broker, model provider or mobile execution.
 
 ## API
-GET /api/sum?a=2&b=3 shall return HTTP 200 and JSON total 5.
-GET /api/sum?a=0&b=0 shall return HTTP 200 and JSON total 0 (lower boundary).
-GET /api/sum shall return HTTP 400 and JSON error missing (negative input).
+GET /api/sum?a=2&b=3 shall return HTTP 200 and JSON code 0, total 5.
+GET /api/sum?a=0&b=0 shall return HTTP 200 and JSON code 0, total 0 (lower boundary).
+GET /api/sum shall return HTTP 400 and JSON code 4001, error missing (negative input).
 The fixture intentionally implements total 4 for 2+3. This is a local product defect, not an
 approved expectation change; do not repair the assertion to obtain green.
 

@@ -68,9 +68,9 @@ final class ScriptedStageModel implements LlmClient {
          DesignFixtures.coverageGeneral("Showcase"), List.of(), List.of(), List.of()));
       report.put("requirement_understanding", understanding);
       report.put("confirmed_items", List.of(
-         item("C001", "GET /api/sum?a=2&b=3 returns HTTP 200 and JSON total 5", 9),
-         item("C002", "GET /api/sum?a=0&b=0 returns HTTP 200 and JSON total 0", 10),
-         item("C003", "GET /api/sum without inputs returns HTTP 400 and JSON error missing", 11),
+         item("C001", "GET /api/sum?a=2&b=3 returns HTTP 200 and JSON code 0, total 5", 9),
+         item("C002", "GET /api/sum?a=0&b=0 returns HTTP 200 and JSON code 0, total 0", 10),
+         item("C003", "GET /api/sum without inputs returns HTTP 400 and JSON code 4001, error missing", 11),
          item("C004", "GET /showcase displays Total: 5 at #total", 17)));
       report.put("questions", List.of(ClarificationFixtures.question("Q001", "主流程",
          "Do missing inputs return 400 error missing rather than zero?", "Showcase", "P0",
@@ -106,9 +106,10 @@ final class ScriptedStageModel implements LlmClient {
    private static CanonicalCase api(String id, String title, String criterion, String origin, String path,
                                     String status, String body, String point) {
       Map<String, Object> metadata = metadata(criterion, origin, "api", "api", point);
-      metadata.put("assertionPlan", List.of("GET " + path, status, body, criterion));
+      String code = "API-INVALID".equals(id) ? "business.code 4001" : "business.code 0";
+      metadata.put("assertionPlan", List.of("GET " + origin + path, status, code, body, criterion));
       return new CanonicalCase(id, "Showcase", title, "Read-only test-owned loopback service",
-         "1. GET " + path, "1. " + status + "\n2. " + body, "P1", "未执行", "formal", null, metadata);
+         "1. GET " + origin + path, "1. " + status + "\n2. " + code + "\n3. " + body, "P1", "未执行", "formal", null, metadata);
    }
 
    private static Map<String, Object> metadata(String criterion, String target, String surface, String layer, String point) {

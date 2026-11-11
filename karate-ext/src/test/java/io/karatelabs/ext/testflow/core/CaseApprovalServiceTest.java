@@ -159,7 +159,7 @@ public class CaseApprovalServiceTest {
       assertEquals(TestFlowState.AUTHORING, flow.resume(DesignFixtures.FLOW_ID).state());
 
       DesignFixtures.changeExecutionResult("TC-FORMAL-001", "不通过");
-      assertEquals(TestFlowState.AUTHORING, flow.resume(DesignFixtures.FLOW_ID).state());
+      assertEquals(TestFlowState.VALIDATING_AUTHORING, flow.resume(DesignFixtures.FLOW_ID).state());
       assertTrue(approvals.isCurrent(approval));
 
       DesignFixtures.changeCandidateGap("TC-CAND-001", "definition changed after authoring");

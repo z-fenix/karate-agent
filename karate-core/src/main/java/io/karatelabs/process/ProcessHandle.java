@@ -248,7 +248,8 @@ public class ProcessHandle implements SimpleObject {
 
    public int waitSync() {
       try {
-         int code = this.exitFuture.get();
+         int code = this.closed.get() && this.process != null ? this.process.waitFor() : this.exitFuture.get();
+         this.exitCode = code;
          this.waitForStreamReaders();
          return code;
       } catch (Exception var2) {
@@ -258,7 +259,15 @@ public class ProcessHandle implements SimpleObject {
 
    public int waitSync(long timeoutMillis) {
       try {
-         int code = this.exitFuture.get(timeoutMillis, TimeUnit.MILLISECONDS);
+         int code;
+         if (this.closed.get() && this.process != null) {
+            // close() interrupts the asynchronous waiter; wait on the actual owned OS process.
+            if (!this.process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)) throw new TimeoutException();
+            code = this.process.exitValue();
+         } else {
+            code = this.exitFuture.get(timeoutMillis, TimeUnit.MILLISECONDS);
+         }
+         this.exitCode = code;
          this.waitForStreamReaders();
          return code;
       } catch (TimeoutException var4) {
@@ -331,6 +340,9 @@ public class ProcessHandle implements SimpleObject {
    }
 
    public void close(boolean force) {
+      // A later force request must still escalate this exact process. The closed flag controls
+      // reader/executor cleanup, not whether a previously requested graceful stop succeeded.
+      if (force && this.process != null && this.process.isAlive()) this.process.destroyForcibly();
       if (this.closed.compareAndSet(false, true)) {
          if (force) {
             this.process.destroyForcibly();

@@ -118,8 +118,159 @@ public final class FormalExecutionService {
       }
    }
 
+   /** Durable execution-owner operation. A started operation without a settled owned batch is
+    * deliberately not replayable; StageJournal recovery alone cannot grant execution. */
+   public FormalRunBatch executeOnce(ExecutionRequest request, String operationId) {
+      if (operationId == null || !operationId.matches("[A-Za-z0-9._-]{1,160}")) throw new IllegalArgumentException("invalid formal operation id");
+      try {
+         return new FlowStore(request.workspace()).withLock(() -> {
+            var store = new FlowStore(request.workspace());
+            var operations = map(store.load().data().get("formalOperations"));
+            String binding = requestBinding(request);
+            if (operations.containsKey(operationId)) return reconcile(request, operationId);
+            Map<String, Object> operation = new LinkedHashMap<>();
+            operation.put("binding", binding);
+            operation.put("batchId", "formal-batch-" + UUID.randomUUID());
+            operation.put("status", "started");
+            operations.put(operationId, operation);
+            store.update(flow -> { var data = new LinkedHashMap<>(flow.data()); data.put("formalOperations", operations); return flow.withData(data); });
+            executeLocked(request.workspace(), request, string(operation.get("batchId")), operationId);
+            return reconcile(request, operationId);
+         });
+      } catch (RuntimeException failure) { throw failure; }
+      catch (Exception failure) { throw new IllegalStateException("formal operation failed", failure); }
+   }
+
+   /** Adopts the existing regression settled by BoundedRepairService.complete; never executes a
+    * second suite. Exact current approval, configuration, source inventory and original receipts
+    * must all match before this operation can become the coordinator's current formal batch. */
+   public FormalRunBatch bindCompletedRegression(ExecutionRequest request, String operationId, String batchId) {
+      if (operationId == null || !operationId.matches("[A-Za-z0-9._-]{1,160}")) throw new IllegalArgumentException("invalid formal operation id");
+      try {
+         return new FlowStore(request.workspace()).withLock(() -> {
+            String binding = requestBinding(request);
+            var batch = loadOwnedBatch(request.workspace(), batchId);
+            var document = map(Json.parseStrict(new String(io.karatelabs.ext.testflow.automation.ApprovedAuthoring.read(request.workspace(),
+               BATCH_DIRECTORY + "/" + batchId + ".json"), StandardCharsets.UTF_8)));
+            if (!configurationDigest(request).equals(document.get("configurationDigest"))) throw new SecurityException("regression configuration changed");
+            for (var run : batch.runs()) {
+               var manifest = request.manifests().stream().filter(value -> value.caseId().equals(run.caseId()) && value.scriptRef().equals(run.scriptRef())).findFirst().orElseThrow();
+               if (!manifest.sourceDigest().equals(run.evidence().sourceDigest()) || !manifest.approvedCaseDigest().equals(run.evidence().approvedCaseDigest()))
+                  throw new SecurityException("regression saved-source binding changed");
+            }
+            var store = new FlowStore(request.workspace());
+            var operations = map(store.load().data().get("formalOperations"));
+            if (operations.containsKey(operationId)) return reconcile(request, operationId);
+            operations.put(operationId, Map.of("binding", binding, "batchId", batchId, "status", "completed"));
+            store.update(flow -> { var data = new LinkedHashMap<>(flow.data()); data.put("formalOperations", operations); return flow.withData(data); });
+            return reconcile(request, operationId);
+         });
+      } catch (RuntimeException failure) { throw failure; }
+      catch (Exception failure) { throw new IllegalStateException("regression reconciliation failed", failure); }
+   }
+
+   /** Read-only reconciliation. Never starts a new run, even when all green units lack a ledger key. */
+   public FormalRunBatch reconcile(ExecutionRequest request, String operationId) {
+      var operation = map(map(new FlowStore(request.workspace()).load().data().get("formalOperations")).get(operationId));
+      if (!"completed".equals(operation.get("status")) || !requestBinding(request).equals(operation.get("binding")))
+         throw new SecurityException("formal operation has no compatible owned completion; replay refused");
+      return loadOwnedBatch(request.workspace(), string(operation.get("batchId")));
+   }
+
+   private String requestBinding(ExecutionRequest request) {
+      var workspace = request.workspace();
+      var approvals = new ApprovalService(workspace.projectRoot());
+      var approval = approvals.casesApproval(workspace.flowId());
+      if (approval == null || !approvals.isCurrentCases(approval)) throw new SecurityException("formal operation requires current R/T");
+      Map<String, Object> binding = new LinkedHashMap<>();
+      binding.put("approvalId", approval.approvalId());
+      binding.put("snapshot", approval.snapshot());
+      binding.put("manifests", request.manifests());
+      binding.put("configVersion", request.configVersion());
+      binding.put("propsDigest", io.karatelabs.ext.common.Sha256.a(MAPPER.writeValueAsBytes(request.props())));
+      for (var manifest : request.manifests()) if (!manifest.scriptRef().isBlank() && !exactSource(workspace, manifest))
+         throw new SecurityException("formal operation saved source changed");
+      return io.karatelabs.ext.common.Sha256.a(MAPPER.writeValueAsBytes(binding));
+   }
+
+   private FormalRunBatch loadOwnedBatch(Workspace workspace, String batchId) {
+      Object historyValue = new FlowStore(workspace).load().data().get(FormalRunBatch.HISTORY_DATA_KEY);
+      if (!(historyValue instanceof List<?> entries)) throw new SecurityException("formal batch ownership missing");
+      var history = entries.stream().map(value -> FormalRunBatch.BatchHistory.fromMap(map(value)))
+         .filter(value -> value.flowId().equals(workspace.flowId()) && value.batchId().equals(batchId)).findFirst().orElseThrow(() -> new SecurityException("formal batch ownership missing"));
+      byte[] bytes = io.karatelabs.ext.testflow.automation.ApprovedAuthoring.read(workspace, history.batchPath());
+      if (bytes.length != history.batchSize() || !io.karatelabs.ext.common.Sha256.a(bytes).equals(history.batchSha256()))
+         throw new SecurityException("formal batch receipt changed");
+      var document = map(Json.parseStrict(new String(bytes, StandardCharsets.UTF_8)));
+      if (!FormalRunBatch.SCHEMA.equals(document.get("schema")) || !batchId.equals(document.get("batchId"))
+         || !new ApprovalService(workspace.projectRoot()).casesApproval(workspace.flowId()).approvalId().equals(document.get("approvalId")))
+         throw new SecurityException("formal batch identity changed");
+      List<FormalRunBatch.FormalRun> runs = new ArrayList<>();
+      for (Object item : (List<?>) document.get("runs")) {
+         var value = map(item);
+         var record = MAPPER.convertValue(value.get("record"), RunRecord.class);
+         var evidence = MAPPER.convertValue(value.get("evidence"), RunEvidence.class);
+         var receipt = MAPPER.convertValue(value.get("linkReceipt"), ArtifactRef.class);
+         verifyReceipt(workspace, receipt);
+         for (var artifact : record.artifacts()) verifyReceipt(workspace, artifact);
+         var mirror = MAPPER.readValue(io.karatelabs.ext.testflow.automation.ApprovedAuthoring.read(workspace,
+            "runs/" + record.runId() + "/testflow-run-evidence.json"), RunEvidence.class);
+         if (!evidence.equals(mirror) || !evidence.runId().equals(record.runId()) || !evidence.settled()
+            || !record.settled() || !RunEvidence.ORIGIN_FORMAL.equals(evidence.origin()))
+            throw new SecurityException("formal original run receipt unavailable");
+         runs.add(new FormalRunBatch.FormalRun(string(value.get("caseId")), string(value.get("scriptRef")), string(value.get("eligibility")),
+            record, evidence, string(value.get("evidenceRef")), Boolean.TRUE.equals(value.get("observed")), Boolean.TRUE.equals(value.get("confirmationKeyed")),
+            string(value.get("confirmationState")), strings(value.get("issues")), Boolean.TRUE.equals(value.get("incomplete"))));
+      }
+      if (!history.runs().equals(runs.stream().map(run -> new FormalRunBatch.RunRef(run.runId(), run.caseId())).toList()))
+         throw new SecurityException("formal batch run ownership changed");
+      return new FormalRunBatch(FormalRunBatch.SCHEMA, batchId, FormalRunBatch.RUN_TYPE, runs,
+         ((Number) document.get("approvedCases")).intValue(), ((Number) document.get("executed")).intValue(),
+         ((Number) document.get("blocked")).intValue(), ((Number) document.get("unimplemented")).intValue(),
+         ((Number) document.get("scenarioCount")).intValue(), ((Number) document.get("stepCount")).intValue(),
+         ((Number) document.get("uniqueCaseCount")).intValue(), strings(document.get("issues")), Boolean.TRUE.equals(document.get("incomplete")));
+   }
+
+   private static void verifyReceipt(Workspace workspace, ArtifactRef ref) {
+      if (ref == null) throw new SecurityException("formal artifact receipt missing");
+      byte[] bytes = io.karatelabs.ext.testflow.automation.ApprovedAuthoring.read(workspace, ref.path());
+      if (bytes.length != ref.size() || !io.karatelabs.ext.common.Sha256.a(bytes).equals(ref.sha256())) throw new SecurityException("formal artifact receipt changed");
+   }
+
+   private FormalRunBatch.FormalRun retainedConfirmation(Workspace workspace, AutomationManifest manifest,
+                                                          ConfirmationLedger ledger, ExecutionRequest request) {
+      String runId = ledger.consumedTerminalRunId(FormalEligibilityKey.of(manifest));
+      if (runId.isBlank()) return null;
+      Object value = new FlowStore(workspace).load().data().get(FormalRunBatch.HISTORY_DATA_KEY);
+      if (!(value instanceof List<?> entries)) return null;
+      for (Object item : entries) {
+         try {
+            var history = FormalRunBatch.BatchHistory.fromMap(map(item));
+            if (history.runs().stream().noneMatch(run -> run.runId().equals(runId) && run.caseId().equals(manifest.caseId()))) continue;
+            var batch = loadOwnedBatch(workspace, history.batchId());
+            var document = map(Json.parseStrict(new String(io.karatelabs.ext.testflow.automation.ApprovedAuthoring.read(workspace, history.batchPath()), StandardCharsets.UTF_8)));
+            if (!configurationDigest(request).equals(document.get("configurationDigest"))) continue;
+            for (var run : batch.runs()) {
+               if (run.runId().equals(runId) && run.caseId().equals(manifest.caseId()) && run.scriptRef().equals(manifest.scriptRef())
+                  && run.observed() && !run.incomplete() && run.confirmationKeyed() && "consumed".equals(run.confirmationState())
+                  && run.evidence().sourceDigest().equals(manifest.sourceDigest())
+                  && run.evidence().approvedCaseDigest().equals(manifest.approvedCaseDigest())
+                  && new java.util.LinkedHashSet<>(run.evidence().selectedUnits().stream().flatMap(unit -> unit.assertionIds().stream()).toList()).equals(new java.util.LinkedHashSet<>(manifest.assertionIds()))) return run;
+            }
+         } catch (RuntimeException invalid) { /* unavailable original evidence never permits replay */ }
+      }
+      return null;
+   }
+
+   private static String configurationDigest(ExecutionRequest request) {
+      return io.karatelabs.ext.common.Sha256.a(MAPPER.writeValueAsBytes(Map.of("configVersion", request.configVersion(), "props", request.props())));
+   }
+
    private FormalRunBatch executeLocked(Workspace workspace, ExecutionRequest request) {
-      String batchId = "formal-batch-" + UUID.randomUUID();
+      return executeLocked(workspace, request, "formal-batch-" + UUID.randomUUID(), null);
+   }
+
+   private FormalRunBatch executeLocked(Workspace workspace, ExecutionRequest request, String batchId, String operationId) {
       ApprovalRecord approval;
       ApprovalService approvals;
       try {
@@ -240,8 +391,15 @@ public final class FormalExecutionService {
                   token = ledger.tryConsume(FormalEligibilityKey.of(manifest),
                      lastAuthoringRunId(manifest));
                } catch (ConfirmationConsumedException e) {
-                  runtimeBlocked++;
-                  issues.add("confirmation.consumed:" + manifest.caseId());
+                  FormalRunBatch.FormalRun retained = retainedConfirmation(workspace, manifest, ledger, request);
+                  if (retained != null) {
+                     runs.add(retained);
+                     scenarioIds.addAll(retained.evidence().selectedScenarioStableIds());
+                     stepCount += executedAssertionCount(retained.evidence());
+                  } else {
+                     runtimeBlocked++;
+                     issues.add("confirmation.consumed-without-compatible-receipt:" + manifest.caseId());
+                  }
                   continue;
                }
             }
@@ -345,7 +503,7 @@ public final class FormalExecutionService {
          FormalRunBatch.RUN_TYPE, runs, eligibility.approvedCases(), runs.size(),
          eligibility.blocked() + runtimeBlocked, eligibility.unimplemented(),
          scenarioIds.size(), stepCount, eligibility.approvedCases(), issues, batchIncomplete);
-      persistBatch(workspace, batch);
+      persistBatch(workspace, batch, operationId, approval.approvalId(), configurationDigest(request));
       return batch;
    }
 
@@ -504,8 +662,10 @@ public final class FormalExecutionService {
       return count;
    }
 
-   private void persistBatch(Workspace workspace, FormalRunBatch batch) {
+   private void persistBatch(Workspace workspace, FormalRunBatch batch, String operationId, String approvalId, String configurationDigest) {
       Map<String, Object> document = new LinkedHashMap<>();
+      document.put("approvalId", approvalId);
+      document.put("configurationDigest", configurationDigest);
       document.put("schema", FormalRunBatch.SCHEMA);
       document.put("batchId", batch.batchId());
       document.put("runType", batch.runType());
@@ -533,6 +693,12 @@ public final class FormalExecutionService {
          value.put("evidenceRef", run.evidenceRef());
          value.put("issues", run.issues());
          value.put("incomplete", run.incomplete());
+         value.put("record", MAPPER.convertValue(run.record(), Map.class));
+         value.put("evidence", MAPPER.convertValue(run.evidence(), Map.class));
+         if (!run.evidenceRef().isBlank()) {
+            byte[] linked = io.karatelabs.ext.testflow.automation.ApprovedAuthoring.read(workspace, run.evidenceRef());
+            value.put("linkReceipt", Map.of("path", run.evidenceRef(), "sha256", io.karatelabs.ext.common.Sha256.a(linked), "size", linked.length));
+         }
          runs.add(value);
       }
       document.put("runs", runs);
@@ -541,7 +707,7 @@ public final class FormalExecutionService {
          .getBytes(StandardCharsets.UTF_8);
       String relative = BATCH_DIRECTORY + "/" + batch.batchId() + ".json";
       ArtifactRef ref = workspace.replaceAtomic(relative, bytes);
-      persistFlowBoundHistory(workspace, batch, relative, ref);
+      persistFlowBoundHistory(workspace, batch, relative, ref, operationId);
    }
 
    /**
@@ -551,7 +717,7 @@ public final class FormalExecutionService {
     * entry. If this update fails, the batch remains diagnostic but can never authorize ownership.
     */
    private void persistFlowBoundHistory(Workspace workspace, FormalRunBatch batch,
-                                        String relative, ArtifactRef ref) {
+                                        String relative, ArtifactRef ref, String operationId) {
       List<FormalRunBatch.RunRef> refs = new ArrayList<>();
       for (FormalRunBatch.FormalRun run : batch.runs()) {
          refs.add(new FormalRunBatch.RunRef(run.runId(), run.caseId()));
@@ -577,6 +743,15 @@ public final class FormalExecutionService {
             }
             entries.add(history.toMap());
             data.put(FormalRunBatch.HISTORY_DATA_KEY, entries);
+            if (operationId != null) {
+               var operations = map(data.get("formalOperations"));
+               var operation = map(operations.get(operationId));
+               if (!batch.batchId().equals(operation.get("batchId")) || !"started".equals(operation.get("status")))
+                  throw new SecurityException("formal operation ownership changed");
+               operation.put("status", "completed");
+               operations.put(operationId, operation);
+               data.put("formalOperations", operations);
+            }
             return current.withData(data);
          });
       } catch (RuntimeException ignored) {

@@ -924,11 +924,11 @@ public final class ApiAssertionMapper {
       text.append('\n');
       text.append("  Scenario: approved ").append(testCase.caseId())
          .append(" REST contract\n");
-      text.append("    * method ").append(approved.method()).append('\n');
       text.append("    * url '").append(approved.path()).append("'\n");
       if (!approved.requestBody().isBlank()) {
          text.append("    * request ").append(approved.requestBody()).append('\n');
       }
+      text.append("    * method ").append(approved.method()).append('\n');
       for (Integer status : approved.statuses()) {
          text.append("    * status ").append(status).append('\n');
       }

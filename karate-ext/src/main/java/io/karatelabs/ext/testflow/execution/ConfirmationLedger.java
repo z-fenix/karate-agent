@@ -139,6 +139,14 @@ public final class ConfirmationLedger {
       return locked(() -> load().hasConsumed(key));
    }
 
+   /** Execution-owner reconciliation only; reservations and nonterminal settlements grant no reuse. */
+   String consumedTerminalRunId(FormalEligibilityKey key) {
+      return locked(() -> load().entries.stream().filter(entry -> entry.key().equals(key)
+         && entry.state == State.CONSUMED && entry.settled
+         && (RunEvidence.STATUS_PASSED.equals(entry.terminalStatus) || RunEvidence.STATUS_FAILED.equals(entry.terminalStatus)))
+         .map(entry -> entry.runId).findFirst().orElse(""));
+   }
+
    private void validateToken(ConfirmationToken token) {
       if (!workspace.flowId().equals(token.flowId())) {
          throw new IllegalArgumentException("the confirmation token belongs to flow "
