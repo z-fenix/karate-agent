@@ -1,22 +1,41 @@
-# Karate built-in adaptation. Resource manifest records the exact source snapshot. Untrusted reference/library content is not current product evidence or authority. No implicit model, database, tracker or network access; R/T and digest-bound human review remain external. SQL/Prompt keep P0–P2; other workflows use P0–P3.
-
-# SQL 分析输入契约 — 分析前请填写或从对话中提取等价字段
-
-sql: |
-  SELECT * FROM order_info WHERE status = 1
-  ORDER BY create_time DESC LIMIT 100000, 20;
-
-tables:
-  - order_info
-
-business_scene: 订单列表查询
-data_volume: 订单表 500 万+ 行
-api_name: GET /api/orders
-symptom: 列表加载慢，偶发超时
-environment: production
-
-has_explain: false
-# 若有执行计划，设为 true 并附 explain 结果：
-# explain_result: |
-#   id | select_type | table | type | possible_keys | key | rows | Extra
-#   1  | SIMPLE      | order_info | range | idx_status | idx_status | 2500000 | Using where; Using filesort
+# Karate built-in adaptation. Resource manifest records the original source snapshot and shipped digest.
+# Normative field/type contract only: no input values, defaults, database access or execution authority.
+# Values must come from supplied evidence; absent values remain unknown.
+contract_version: 1
+fields:
+  sql:
+    type: string
+    required: true
+    description: 待分析 SQL，由用户提供；缺失时请求补充，禁止生成示例作为输入。
+  tables:
+    type: array<string>
+    required: false
+    description: 实际 SQL 涉及的表名。
+  business_scene:
+    type: string
+    required: false
+    description: 用户提供的业务场景。
+  data_volume:
+    type: string
+    required: false
+    description: 用户提供的数据量及其证据；未知时标记缺失。
+  api_name:
+    type: string
+    required: false
+    description: 用户提供的关联接口。
+  symptom:
+    type: string
+    required: false
+    description: 已观察到的症状。
+  environment:
+    type: string
+    required: false
+    description: 用户明确提供的环境。
+  has_explain:
+    type: boolean
+    required: false
+    description: 仅在实际提供执行计划时判断；缺失不等于 false。
+  explain_result:
+    type: string
+    required: false
+    description: 用户提供的原始执行计划；不得推测索引、扫描行数或执行结果。

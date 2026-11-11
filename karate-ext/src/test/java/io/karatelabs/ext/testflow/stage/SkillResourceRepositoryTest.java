@@ -142,5 +142,57 @@ public class SkillResourceRepositoryTest {
       assertFalse("Prompt-specific joint-test system is not SQL guidance", sql.keySet().stream().anyMatch(p -> p.endsWith("test_assistant_system.md")));
       assertFalse(sql.keySet().stream().anyMatch(p -> p.endsWith("workflows/Bug分析工作流.md")));
    }
+   @Test public void workflowDependencyClosureIsDeterministicAndExcludesInputFixturesForEveryKind() {
+      SkillResourceRepository repository = new SkillResourceRepository();
+      for (String[] row : List.of(
+         new String[]{"bug", "assets/日志规律库.md", "references/log-analysis/log_pattern_history.md"},
+         new String[]{"log", "references/log-analysis/exception_type_map.md", "outputs/missing_evidence_checklist.md"},
+         new String[]{"sql", "references/sql-analysis/sql_input_contract.yaml", "outputs/SQL分析输出格式.md"},
+         new String[]{"prompt", "templates/team_output_columns.md", "records/运行记录模板.md"},
+         new String[]{"regression-scope", "references/regression-test/history-bugs-order.md", "workflows/regression_testing.md"},
+         new String[]{"linkage", "workflows/Bug分析工作流.md", "workflows/SQL分析工作流.md"})) {
+         Map<String, String> first = repository.resourcesForStage(row[0], SkillRoutingContext.empty());
+         assertEquals(List.copyOf(first.keySet()), List.copyOf(repository.resourcesForStage(row[0], SkillRoutingContext.empty()).keySet()));
+         for (int i = 1; i < row.length; i++) assertTrue(row[0] + " missing " + row[i],
+            first.containsKey("META-INF/karate/test-flow/toolbox/" + row[i]));
+         assertFalse(first.keySet().toString(), first.keySet().stream().anyMatch(p ->
+            p.endsWith("templates/sql_input.yaml") || p.endsWith("templates/bug_input.yaml") ||
+            p.endsWith("templates/log_input.yaml") || p.endsWith("templates/release_change.md") ||
+            p.endsWith("templates/prompt_test_plan.md") || p.contains("table_ddl") ||
+            p.contains("table_data_volume") || p.contains("api_sql_mapping") || p.contains("待测Prompt-") ||
+            p.contains("_template_regression")));
+      }
+   }
+
+   @Test public void dependencyCyclesTerminateButUnlistedFixtureTraversalAndDigestChangesFailClosed() throws Exception {
+      Path root = temp.newFolder("closure").toPath();
+      String manifestPath = "META-INF/karate/test-flow/resource-manifest.json";
+      Map<String, Object> document = Json.of(required(manifestPath)).value();
+      @SuppressWarnings("unchecked") List<Map<String, Object>> entries = (List<Map<String, Object>>) document.get("assets");
+      for (Map<String, Object> asset : entries) {
+         Path target = root.resolve((String) asset.get("path"));
+         Files.createDirectories(target.getParent());
+         Files.writeString(target, required((String) asset.get("path")));
+      }
+      Path catalog = root.resolve("META-INF/karate/skills/index.json");
+      Files.writeString(catalog, required("META-INF/karate/skills/index.json"));
+      String prefix = "META-INF/karate/test-flow/toolbox/";
+      Map<String, Object> library = entries.stream().filter(a -> (prefix + "assets/日志规律库.md").equals(a.get("path"))).findFirst().orElseThrow();
+      library.put("requiredReferences", List.of(prefix + "workflows/Bug分析工作流.md"));
+      Files.writeString(root.resolve(manifestPath), Json.of(document).toString());
+      SkillResourceRepository repository = new SkillResourceRepository(root);
+      assertTrue(repository.resourcesForStage("bug", SkillRoutingContext.empty()).containsKey(prefix + "assets/日志规律库.md"));
+      for (String invalid : List.of(prefix + "missing.md", prefix + "templates/sql_input.yaml", prefix + "../escape.md")) {
+         library.put("requiredReferences", List.of(invalid));
+         Files.writeString(root.resolve(manifestPath), Json.of(document).toString());
+         assertThrows(invalid, IllegalArgumentException.class, () -> repository.resourcesForStage("bug", SkillRoutingContext.empty()));
+         assertFalse(repository.validateManifest().isEmpty());
+      }
+      library.put("requiredReferences", List.of());
+      Files.writeString(root.resolve(manifestPath), Json.of(document).toString());
+      Files.writeString(root.resolve(prefix + "assets/日志规律库.md"), "tampered dependency");
+      assertThrows(IllegalArgumentException.class, () -> repository.resourcesForStage("bug", SkillRoutingContext.empty()));
+   }
+
    static String required(String path) { String text = ClasspathTextLoader.a(path); assertNotNull("missing " + path, text); return text; }
 }

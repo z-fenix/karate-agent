@@ -935,7 +935,11 @@
       "workflow": "sql",
       "path": "META-INF/karate/test-flow/toolbox/assets/SQL风险库.md",
       "sha256": "fddb842e273663c3ccb5b5fac7f40627c421e28c42a1a094a081caadd64e0d89",
-      "references": []
+      "references": [],
+      "requiredReferences": [
+        "META-INF/karate/test-flow/toolbox/references/sql-analysis/sql_risk_signals.md",
+        "META-INF/karate/test-flow/toolbox/references/sql-analysis/sql_incident_patterns.md"
+      ]
     },
     {
       "source": "ai-test-workflow-toolbox-skill/assets/历史Bug库.md",
@@ -945,7 +949,12 @@
       "workflow": "bug",
       "path": "META-INF/karate/test-flow/toolbox/assets/历史Bug库.md",
       "sha256": "e35497ac600a993b5943504a0608e449594c17d8fe7966cec096e92760893b8e",
-      "references": []
+      "references": [],
+      "requiredReferences": [
+        "META-INF/karate/test-flow/toolbox/references/bug-analysis/history-bugs.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/history-bugs-payment.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/history-bugs-order.md"
+      ]
     },
     {
       "source": "ai-test-workflow-toolbox-skill/assets/回归规则库.md",
@@ -955,7 +964,15 @@
       "workflow": "regression",
       "path": "META-INF/karate/test-flow/toolbox/assets/回归规则库.md",
       "sha256": "824cd1dcbf8309784b803122e49ad4bc568df453355fcb3126ee27c86406d250",
-      "references": []
+      "references": [],
+      "requiredReferences": [
+        "META-INF/karate/test-flow/toolbox/references/regression-test/回归-风险规则.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/module-impact-map.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/业务链路-支付.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/业务链路-订单.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/history-bugs-payment.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/history-bugs-order.md"
+      ]
     },
     {
       "source": "ai-test-workflow-toolbox-skill/assets/日志规律库.md",
@@ -965,7 +982,10 @@
       "workflow": "log",
       "path": "META-INF/karate/test-flow/toolbox/assets/日志规律库.md",
       "sha256": "1618924f96df3fe5a38836be0585fad837a04be76ed365a04d614fcd4274f8ff",
-      "references": []
+      "references": [],
+      "requiredReferences": [
+        "META-INF/karate/test-flow/toolbox/references/log-analysis/log_pattern_history.md"
+      ]
     },
     {
       "source": "ai-test-workflow-toolbox-skill/outputs/Bug分析输出格式.md",
@@ -1045,7 +1065,11 @@
       "workflow": "prompt",
       "path": "META-INF/karate/test-flow/toolbox/prompts/Prompt测试助手Prompt.md",
       "sha256": "a58ceaf5caa0e1765be1953d482c174ce2bbabf45140dac549c757c2d1e45795",
-      "references": []
+      "references": [],
+      "requiredReferences": [
+        "META-INF/karate/test-flow/toolbox/workflows/Prompt测试工作流.md",
+        "META-INF/karate/test-flow/toolbox/records/运行记录模板.md"
+      ]
     },
     {
       "source": "ai-test-workflow-toolbox-skill/prompts/SQL分析助手Prompt.md",
@@ -1101,11 +1125,12 @@
       "source": "ai-test-workflow-toolbox-skill/records/运行记录模板.md",
       "sourceVersion": "1.0.0+88e71f271eca",
       "sourceSha256": "88e71f271eca602c112876f47d62716a9680706576806e0e5d647d9256f76a20",
-      "classification": "template",
+      "classification": "normative",
       "workflow": "none",
       "path": "META-INF/karate/test-flow/toolbox/records/运行记录模板.md",
       "sha256": "6824cc97be0f9ab4aab1f4e4d547192611dc9d3ec7ada20802de976147dcb9bf",
-      "references": []
+      "references": [],
+      "adaptation": "Unpopulated output-format contract, selected only through explicit requiredReferences; not an input specimen."
     },
     {
       "source": "ai-test-workflow-toolbox-skill/references/bug-analysis/bug-analysis-workflow.md",
@@ -1366,8 +1391,9 @@
       "classification": "library",
       "workflow": "sql",
       "path": "META-INF/karate/test-flow/toolbox/references/sql-analysis/risk_levels.md",
-      "sha256": "b5a8b08c1ac40ef29eb25703de668871440ae8a2ea0b03853dd939490328b997",
-      "references": []
+      "sha256": "c9f1d1030725f6a3ad5ffb884a23d9bfb2a439d4c5f56842e7125c21f6e470db",
+      "references": [],
+      "adaptation": "Converted filled output example to unknown/evidence placeholders and generalized specimen-specific risk rows; original source identity retained."
     },
     {
       "source": "ai-test-workflow-toolbox-skill/references/sql-analysis/sql_incident_patterns.md",
@@ -1383,11 +1409,12 @@
       "source": "ai-test-workflow-toolbox-skill/references/sql-analysis/sql_input_contract.yaml",
       "sourceVersion": "1.0.0+1ed794897f73",
       "sourceSha256": "1ed794897f73388f7219cfb0c6acc027e26b9a1160a575334cf6a018c7092509",
-      "classification": "library",
+      "classification": "normative",
       "workflow": "sql",
       "path": "META-INF/karate/test-flow/toolbox/references/sql-analysis/sql_input_contract.yaml",
-      "sha256": "51aeeef7c7b87fe9f0e78be8a5b8673b0f0f973885d5ef165d38fbed22cf375c",
-      "references": []
+      "sha256": "f303b367d7036a8488f009abd3f92226d460a395d4ddb6a5ea1cbf7dd1a098ed",
+      "references": [],
+      "adaptation": "Replaced populated SQL specimen with inert field/type definitions; original source identity retained, no input values or defaults."
     },
     {
       "source": "ai-test-workflow-toolbox-skill/references/sql-analysis/sql_risk_signals.md",
@@ -1438,6 +1465,9 @@
       "path": "META-INF/karate/test-flow/toolbox/system/test_assistant_system.md",
       "sha256": "3ed615ce3213b69085744bf9db7d20281d5f3b756206c1874927174c9e2e857e",
       "references": [
+        "META-INF/karate/test-flow/toolbox/templates/team_output_columns.md"
+      ],
+      "requiredReferences": [
         "META-INF/karate/test-flow/toolbox/templates/team_output_columns.md"
       ]
     },
@@ -1515,11 +1545,12 @@
       "source": "ai-test-workflow-toolbox-skill/templates/team_output_columns.md",
       "sourceVersion": "1.0.0+a95de4e9b386",
       "sourceSha256": "a95de4e9b386c4c5c0fb67d8022d39f839a99d25830554b9f4f96b06c737c9a9",
-      "classification": "template",
+      "classification": "normative",
       "workflow": "none",
       "path": "META-INF/karate/test-flow/toolbox/templates/team_output_columns.md",
       "sha256": "dfad3244e1c2d1e747a08d17ef50f89a257c401bd30ba89cfa5947af93529733",
-      "references": []
+      "references": [],
+      "adaptation": "Unpopulated output-format contract, selected only through explicit requiredReferences; not an input specimen."
     },
     {
       "source": "ai-test-workflow-toolbox-skill/workflows/Bug分析工作流.md",
@@ -1529,7 +1560,22 @@
       "workflow": "bug",
       "path": "META-INF/karate/test-flow/toolbox/workflows/Bug分析工作流.md",
       "sha256": "81a1b754d4bdb9696dafa34322106427ccc9f1a86276fe5e3a43433d5a52e33b",
-      "references": []
+      "references": [],
+      "requiredReferences": [
+        "META-INF/karate/test-flow/toolbox/system/AI测试工作台总规则.md",
+        "META-INF/karate/test-flow/toolbox/system/风险等级规则.md",
+        "META-INF/karate/test-flow/toolbox/system/人工复核规则.md",
+        "META-INF/karate/test-flow/toolbox/assets/历史Bug库.md",
+        "META-INF/karate/test-flow/toolbox/assets/日志规律库.md",
+        "META-INF/karate/test-flow/toolbox/outputs/Bug分析输出格式.md",
+        "META-INF/karate/test-flow/toolbox/references/bug-analysis/bug-input-template.md",
+        "META-INF/karate/test-flow/toolbox/references/bug-analysis/bug-analysis-workflow.md",
+        "META-INF/karate/test-flow/toolbox/references/bug-analysis/module-map.md",
+        "META-INF/karate/test-flow/toolbox/references/bug-analysis/log-keywords.md",
+        "META-INF/karate/test-flow/toolbox/references/bug-analysis/sql-snippets.md",
+        "META-INF/karate/test-flow/toolbox/references/bug-analysis/history-bugs.md",
+        "META-INF/karate/test-flow/toolbox/references/bug-analysis/risk-levels.md"
+      ]
     },
     {
       "source": "ai-test-workflow-toolbox-skill/workflows/Prompt测试工作流.md",
@@ -1545,6 +1591,19 @@
         "META-INF/karate/test-flow/toolbox/references/prompt-test/稳定性检查清单.md",
         "META-INF/karate/test-flow/toolbox/system/AI测试工作台总规则.md",
         "META-INF/karate/test-flow/toolbox/templates/team_output_columns.md"
+      ],
+      "requiredReferences": [
+        "META-INF/karate/test-flow/toolbox/system/AI测试工作台总规则.md",
+        "META-INF/karate/test-flow/toolbox/system/风险等级规则.md",
+        "META-INF/karate/test-flow/toolbox/system/人工复核规则.md",
+        "META-INF/karate/test-flow/toolbox/assets/Prompt测试案例库.md",
+        "META-INF/karate/test-flow/toolbox/outputs/Prompt测试报告输出格式.md",
+        "META-INF/karate/test-flow/toolbox/templates/team_output_columns.md",
+        "META-INF/karate/test-flow/toolbox/records/运行记录模板.md",
+        "META-INF/karate/test-flow/toolbox/references/prompt-test/测试维度说明.md",
+        "META-INF/karate/test-flow/toolbox/references/prompt-test/常见错误对照.md",
+        "META-INF/karate/test-flow/toolbox/references/prompt-test/幻觉测试四步法.md",
+        "META-INF/karate/test-flow/toolbox/references/prompt-test/稳定性检查清单.md"
       ]
     },
     {
@@ -1555,7 +1614,18 @@
       "workflow": "sql",
       "path": "META-INF/karate/test-flow/toolbox/workflows/SQL分析工作流.md",
       "sha256": "813fee286f769566815f91bfe377e3635fbba4dff6405d26030ff3241fda56d5",
-      "references": []
+      "references": [],
+      "requiredReferences": [
+        "META-INF/karate/test-flow/toolbox/system/AI测试工作台总规则.md",
+        "META-INF/karate/test-flow/toolbox/system/风险等级规则.md",
+        "META-INF/karate/test-flow/toolbox/system/人工复核规则.md",
+        "META-INF/karate/test-flow/toolbox/assets/SQL风险库.md",
+        "META-INF/karate/test-flow/toolbox/outputs/SQL分析输出格式.md",
+        "META-INF/karate/test-flow/toolbox/references/sql-analysis/sql_input_contract.yaml",
+        "META-INF/karate/test-flow/toolbox/references/sql-analysis/sql_risk_signals.md",
+        "META-INF/karate/test-flow/toolbox/references/sql-analysis/risk_levels.md",
+        "META-INF/karate/test-flow/toolbox/references/sql-analysis/sql_incident_patterns.md"
+      ]
     },
     {
       "source": "ai-test-workflow-toolbox-skill/workflows/_template_regression.md",
@@ -1582,6 +1652,17 @@
         "META-INF/karate/test-flow/toolbox/references/regression-test/业务链路-支付.md",
         "META-INF/karate/test-flow/toolbox/references/regression-test/回归-风险规则.md",
         "META-INF/karate/test-flow/toolbox/references/regression-test/输入契约-回归.md"
+      ],
+      "requiredReferences": [
+        "META-INF/karate/test-flow/toolbox/references/regression-test/输入契约-回归.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/module-impact-map.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/业务链路-支付.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/业务链路-订单.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/history-bugs-payment.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/history-bugs-order.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/回归-风险规则.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/P0-P3-风险定义.md",
+        "META-INF/karate/test-flow/toolbox/outputs/回归测试清单输出格式.md"
       ]
     },
     {
@@ -1594,6 +1675,14 @@
       "sha256": "236db8fe6cc4cc722d45436cbddb9abf78835681e60c130787f5585850d6e94f",
       "references": [
         "META-INF/karate/test-flow/toolbox/workflows/regression_testing.md"
+      ],
+      "requiredReferences": [
+        "META-INF/karate/test-flow/toolbox/system/AI测试工作台总规则.md",
+        "META-INF/karate/test-flow/toolbox/system/风险等级规则.md",
+        "META-INF/karate/test-flow/toolbox/system/人工复核规则.md",
+        "META-INF/karate/test-flow/toolbox/assets/回归规则库.md",
+        "META-INF/karate/test-flow/toolbox/workflows/regression_testing.md",
+        "META-INF/karate/test-flow/toolbox/outputs/回归测试清单输出格式.md"
       ]
     },
     {
@@ -1604,7 +1693,20 @@
       "workflow": "log",
       "path": "META-INF/karate/test-flow/toolbox/workflows/日志排查工作流.md",
       "sha256": "386dad64b3ec444d4d6013ce38b38934bbd3a1bfee5852f2991bc06d5dd82429",
-      "references": []
+      "references": [],
+      "requiredReferences": [
+        "META-INF/karate/test-flow/toolbox/system/AI测试工作台总规则.md",
+        "META-INF/karate/test-flow/toolbox/system/风险等级规则.md",
+        "META-INF/karate/test-flow/toolbox/system/人工复核规则.md",
+        "META-INF/karate/test-flow/toolbox/assets/日志规律库.md",
+        "META-INF/karate/test-flow/toolbox/outputs/日志排查输出格式.md",
+        "META-INF/karate/test-flow/toolbox/outputs/missing_evidence_checklist.md",
+        "META-INF/karate/test-flow/toolbox/references/log-analysis/log_keyword_types.md",
+        "META-INF/karate/test-flow/toolbox/references/log-analysis/exception_type_map.md",
+        "META-INF/karate/test-flow/toolbox/references/log-analysis/service_call_chain.md",
+        "META-INF/karate/test-flow/toolbox/references/log-analysis/module_owner_map.md",
+        "META-INF/karate/test-flow/toolbox/references/log-analysis/log_pattern_history.md"
+      ]
     },
     {
       "source": "ai-test-workflow-toolbox-skill/workflows/联动工作流.md",
@@ -1614,7 +1716,16 @@
       "workflow": "linkage",
       "path": "META-INF/karate/test-flow/toolbox/workflows/联动工作流.md",
       "sha256": "688080eeaad6b48ace2f6b5e3f32585cb4bd4df91c5506f554bbf2f9408dd038",
-      "references": []
+      "references": [],
+      "requiredReferences": [
+        "META-INF/karate/test-flow/toolbox/system/AI测试工作台总规则.md",
+        "META-INF/karate/test-flow/toolbox/system/风险等级规则.md",
+        "META-INF/karate/test-flow/toolbox/system/人工复核规则.md",
+        "META-INF/karate/test-flow/toolbox/workflows/Bug分析工作流.md",
+        "META-INF/karate/test-flow/toolbox/workflows/日志排查工作流.md",
+        "META-INF/karate/test-flow/toolbox/workflows/SQL分析工作流.md",
+        "META-INF/karate/test-flow/toolbox/workflows/回归测试工作流.md"
+      ]
     },
     {
       "source": "karate-built-in/META-INF/karate/test-flow/viewer/design-report.html",

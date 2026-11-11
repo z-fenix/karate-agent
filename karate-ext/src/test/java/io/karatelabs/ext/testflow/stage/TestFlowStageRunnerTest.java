@@ -519,6 +519,47 @@ public class TestFlowStageRunnerTest {
       }
    }
 
+   @Test
+   public void bugReceivesCrossWorkflowLogLibraryAndItsDetailedRulesWithoutLogWorkflow() {
+      String prompt = recordedWorkflowPrompt("bug");
+      assertTrue("Bug step 4 needs the actual log library", prompt.contains("| connection refused | 下游未启动、地址错误 |"));
+      assertTrue("library detail dependency was withheld", prompt.contains("--- Packaged stage resource: META-INF/karate/test-flow/toolbox/references/log-analysis/log_pattern_history.md ---"));
+      assertFalse(prompt.contains("--- Packaged stage resource: META-INF/karate/test-flow/toolbox/workflows/日志排查工作流.md ---"));
+      assertFalse(prompt.contains("--- Packaged stage resource: META-INF/karate/test-flow/toolbox/templates/bug_input.yaml ---"));
+   }
+
+   @Test
+   public void promptReceivesNormativeTeamColumnContractWithoutSpecimenPrompts() {
+      String prompt = recordedWorkflowPrompt("prompt");
+      assertTrue("actual column contract was withheld", prompt.contains("| 用例编号 | 是 | 如 TC-MODULE-001 |"));
+      assertTrue(prompt.contains("| 预期结果 | 是 | 可验证结果 |"));
+      assertTrue("Prompt also requires the empty run-record format", prompt.contains("| 对话 ID / 备注 | （新开对话 / 多轮第 N 轮） |"));
+      assertFalse(prompt.contains("--- Packaged stage resource: META-INF/karate/test-flow/toolbox/prompts/待测Prompt-用例生成.md ---"));
+      assertFalse(prompt.contains("--- Packaged stage resource: META-INF/karate/test-flow/toolbox/workflows/SQL分析工作流.md ---"));
+   }
+
+   @Test
+   public void emptySqlStageReceivesFieldContractButNoPopulatedInputSpecimen() {
+      String prompt = recordedWorkflowPrompt("sql");
+      assertTrue(prompt.contains("sql_input_contract.yaml"));
+      for (String specimen : List.of("SELECT * FROM order_info WHERE status = 1", "订单表 500 万+ 行",
+         "GET /api/orders", "environment: production", "idx_status | 2500000", "500 万表")) {
+         assertFalse("unsupplied input specimen delivered: " + specimen, prompt.contains(specimen));
+      }
+      assertFalse(prompt.contains("--- Packaged stage resource: META-INF/karate/test-flow/toolbox/system/test_assistant_system.md ---"));
+   }
+
+   private String recordedWorkflowPrompt(String stage) {
+      RecordingLlmClient client = new RecordingLlmClient();
+      client.enqueue("```js\nStage.writeOutput('out.json', String(typeof TestFlow) + '/' + String(typeof Network)); Stage.finish('candidate')\n```", 0);
+      StageResult result = new TestFlowStageRunner(client).execute(context("dependency-" + stage,
+         basePolicy(stage).requiredOutputs(List.of("out.json")).build()));
+      assertTrue(result.error(), result.success());
+      assertEquals("undefined/undefined", readString(result.outputDir().resolve("out.json")));
+      assertEquals(TestFlowState.NEW, store.load().state());
+      return client.systemPrompts.get(0);
+   }
+
    private StageContext context(String stageRunId, StageContext.Policy policy) {
       return new StageContext("flow-1", stageRunId, workspace,
          workspace.resolve("source"), workspace.resolve("clarification"), policy);

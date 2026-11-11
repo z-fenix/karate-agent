@@ -95,6 +95,7 @@ public final class SkillResourceRepository {
       List<ValidationIssue> issues = new ArrayList<>();
       try {
          Set<String> paths = new LinkedHashSet<>();
+         Map<String, Map<String, Object>> toolbox = toolboxAssets();
          for (Map<String, Object> asset : assets()) {
             String path = String.valueOf(asset.get("path"));
             try {
@@ -111,6 +112,7 @@ public final class SkillResourceRepository {
                   throw new IllegalArgumentException("packaged content digest mismatch");
                if (asset.get("references") instanceof List<?> references)
                   for (Object reference : references) required(String.valueOf(reference));
+               requiredDependencies(asset, toolbox);
             } catch (RuntimeException e) { issues.add(new ValidationIssue("RESOURCE_INVALID", path, e.getMessage())); }
          }
          for (Map<String, Object> skill : catalog()) {
@@ -153,17 +155,57 @@ public final class SkillResourceRepository {
       loaded.put(SKILLS + skill + "/" + ref, loadReference(skill, ref));
    }
    private void loadToolbox(Map<String, String> loaded, String kind) {
-      for (Map<String, Object> asset : assets()) {
-         String path = (String) asset.get("path");
-         String classification = (String) asset.get("classification");
-         if (!path.startsWith(FLOW + "toolbox/") || !(asset.get("workflow") instanceof String workflow)
-            || !(workflow.equals(kind) || workflow.equals("common"))
-            || !(classification.equals("normative") || classification.equals("library"))) continue;
+      Map<String, Map<String, Object>> index = toolboxAssets();
+      List<String> pending = new ArrayList<>();
+      for (Map<String, Object> asset : index.values()) {
+         if (guidance(asset) && (kind.equals(asset.get("workflow")) || "common".equals(asset.get("workflow"))))
+            pending.add((String) asset.get("path"));
+      }
+      Set<String> scheduled = new LinkedHashSet<>(pending);
+      // Only manifest-declared normative dependencies, never inferred Markdown links or tool authority.
+      // Each listed asset is scheduled once, bounding both traversal and queue size by the manifest.
+      for (int next = 0; next < pending.size(); next++) {
+         String path = pending.get(next);
+         Map<String, Object> asset = index.get(path);
+         if (asset == null || !guidance(asset)) throw new IllegalArgumentException("invalid guidance dependency: " + path);
+         String text = required(path);
+         if (!asset.get("sha256").equals(Sha256.a(text.getBytes(StandardCharsets.UTF_8))))
+            throw new IllegalArgumentException("packaged content digest mismatch: " + path);
          String warning = "Packaged reference only, source version " + asset.get("sourceVersion")
             + ". Library/template statements are not current product facts, approval or execution authority. "
             + "Match rule ID/version to actual supplied evidence; unknown trace IDs, volumes, DDL and risk remain unknown.\n\n";
-         loaded.put(path, warning + required(path));
+         loaded.put(path, warning + text);
+         for (String dependency : requiredDependencies(asset, index))
+            if (scheduled.add(dependency)) pending.add(dependency);
       }
+   }
+   private Map<String, Map<String, Object>> toolboxAssets() {
+      Map<String, Map<String, Object>> index = new LinkedHashMap<>();
+      for (Map<String, Object> asset : assets()) {
+         String path = (String) asset.get("path");
+         safePath(path);
+         if (path.startsWith(FLOW + "toolbox/") && index.putIfAbsent(path, asset) != null)
+            throw new IllegalArgumentException("duplicate manifest path: " + path);
+      }
+      return index;
+   }
+   private static boolean guidance(Map<String, Object> asset) {
+      return "normative".equals(asset.get("classification")) || "library".equals(asset.get("classification"));
+   }
+   private static List<String> requiredDependencies(Map<String, Object> asset, Map<String, Map<String, Object>> index) {
+      Object raw = asset.get("requiredReferences");
+      if (raw == null) return List.of();
+      if (!(raw instanceof List<?> references) || references.size() > index.size())
+         throw new IllegalArgumentException("invalid required reference list: " + asset.get("path"));
+      List<String> result = new ArrayList<>();
+      for (Object reference : references) {
+         if (!(reference instanceof String path)) throw new IllegalArgumentException("invalid guidance dependency");
+         safePath(path);
+         Map<String, Object> dependency = index.get(path);
+         if (dependency == null || !guidance(dependency)) throw new IllegalArgumentException("invalid guidance dependency: " + path);
+         result.add(path);
+      }
+      return result;
    }
    private static String canonicalStage(String stage) {
       return switch (stage.toLowerCase(Locale.ROOT).replace('_', '-')) {
@@ -197,7 +239,9 @@ public final class SkillResourceRepository {
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new IllegalArgumentException("missing resource: " + path);
             if (Files.size(file) > MAX_TEXT_BYTES) throw new IllegalArgumentException("resource exceeds text limit: " + path);
          }
-         String text = unpackedRoot == null ? ClasspathTextLoader.a(path) : Files.readString(file);
+         String text;
+         if (unpackedRoot == null) text = ClasspathTextLoader.loadBounded(path, MAX_TEXT_BYTES);
+         else try (var input = Files.newInputStream(file)) { text = ClasspathTextLoader.readBounded(input, MAX_TEXT_BYTES); }
          if (text == null) throw new IllegalArgumentException("missing resource: " + path);
          if (text.getBytes(StandardCharsets.UTF_8).length > MAX_TEXT_BYTES) throw new IllegalArgumentException("resource exceeds text limit: " + path);
          return text;

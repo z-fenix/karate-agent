@@ -33,6 +33,27 @@ public final class ClasspathTextLoader {
       }
    }
 
+   /** Opt-in bound for packaged stage guidance; legacy general-help loading is unchanged. */
+   public static String loadBounded(String path, int maxBytes) {
+      try (InputStream input = ClasspathTextLoader.class.getClassLoader().getResourceAsStream(path)) {
+         return input == null ? null : readBounded(input, maxBytes);
+      } catch (java.io.IOException e) {
+         throw new java.io.UncheckedIOException(e);
+      }
+   }
+
+   /** Reads at most the limit plus one sentinel byte, including for JAR streams. Does not close input. */
+   public static String readBounded(InputStream input, int maxBytes) {
+      if (maxBytes < 1 || maxBytes == Integer.MAX_VALUE) throw new IllegalArgumentException("invalid text limit");
+      try {
+         byte[] bytes = input.readNBytes(maxBytes + 1);
+         if (bytes.length > maxBytes) throw new IllegalArgumentException("resource exceeds text limit");
+         return SealedHelpCodec.a(bytes) ? SealedHelpCodec.b(bytes, maxBytes) : new String(bytes, StandardCharsets.UTF_8);
+      } catch (java.io.IOException e) {
+         throw new java.io.UncheckedIOException(e);
+      }
+   }
+
    public static String b(String var0) {
       if (var0 == null) {
          return "";

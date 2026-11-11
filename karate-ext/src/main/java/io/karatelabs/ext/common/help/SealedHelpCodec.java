@@ -77,6 +77,10 @@ public final class SealedHelpCodec {
    }
 
    static String b(byte[] var0) {
+      return b(var0, Integer.MAX_VALUE);
+   }
+
+   static String b(byte[] var0, int maxBytes) {
       byte[] var1 = (byte[])var0.clone();
       c(var1);
       Inflater var2 = new Inflater();
@@ -86,10 +90,11 @@ public final class SealedHelpCodec {
 
       try {
          while (!var2.finished()) {
-            int var5 = var2.inflate(var4);
+            int var5 = var2.inflate(var4, 0, (int) Math.min(var4.length, (long) maxBytes - var3.size() + 1));
             if (var5 == 0 && var2.needsInput()) {
                break;
             }
+            if (var5 > maxBytes - var3.size()) throw new IllegalArgumentException("resource exceeds decoded text limit");
 
             var3.write(var4, 0, var5);
          }
