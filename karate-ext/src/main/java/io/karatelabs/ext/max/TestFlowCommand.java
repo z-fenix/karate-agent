@@ -59,7 +59,9 @@ import picocli.CommandLine.Parameters;
    name = "test-flow",
    mixinStandardHelpOptions = true,
    description = {"Drive the built-in end-to-end QA test flow: "
-      + "start|status|resolve|approve|revise|resume|export|analyze|review"}
+      + "start|status|resolve|approve|revise|resume|export|analyze|review. "
+      + "Exit codes: 0 success, 1 error, 2 usage, 3 blocked, 4 approval required, "
+      + "5 conflict (EXIT_CONFLICT, e.g. stale analysis review)"}
 )
 public class TestFlowCommand implements Callable<Integer> {
 
@@ -212,7 +214,9 @@ public class TestFlowCommand implements Callable<Integer> {
    @Option(names = {"--reason"}, description = {"Human reason for an authorized revision"})
    String reason;
 
-   @Option(names = {"--comments"}, description = {"Audit comments for the approval record"})
+   @Option(names = {"--comments"},
+      description = {"Required review comments for analysis review; also used as approval audit "
+         + "comments"})
    String comments;
 
    @Option(names = {"--action"}, description = {"resolve action: ANSWER, CONFIRM or FOLLOW_UP"})

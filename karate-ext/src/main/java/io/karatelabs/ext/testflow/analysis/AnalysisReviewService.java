@@ -83,9 +83,15 @@ public final class AnalysisReviewService {
             "stale analysis report digest: the report changed after the reviewer read it");
       }
       validateReviewer(request.reviewerRef());
+      String comments = redact(request.comments());
+      if (comments.length() > ReviewRequest.MAX_COMMENTS_LENGTH) {
+         throw new IllegalArgumentException(
+            "redacted review comments must not exceed "
+               + ReviewRequest.MAX_COMMENTS_LENGTH + " characters");
+      }
       ReviewRecord record = new ReviewRecord(request.analysisId(), binding.reportDigest(),
          AnalysisEnvelope.REVIEW_REVIEWED, redact(request.reviewerRef()),
-         Instant.now().toString(), redact(request.comments()), request.source(),
+         Instant.now().toString(), comments, request.source(),
          ReviewRecord.Permissions.NONE);
       workspace.replaceAtomic(reviewPath(request.analysisId()), pretty(record.toMap()));
       return record;

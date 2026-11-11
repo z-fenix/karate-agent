@@ -582,6 +582,63 @@ public class AnalysisFlowTest {
    }
 
    @Test
+   public void copyingACanonicalBatchWithoutFlowHistoryDoesNotOwnTheRun() {
+      AnalysisFixtures.installPreFormalWithCopiedArtifacts(TestFlowState.CASE_REVISING);
+      AnalysisFixtures.copyBatchWithoutHistory();
+      assertBlocked("formal.failure.ownership");
+   }
+
+   @Test
+   public void missingOrTamperedFlowBoundBatchHistoryFailsOwnershipClosed() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+      AnalysisFixtures.deleteBatchHistory();
+      assertBlocked("formal.failure.ownership");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.mutateBatchHistory(entry -> entry.put("batchSha256",
+         "0000000000000000000000000000000000000000000000000000000000000000"));
+      assertBlocked("formal.failure.ownership");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.mutateBatchHistory(entry -> entry.put("runs",
+         List.of(AnalysisFixtures.map("runId", "other-run", "caseId",
+            AnalysisFixtures.CASE_ID))));
+      assertBlocked("formal.failure.ownership");
+   }
+
+   @Test
+   public void fullBatchShapeCorruptionFailsOwnershipClosed() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+      AnalysisFixtures.rewriteBatchWithHistory(batch -> batch.put("approvedCases", -1));
+      assertBlocked("formal.failure.ownership");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.rewriteBatchWithHistory(batch -> {
+         List<Map<String, Object>> runs = (List<Map<String, Object>>) batch.get("runs");
+         runs.get(0).remove("confirmationState");
+      });
+      assertBlocked("formal.failure.ownership");
+   }
+
+   @Test
+   public void selectedFlagMissingConfigurationAndBlankAssertionAreRejected() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value -> {
+         List<Map<String, Object>> units = (List<Map<String, Object>>) value.get("selectedUnits");
+         units.get(0).put("selected", false);
+      });
+      assertBlocked("formal.failure.run");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.rewriteReceipt(value -> value.remove("configuration"));
+      assertBlocked("formal.failure.receipt");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.mutateFailure(value -> value.put("failedAssertionId", ""));
+      assertBlocked("formal.failure.assertion");
+   }
+
+   @Test
    public void invalidCallerOriginIsNeverPersistedRawInBlockedState() {
       String secret = "SECRETVALUE12345";
       AnalysisBlockedException blocked = assertThrows(AnalysisBlockedException.class,

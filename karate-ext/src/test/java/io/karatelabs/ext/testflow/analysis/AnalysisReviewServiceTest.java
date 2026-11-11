@@ -171,6 +171,29 @@ public class AnalysisReviewServiceTest {
    }
 
    @Test
+   public void nearLimitSecretCommentsAreRejectedOnWriteAfterRedaction() {
+      String prefix = "password=hunter2 ";
+      String secretComments = prefix
+         + "x".repeat(ReviewRequest.MAX_COMMENTS_LENGTH - prefix.length());
+      assertEquals(ReviewRequest.MAX_COMMENTS_LENGTH, secretComments.length());
+
+      assertThrows(IllegalArgumentException.class, () ->
+         AnalysisFixtures.reviews().review(ReviewFixtures.withCommentsAndSource(
+            analysis.report().analysisId(), analysis.report().reportDigest(),
+            secretComments, "cli")));
+      assertFalse(Files.exists(AnalysisFixtures.reviewPath(
+         analysis.report().analysisId())));
+
+      String plain = "x".repeat(ReviewRequest.MAX_COMMENTS_LENGTH);
+      ReviewRecord review = AnalysisFixtures.reviews().review(
+         ReviewFixtures.withCommentsAndSource(analysis.report().analysisId(),
+            analysis.report().reportDigest(), plain, "cli"));
+      assertTrue(review.comments().length() <= ReviewRequest.MAX_COMMENTS_LENGTH);
+      assertEquals("reviewed",
+         AnalysisFixtures.reviews().status(review.analysisId()).reviewStatus());
+   }
+
+   @Test
    public void reviewNeverChangesFlowStateOrWritesApprovalsRunsOrBugs() throws Exception {
       Workspace workspace = Workspace.open(projectRoot, analysis.flowId());
       FlowStore store = new FlowStore(workspace);

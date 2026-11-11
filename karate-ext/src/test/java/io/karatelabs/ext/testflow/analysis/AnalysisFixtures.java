@@ -50,6 +50,8 @@ public final class AnalysisFixtures {
    public static final String RECEIPT_PATH = "execution/formal/" + RUN_ID + ".json";
    public static final String BATCH_ID = "batch-1";
    public static final String BATCH_PATH = "execution/formal/batches/" + BATCH_ID + ".json";
+   public static final String HISTORY_SCHEMA = "karate-test-flow-formal-batch-history/v1";
+   public static final String HISTORY_DATA_KEY = "formalBatchHistory";
 
    public static final String SOURCE_DIGEST =
       "5555555555555555555555555555555555555555555555555555555555555555";
@@ -248,6 +250,7 @@ public final class AnalysisFixtures {
       write(workspace, RECEIPT_PATH, canonicalReceipt(runEvidence));
       write(workspace, FAILURE_PATH, canonicalFailure());
       write(workspace, BATCH_PATH, canonicalBatch());
+      persistBatchHistory(workspace, BATCH_PATH);
    }
 
    /**
@@ -325,10 +328,97 @@ public final class AnalysisFixtures {
       delete(Workspace.open(projectRoot, MAIN_FLOW_ID).resolve(BATCH_PATH));
    }
 
+   public static void deleteBatchHistory() {
+      Workspace workspace = Workspace.open(projectRoot, MAIN_FLOW_ID);
+      new FlowStore(workspace).update(current -> {
+         Map<String, Object> data = new LinkedHashMap<>(current.data());
+         data.remove(HISTORY_DATA_KEY);
+         return current.withData(data);
+      });
+   }
+
    public static void rewriteBatch(Consumer<Map<String, Object>> mutation) {
       Map<String, Object> batch = canonicalBatch();
       mutation.accept(batch);
       write(Workspace.open(projectRoot, MAIN_FLOW_ID), BATCH_PATH, batch);
+   }
+
+   /** Rewrites the batch and also updates history digest/size, simulating a coordinated tamper. */
+   public static void rewriteBatchWithHistory(Consumer<Map<String, Object>> mutation) {
+      Map<String, Object> batch = canonicalBatch();
+      mutation.accept(batch);
+      Workspace workspace = Workspace.open(projectRoot, MAIN_FLOW_ID);
+      byte[] bytes = write(workspace, BATCH_PATH, batch);
+      updateHistoryEntry(workspace, entry -> {
+         entry.put("batchSha256", Sha256.a(bytes));
+         entry.put("batchSize", (long) bytes.length);
+      });
+   }
+
+   public static void copyBatchWithoutHistory() {
+      write(Workspace.open(projectRoot, MAIN_FLOW_ID), BATCH_PATH, canonicalBatch());
+   }
+
+   public static void mutateBatchHistory(Consumer<Map<String, Object>> mutation) {
+      Workspace workspace = Workspace.open(projectRoot, MAIN_FLOW_ID);
+      updateHistoryEntry(workspace, mutation);
+   }
+
+   private static void persistBatchHistory(Workspace workspace, String batchPath) {
+      byte[] bytes = read(workspace.resolve(batchPath));
+      Map<String, Object> batch = parse(workspace.resolve(batchPath));
+      updateHistoryEntry(workspace, entry -> {
+         entry.put("schema", HISTORY_SCHEMA);
+         entry.put("flowId", MAIN_FLOW_ID);
+         entry.put("batchId", BATCH_ID);
+         entry.put("batchPath", batchPath);
+         entry.put("batchSha256", Sha256.a(bytes));
+         entry.put("batchSize", (long) bytes.length);
+         entry.put("runs", List.of(map("runId", RUN_ID, "caseId", CASE_ID)));
+      }, true);
+   }
+
+   @SuppressWarnings("unchecked")
+   private static void updateHistoryEntry(Workspace workspace,
+                                          Consumer<Map<String, Object>> mutation) {
+      updateHistoryEntry(workspace, mutation, false);
+   }
+
+   @SuppressWarnings("unchecked")
+   private static void updateHistoryEntry(Workspace workspace,
+                                           Consumer<Map<String, Object>> mutation,
+                                           boolean create) {
+      new FlowStore(workspace).update(current -> {
+         Map<String, Object> data = new LinkedHashMap<>(current.data());
+         List<Map<String, Object>> entries = new ArrayList<>();
+         Object raw = data.get(HISTORY_DATA_KEY);
+         if (raw instanceof List<?> list) {
+            for (Object element : list) {
+               if (element instanceof Map<?, ?> map) {
+                  Map<String, Object> row = new LinkedHashMap<>();
+                  map.forEach((key, value) -> row.put(String.valueOf(key), value));
+                  entries.add(row);
+               }
+            }
+         }
+         Map<String, Object> entry = null;
+         for (Map<String, Object> row : entries) {
+            if (BATCH_ID.equals(row.get("batchId"))) {
+               entry = row;
+               break;
+            }
+         }
+         if (entry == null) {
+            if (!create) {
+               throw new IllegalStateException("batch history entry is missing");
+            }
+            entry = new LinkedHashMap<>();
+            entries.add(entry);
+         }
+         mutation.accept(entry);
+         data.put(HISTORY_DATA_KEY, entries);
+         return current.withData(data);
+      });
    }
 
    /** Analysis-only source flow with a lookalike failures artifact. */
@@ -498,6 +588,7 @@ public final class AnalysisFixtures {
       write(workspace, RECEIPT_PATH, canonicalReceipt(runEvidence));
       write(workspace, FAILURE_PATH, canonicalFailure());
       write(workspace, BATCH_PATH, canonicalBatch());
+      persistBatchHistory(workspace, BATCH_PATH);
    }
 
    public static void rewriteReceipt(Consumer<Map<String, Object>> mutation) {

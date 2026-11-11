@@ -355,7 +355,8 @@ public final class TestFlow extends JsDispatch {
       Map<String, Object> values = map(options);
       if (values == null) {
          return missing("TestFlow.review({analysisId, reviewerRef, expectedReportDigest, "
-            + "comments?}) needs an explicit digest-bound human review object");
+            + "comments}) needs an explicit digest-bound human review object; comments are "
+            + "required");
       }
       try {
          ReviewRecord record = serviceInstance().review(new ReviewRequest(

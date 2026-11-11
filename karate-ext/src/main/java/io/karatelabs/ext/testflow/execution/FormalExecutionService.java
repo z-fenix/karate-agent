@@ -7,6 +7,7 @@ import io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider;
 import io.karatelabs.ext.testflow.core.ApprovalDigest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalService;
+import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.Workspace;
@@ -538,7 +539,49 @@ public final class FormalExecutionService {
       document.put("issues", batch.issues());
       byte[] bytes = (Json.of(document).toStringPretty() + "\n")
          .getBytes(StandardCharsets.UTF_8);
-      workspace.replaceAtomic(BATCH_DIRECTORY + "/" + batch.batchId() + ".json", bytes);
+      String relative = BATCH_DIRECTORY + "/" + batch.batchId() + ".json";
+      ArtifactRef ref = workspace.replaceAtomic(relative, bytes);
+      persistFlowBoundHistory(workspace, batch, relative, ref);
+   }
+
+   /**
+    * Atomically records the exact batch identity in the source flow's durable data under the
+    * already-held flow lock. Only this flow-bound entry (with the exact batch bytes digest/size and
+    * run/case ids) can authorize analysis ownership; a copied batch in another flow has no such
+    * entry. If this update fails, the batch remains diagnostic but can never authorize ownership.
+    */
+   private void persistFlowBoundHistory(Workspace workspace, FormalRunBatch batch,
+                                        String relative, ArtifactRef ref) {
+      List<FormalRunBatch.RunRef> refs = new ArrayList<>();
+      for (FormalRunBatch.FormalRun run : batch.runs()) {
+         refs.add(new FormalRunBatch.RunRef(run.runId(), run.caseId()));
+      }
+      FormalRunBatch.BatchHistory history = new FormalRunBatch.BatchHistory(
+         FormalRunBatch.HISTORY_SCHEMA, workspace.flowId(), batch.batchId(), relative,
+         ref.sha256(), ref.size(), refs);
+      try {
+         new FlowStore(workspace).update(current -> {
+            Map<String, Object> data = new LinkedHashMap<>(current.data());
+            List<Map<String, Object>> entries = new ArrayList<>();
+            Object existing = data.get(FormalRunBatch.HISTORY_DATA_KEY);
+            if (existing instanceof List<?> list) {
+               for (Object element : list) {
+                  if (element instanceof Map<?, ?> map) {
+                     Map<String, Object> row = new LinkedHashMap<>();
+                     map.forEach((key, value) -> row.put(String.valueOf(key), value));
+                     if (!batch.batchId().equals(row.get("batchId"))) {
+                        entries.add(row);
+                     }
+                  }
+               }
+            }
+            entries.add(history.toMap());
+            data.put(FormalRunBatch.HISTORY_DATA_KEY, entries);
+            return current.withData(data);
+         });
+      } catch (RuntimeException ignored) {
+         // Ownership fails closed because the flow history entry is absent.
+      }
    }
 
    private static Map<String, Object> map(Object value) {

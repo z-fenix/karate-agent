@@ -399,6 +399,14 @@ public class TestFlowCommandTest {
    }
 
    @Test
+   public void helpDocumentsTheClientConflictExitCode() {
+      String description = String.join(" ",
+         TestFlowCommand.class.getAnnotation(picocli.CommandLine.Command.class).description());
+      assertTrue(description, description.contains("EXIT_CONFLICT"));
+      assertTrue(description, description.contains("5 conflict"));
+   }
+
+   @Test
    public void analyzeAndReviewReturnTheCommonEnvelopeWithoutStageBindings() throws Exception {
       TestFlowCommand command = command(TestFlowService.at(root));
       command.operation = "analyze";
@@ -541,8 +549,7 @@ public class TestFlowCommandTest {
 
       AnalysisFixtures.changeReportBody(analysisId);
       clear();
-      // Documented client-conflict exit code (EXIT_CONFLICT).
-      assertEquals(5, command.run());
+      assertEquals(TestFlowCommand.EXIT_CONFLICT, command.run());
       assertEquals(409, ((Number) json(err).get("status")).intValue());
       assertEquals("ANALYSIS_REVIEW_STALE", json(err).get("code"));
    }

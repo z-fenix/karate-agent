@@ -93,6 +93,9 @@ public final class AuxiliaryAnalysisService {
                "flow " + flowId + " is not an analysis-only flow");
          }
       } else {
+         // The mode is rechecked inside analyzeLocked under the flow lock. A concurrent process
+         // creating a main flow between this check and createAnalysis is a narrow TOCTOU residual:
+         // the recheck refuses analysis, but the just-created empty analysis directories can remain.
          workspace = Workspace.createAnalysis(projectRoot, flowId);
       }
       FlowStore store = new FlowStore(workspace);
@@ -335,11 +338,16 @@ public final class AuxiliaryAnalysisService {
          throw blocked(flowId, "formal.failure.identity",
             "formal failure artifact must carry exact approved-case and source digests");
       }
+      String failedAssertionId = string(value.get("failedAssertionId"));
+      if (failedAssertionId == null || failedAssertionId.isBlank()) {
+         throw blocked(flowId, "formal.failure.assertion",
+            "a formal failure must carry its exact failed assertion id");
+      }
       try {
          return new FailureAnalysis(FailureAnalysis.SCHEMA, caseId, runId,
             DiagnosisRequest.PHASE_FORMAL, classification, stringOrEmpty(value.get("rationale")),
             stringOrEmpty(value.get("expected")), stringOrEmpty(value.get("actual")),
-            stringOrEmpty(value.get("failedAssertionId")), approvedCaseDigest, sourceDigest,
+            failedAssertionId, approvedCaseDigest, sourceDigest,
             "formal", strings(value.get("corroboratingEvidence")),
             strings(value.get("missingEvidence")), evidenceRefs);
       } catch (IllegalArgumentException e) {
@@ -349,63 +357,174 @@ public final class AuxiliaryAnalysisService {
    }
 
    /**
-    * Durable exact-run ownership: the source flow must contain the production-written formal batch
-    * history for this exact run/case. A current-state enum cannot express ownership because flows
-    * legitimately re-enter CLARIFYING/audit states after a formal run; conversely a pre-formal flow
-    * with merely copied failure/run/receipt files has no such batch record. Deleting or tampering a
-    * batch file fails closed because only a canonical formal batch entry with the exact run id,
-    * case id, settled terminal failed status, observed evidence and exact evidence ref counts.
+    * Flow-bound exact-run ownership. The source flow's durable data must carry a production-written
+    * {@link FormalRunBatch.BatchHistory} entry for the exact run/case; the entry's batch path,
+    * actual bytes SHA-256/size, batchId, run/case ids and the complete canonical batch shape are
+    * verified. A batch copied into another flow has no entry in that flow's data, so content alone
+    * can never authorize ownership. Missing/tampered/deleted/history-mismatched data fails closed.
+    * Legacy flows with no production batch history are deliberately not analyzable (M-4 carry).
     */
    private void verifyFormalOwnershipHistory(String flowId, Workspace source,
                                              FailureAnalysis failure) {
-      Path directory = source.resolve("execution/formal/batches");
-      if (!Files.isDirectory(directory)) {
+      TestFlowSnapshot sourceFlow = new FlowStore(source).load();
+      Object raw = sourceFlow.data().get(FormalRunBatch.HISTORY_DATA_KEY);
+      if (!(raw instanceof List<?> entries) || entries.isEmpty()) {
          throw blocked(flowId, "formal.failure.ownership",
-            "the source flow has no production-written formal batch history");
+            "the source flow has no flow-bound formal batch history");
       }
       boolean exact = false;
-      try (var stream = Files.list(directory)) {
-         for (Path file : stream
-            .filter(path -> path.getFileName().toString().endsWith(".json"))
-            .sorted().toList()) {
-            if (Files.isSymbolicLink(file)
-               || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-               throw blocked(flowId, "formal.failure.ownership",
-                  "formal batch history contains a non-regular artifact");
-            }
-            Map<String, Object> batch;
-            try {
-               batch = parseObject(Files.readAllBytes(file));
-            } catch (IOException | RuntimeException e) {
-               throw blocked(flowId, "formal.failure.ownership",
-                  "formal batch history is unreadable or not canonical");
-            }
-            if (!FormalRunBatch.SCHEMA.equals(string(batch.get("schema")))
-               || !FormalRunBatch.RUN_TYPE.equals(string(batch.get("runType")))) {
-               throw blocked(flowId, "formal.failure.ownership",
-                  "formal batch history is not a canonical formal batch");
-            }
-            for (Map<String, Object> run : objects(batch.get("runs"))) {
-               if (!failure.runId().equals(string(run.get("runId")))
-                  || !failure.caseId().equals(string(run.get("caseId")))) {
-                  continue;
-               }
-               if (Boolean.TRUE.equals(run.get("settled"))
-                  && "failed".equals(string(run.get("terminalStatus")))
-                  && Boolean.TRUE.equals(run.get("observed"))
-                  && runEvidencePath(failure.runId()).equals(string(run.get("evidenceRef")))) {
-                  exact = true;
-               }
-            }
+      for (Object element : entries) {
+         if (!(element instanceof Map<?, ?> map)) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the flow-bound formal batch history is malformed");
          }
-      } catch (IOException e) {
-         throw blocked(flowId, "formal.failure.ownership",
-            "cannot read the formal batch history");
+         Map<String, Object> values = stringMap(map);
+         FormalRunBatch.BatchHistory history;
+         try {
+            history = FormalRunBatch.BatchHistory.fromMap(values);
+         } catch (RuntimeException e) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the flow-bound formal batch history is malformed");
+         }
+         boolean ownsRun = history.runs().stream().anyMatch(run ->
+            failure.runId().equals(run.runId())
+               && failure.caseId().equals(run.caseId()));
+         if (!ownsRun) {
+            continue;
+         }
+         if (!source.flowId().equals(history.flowId())) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the batch history belongs to another flow");
+         }
+         String expectedPath = "execution/formal/batches/" + history.batchId() + ".json";
+         if (!expectedPath.equals(history.batchPath())) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the batch history path is not the canonical batch path");
+         }
+         Path batchPath = source.resolve(history.batchPath());
+         if (Files.isSymbolicLink(batchPath)
+            || !Files.isRegularFile(batchPath, LinkOption.NOFOLLOW_LINKS)) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the flow-bound formal batch file is missing or not regular");
+         }
+         byte[] bytes;
+         try {
+            bytes = Files.readAllBytes(batchPath);
+         } catch (IOException e) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the flow-bound formal batch file is unreadable");
+         }
+         if (!history.batchSha256().equals(Sha256.a(bytes))
+            || history.batchSize() != bytes.length) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the flow-bound formal batch bytes do not match the recorded digest/size");
+         }
+         validateFullBatchShape(flowId, bytes, history, failure);
+         exact = true;
       }
       if (!exact) {
          throw blocked(flowId, "formal.failure.ownership",
-            "no production-written formal batch owns this exact failed run");
+            "no flow-bound formal batch owns this exact failed run");
       }
+   }
+
+   /**
+    * Validates the complete persisted batch document at least as strictly as the production
+    * {@link FormalRunBatch} constructor, plus the exact-history cross-checks.
+    */
+   private void validateFullBatchShape(String flowId, byte[] bytes,
+                                       FormalRunBatch.BatchHistory history,
+                                       FailureAnalysis failure) {
+      Map<String, Object> batch;
+      try {
+         batch = parseObject(bytes);
+      } catch (RuntimeException e) {
+         throw blocked(flowId, "formal.failure.ownership",
+            "the flow-bound formal batch is not a JSON object");
+      }
+      if (!FormalRunBatch.SCHEMA.equals(string(batch.get("schema")))
+         || !FormalRunBatch.RUN_TYPE.equals(string(batch.get("runType")))
+         || !history.batchId().equals(string(batch.get("batchId")))) {
+         throw blocked(flowId, "formal.failure.ownership",
+            "the flow-bound formal batch identity/schema is not canonical");
+      }
+      for (String count : List.of("approvedCases", "executed", "blocked", "unimplemented",
+         "scenarioCount", "stepCount", "uniqueCaseCount")) {
+         Object value = batch.get(count);
+         if (!(value instanceof Number number) || number.longValue() < 0) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the flow-bound formal batch has an invalid count field: " + count);
+         }
+      }
+      if (!(batch.get("incomplete") instanceof Boolean)) {
+         throw blocked(flowId, "formal.failure.ownership",
+            "the flow-bound formal batch is missing its incomplete flag");
+      }
+      validateIssueList(flowId, batch.get("issues"), "batch issues");
+      if (!(batch.get("runs") instanceof List<?> runs)) {
+         throw blocked(flowId, "formal.failure.ownership",
+            "the flow-bound formal batch is missing its runs array");
+      }
+      boolean exactRun = false;
+      for (Object element : runs) {
+         if (!(element instanceof Map<?, ?> rawRun)) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the flow-bound formal batch contains a non-object run");
+         }
+         Map<String, Object> run = stringMap(rawRun);
+         if (blank(string(run.get("caseId"))) || blank(string(run.get("runId")))) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the flow-bound formal batch contains a run without exact ids");
+         }
+         if (!(run.get("scriptRef") instanceof String)
+            || !(run.get("eligibility") instanceof String)
+            || !(run.get("confirmationState") instanceof String)
+            || !(run.get("evidenceRef") instanceof String)
+            || !(run.get("settled") instanceof Boolean)
+            || !(run.get("observed") instanceof Boolean)
+            || !(run.get("confirmationKeyed") instanceof Boolean)
+            || !(run.get("incomplete") instanceof Boolean)) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the flow-bound formal batch contains an incomplete run record");
+         }
+         if (!RunEvidence.TERMINAL_STATUSES.contains(string(run.get("terminalStatus")))) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the flow-bound formal batch contains an unknown terminal status");
+         }
+         validateIssueList(flowId, run.get("issues"), "batch run issues");
+         if (failure.runId().equals(string(run.get("runId")))
+            && failure.caseId().equals(string(run.get("caseId")))) {
+            if (!Boolean.TRUE.equals(run.get("settled"))
+               || !"failed".equals(string(run.get("terminalStatus")))
+               || !Boolean.TRUE.equals(run.get("observed"))
+               || !runEvidencePath(failure.runId()).equals(string(run.get("evidenceRef")))) {
+               throw blocked(flowId, "formal.failure.ownership",
+                  "the flow-bound formal batch run is not the exact settled failed run");
+            }
+            exactRun = true;
+         }
+      }
+      if (!exactRun) {
+         throw blocked(flowId, "formal.failure.ownership",
+            "the flow-bound formal batch does not contain the exact failed run");
+      }
+   }
+
+   private void validateIssueList(String flowId, Object raw, String label) {
+      if (!(raw instanceof List<?> list)) {
+         throw blocked(flowId, "formal.failure.ownership",
+            "the flow-bound formal batch is missing its " + label);
+      }
+      for (Object element : list) {
+         if (!(element instanceof String text) || text.isBlank()) {
+            throw blocked(flowId, "formal.failure.ownership",
+               "the flow-bound formal batch has a malformed " + label);
+         }
+      }
+   }
+
+   private static boolean blank(String value) {
+      return value == null || value.isBlank();
    }
 
    private RunEvidence verifyRunEvidence(String flowId, Workspace source,
@@ -443,15 +562,14 @@ public final class AuxiliaryAnalysisService {
             "the bound run has no real SUT/provider evidence");
       }
       boolean selected = run.selectedUnits().stream()
-         .anyMatch(unit -> failure.caseId().equals(unit.caseId()));
+         .anyMatch(unit -> failure.caseId().equals(unit.caseId()) && unit.selected());
       boolean executed = run.executedUnits().stream()
          .anyMatch(unit -> failure.caseId().equals(unit.caseId()) && unit.executed());
       boolean failedAssertion = run.assertions().stream().anyMatch(outcome ->
          failure.caseId().equals(outcome.caseId())
             && outcome.actualAssertion()
             && RunEvidence.STATUS_FAILED.equals(outcome.status())
-            && (failure.failedAssertionId().isBlank()
-               || failure.failedAssertionId().equals(outcome.assertionId())));
+            && failure.failedAssertionId().equals(outcome.assertionId()));
       if (!selected || !executed || !failedAssertion) {
          throw blocked(flowId, "formal.failure.run",
             "the exact run does not select/execute the failed case and assertion");
@@ -498,13 +616,26 @@ public final class AuxiliaryAnalysisService {
          throw blocked(flowId, "formal.failure.receipt",
             "the exact formal receipt is not a formal suite run");
       }
-      Map<String, Object> configuration = map(receipt.get("configuration"));
-      String mockPolicy = string(configuration.get("mockPolicy"));
-      if (mockPolicy != null && !mockPolicy.isBlank()
+      Map<String, Object> configuration;
+      if (!(receipt.get("configuration") instanceof Map<?, ?> rawConfiguration)) {
+         throw blocked(flowId, "formal.failure.receipt",
+            "the exact formal receipt is missing its production configuration");
+      }
+      configuration = stringMap(rawConfiguration);
+      if (!(configuration.get("mockPolicy") instanceof String mockPolicy)) {
+         throw blocked(flowId, "formal.failure.receipt",
+            "the exact formal receipt is missing its mock policy");
+      }
+      if (!mockPolicy.isBlank()
          && !"none".equalsIgnoreCase(mockPolicy)
          && !"no-external-mocks".equalsIgnoreCase(mockPolicy)) {
          throw blocked(flowId, "formal.failure.receipt",
             "the exact formal receipt authorizes mocks: " + mockPolicy);
+      }
+      if (!environment.equals(string(configuration.get("environment")))
+         || !provider.equals(string(configuration.get("provider")))) {
+         throw blocked(flowId, "formal.failure.receipt",
+            "the exact formal receipt configuration does not match its real target/provider");
       }
       if (environment == null || environment.isBlank()
          || provider == null || provider.isBlank() || isMockOrOracle(provider)) {

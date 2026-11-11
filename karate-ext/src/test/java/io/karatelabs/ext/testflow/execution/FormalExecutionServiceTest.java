@@ -1,9 +1,11 @@
 package io.karatelabs.ext.testflow.execution;
 
 import io.karatelabs.common.Json;
+import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.automation.AutomationFixtures;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
+import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.AuditRequest;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
@@ -193,6 +195,25 @@ public class FormalExecutionServiceTest {
       assertTrue(Files.isDirectory(workspace.resolve("automation/validation/dry-runs")));
       assertTrue(run.evidenceRef().startsWith("execution/formal/"));
       assertTrue(Files.isRegularFile(workspace.resolve(run.evidenceRef())));
+
+      // The production batch is flow-bound: the exact batch identity and bytes are recorded in
+      // the source flow data under the execution lock.
+      Object rawHistory = new FlowStore(workspace).load().data()
+         .get(FormalRunBatch.HISTORY_DATA_KEY);
+      assertTrue(rawHistory instanceof List<?>);
+      List<?> history = (List<?>) rawHistory;
+      assertEquals(1, history.size());
+      Map<?, ?> entry = (Map<?, ?>) history.get(0);
+      assertEquals(batch.batchId(), entry.get("batchId"));
+      assertEquals(FLOW_ID, entry.get("flowId"));
+      Path batchFile = workspace.resolve("execution/formal/batches")
+         .resolve(batch.batchId() + ".json");
+      byte[] batchBytes = Files.readAllBytes(batchFile);
+      assertEquals(Sha256.a(batchBytes), entry.get("batchSha256"));
+      assertEquals((long) batchBytes.length,
+         ((Number) entry.get("batchSize")).longValue());
+      assertTrue(entry.get("runs").toString().contains(caseOne.caseId()));
+      assertTrue(entry.get("runs").toString().contains(run.runId()));
    }
 
    @Test
