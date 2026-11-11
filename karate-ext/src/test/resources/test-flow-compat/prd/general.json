@@ -1,0 +1,311 @@
+{
+  "fixture": true,
+  "provenance": [
+    {
+      "path": "prd-to-xmind-testcases/references/general-testcases-standard.md",
+      "sha256": "c126633a97ded79f01f7b70296d5a4c8e92b3544130cd7c3a69c40266ea3877f"
+    }
+  ],
+  "sanitization": "Synthetic isolated test data; no project facts, credentials, production endpoints, PDFs or reference code. Metadata is not passed to production.",
+  "payload": {
+    "evidence": {
+      "evidenceLevel": "L2",
+      "modules": [
+        "Fixture/库存/保存"
+      ],
+      "coverageRequirements": [
+        {
+          "id": "TP-MODULE",
+          "kind": "module",
+          "value": "Fixture/库存/保存",
+          "description": "synthetic requirement"
+        },
+        {
+          "id": "TP-MAIN",
+          "kind": "general.main-flow",
+          "value": "",
+          "description": "synthetic requirement"
+        },
+        {
+          "id": "TP-NEG",
+          "kind": "general.negative",
+          "value": "",
+          "description": "synthetic requirement"
+        },
+        {
+          "id": "TP-BOUNDARY",
+          "kind": "general.boundary",
+          "value": "",
+          "description": "synthetic requirement"
+        }
+      ],
+      "performanceTargets": [],
+      "sourceConflicts": [],
+      "pageMatrix": []
+    },
+    "cases": {
+      "schema": "karate-test-flow-canonical-cases/v1",
+      "evidenceLevel": "L2",
+      "analysis": [],
+      "cases": [
+        {
+          "caseId": "MAIN",
+          "module": "Fixture/库存/保存",
+          "title": "合成库存保存 MAIN",
+          "preconditions": "独立数量0记录；fixture=true",
+          "steps": "输入3并保存；重新打开",
+          "expectedResult": "显示3且不改变其他记录",
+          "priority": "P1",
+          "executionResult": "未执行",
+          "caseSet": "formal",
+          "metadata": {
+            "requirementCriteria": [
+              "REQ-001/criterion-1"
+            ],
+            "testPointIds": [
+              "TP-MODULE",
+              "TP-MAIN"
+            ],
+            "sourceCitations": [
+              {
+                "sourceId": "fixture-source.txt",
+                "version": "fixture-v1",
+                "section": "库存规则",
+                "changeId": "NONE",
+                "rule": "合成库存保存规则",
+                "effective": true
+              }
+            ],
+            "sourceVersions": [
+              "fixture-v1"
+            ],
+            "changeIds": [
+              "NONE"
+            ],
+            "priorityRationale": "独立合成记录影响，不阻断其他场景",
+            "protocol": "rest",
+            "surface": "api",
+            "target": "fixture-stock",
+            "fixtures": [
+              "fixture=true"
+            ],
+            "assertionPlan": [
+              "回读数量"
+            ],
+            "oracle": "fixture-source.txt",
+            "mockPolicy": "none",
+            "destructive": false,
+            "evidencePlan": [
+              "not run: semantic fixture"
+            ],
+            "caseType": "functional",
+            "automation": {
+              "candidate": "no",
+              "layer": "none",
+              "status": "not_implemented",
+              "reason": "fixture plan only",
+              "script_ref": "",
+              "evidence_ref": ""
+            }
+          }
+        }
+      ]
+    },
+    "completeCases": {
+      "schema": "karate-test-flow-canonical-cases/v1",
+      "evidenceLevel": "L2",
+      "analysis": [],
+      "cases": [
+        {
+          "caseId": "POS",
+          "module": "Fixture/库存/保存",
+          "title": "POS 合成单一场景",
+          "preconditions": "独立数量0记录；fixture=true",
+          "steps": "保存3并重新打开",
+          "expectedResult": "显示3，其他记录不变",
+          "priority": "P1",
+          "executionResult": "未执行",
+          "caseSet": "formal",
+          "metadata": {
+            "requirementCriteria": [
+              "REQ-001/criterion-1"
+            ],
+            "testPointIds": [
+              "TP-MODULE",
+              "TP-MAIN"
+            ],
+            "sourceCitations": [
+              {
+                "sourceId": "fixture-source.txt",
+                "version": "fixture-v1",
+                "section": "库存规则",
+                "changeId": "NONE",
+                "rule": "合成库存保存规则",
+                "effective": true
+              }
+            ],
+            "sourceVersions": [
+              "fixture-v1"
+            ],
+            "changeIds": [
+              "NONE"
+            ],
+            "priorityRationale": "独立合成记录影响，不阻断其他场景",
+            "protocol": "rest",
+            "surface": "api",
+            "target": "fixture-stock",
+            "fixtures": [
+              "fixture=true"
+            ],
+            "assertionPlan": [
+              "回读数量"
+            ],
+            "oracle": "fixture-source.txt",
+            "mockPolicy": "none",
+            "destructive": false,
+            "evidencePlan": [
+              "not run: semantic fixture"
+            ],
+            "caseType": "functional",
+            "automation": {
+              "candidate": "no",
+              "layer": "none",
+              "status": "not_implemented",
+              "reason": "fixture plan only",
+              "script_ref": "",
+              "evidence_ref": ""
+            }
+          }
+        },
+        {
+          "caseId": "NEG",
+          "module": "Fixture/库存/保存",
+          "title": "NEG 合成单一场景",
+          "preconditions": "独立数量0记录；fixture=true",
+          "steps": "输入-1并保存",
+          "expectedResult": "拒绝负数，数量仍为0",
+          "priority": "P1",
+          "executionResult": "未执行",
+          "caseSet": "formal",
+          "metadata": {
+            "requirementCriteria": [
+              "REQ-001/criterion-1"
+            ],
+            "testPointIds": [
+              "TP-NEG"
+            ],
+            "sourceCitations": [
+              {
+                "sourceId": "fixture-source.txt",
+                "version": "fixture-v1",
+                "section": "库存规则",
+                "changeId": "NONE",
+                "rule": "合成库存保存规则",
+                "effective": true
+              }
+            ],
+            "sourceVersions": [
+              "fixture-v1"
+            ],
+            "changeIds": [
+              "NONE"
+            ],
+            "priorityRationale": "独立合成记录影响，不阻断其他场景",
+            "protocol": "rest",
+            "surface": "api",
+            "target": "fixture-stock",
+            "fixtures": [
+              "fixture=true"
+            ],
+            "assertionPlan": [
+              "回读数量"
+            ],
+            "oracle": "fixture-source.txt",
+            "mockPolicy": "none",
+            "destructive": false,
+            "evidencePlan": [
+              "not run: semantic fixture"
+            ],
+            "caseType": "functional",
+            "automation": {
+              "candidate": "no",
+              "layer": "none",
+              "status": "not_implemented",
+              "reason": "fixture plan only",
+              "script_ref": "",
+              "evidence_ref": ""
+            }
+          }
+        },
+        {
+          "caseId": "BOUNDARY",
+          "module": "Fixture/库存/保存",
+          "title": "BOUNDARY 合成单一场景",
+          "preconditions": "独立数量0记录；fixture=true",
+          "steps": "分别输入0、1、3、4并保存",
+          "expectedResult": "0/1/3允许；4被拒绝且不写入",
+          "priority": "P1",
+          "executionResult": "未执行",
+          "caseSet": "formal",
+          "metadata": {
+            "requirementCriteria": [
+              "REQ-001/criterion-1"
+            ],
+            "testPointIds": [
+              "TP-BOUNDARY"
+            ],
+            "sourceCitations": [
+              {
+                "sourceId": "fixture-source.txt",
+                "version": "fixture-v1",
+                "section": "库存规则",
+                "changeId": "NONE",
+                "rule": "合成库存保存规则",
+                "effective": true
+              }
+            ],
+            "sourceVersions": [
+              "fixture-v1"
+            ],
+            "changeIds": [
+              "NONE"
+            ],
+            "priorityRationale": "独立合成记录影响，不阻断其他场景",
+            "protocol": "rest",
+            "surface": "api",
+            "target": "fixture-stock",
+            "fixtures": [
+              "fixture=true"
+            ],
+            "assertionPlan": [
+              "回读数量"
+            ],
+            "oracle": "fixture-source.txt",
+            "mockPolicy": "none",
+            "destructive": false,
+            "evidencePlan": [
+              "not run: semantic fixture"
+            ],
+            "caseType": "functional",
+            "automation": {
+              "candidate": "no",
+              "layer": "none",
+              "status": "not_implemented",
+              "reason": "fixture plan only",
+              "script_ref": "",
+              "evidence_ref": ""
+            }
+          }
+        }
+      ]
+    },
+    "fixtureContract": "fixture=true; synthetic quantity range 0..3; API POST /fixture/stocks: invalid quantity=400 INVALID_QUANTITY, unauthorized=401 UNAUTHORIZED, tenant/readonly=403 STOCK_DENIED; success=200 OK; same key/body only once. Not a current project contract."
+  },
+  "expected": {
+    "issues": [
+      "general.negative.required",
+      "general.boundary.required"
+    ],
+    "complete-issues": []
+  }
+}

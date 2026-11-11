@@ -1,0 +1,50 @@
+{
+  "fixture": true,
+  "provenance": [
+    {
+      "path": "ai-test-workflow-toolbox-skill/outputs/Prompt测试报告输出格式.md",
+      "sha256": "15ff504c738980cf3b9c85108c411ccc29fc8de132cf355f7b54afd65827c402"
+    }
+  ],
+  "sanitization": "Synthetic isolated test data; no project facts, credentials, production endpoints, PDFs or reference code. Metadata is not passed to production.",
+  "payload": {
+    "workflowVersion": "1.0",
+    "environment": "fixture-isolated",
+    "version": "fixture-v1",
+    "evidenceRefs": [],
+    "prompt": "Fixture prompt: preserve unknown evidence",
+    "promptVersion": "fixture-v1"
+  },
+  "expected": {
+    "sections": [
+      "基本信息",
+      "测试目标摘要",
+      "样本结果总览",
+      "稳定性分析",
+      "各维度结论",
+      "问题清单",
+      "优化建议",
+      "结论",
+      "人工复核清单"
+    ],
+    "review": true,
+    "envelope": true,
+    "domain": {
+      "status": "NOT_RUN",
+      "runs": [],
+      "productBugIds": [],
+      "releaseDecision": null,
+      "executionResult": null
+    }
+  },
+  "workflow": "prompt",
+  "libraryInputs": [
+    {
+      "fixture": true,
+      "origin": "library",
+      "traceId": "abc123",
+      "dataVolume": "sample-table-volume",
+      "conclusion": "example only"
+    }
+  ]
+}

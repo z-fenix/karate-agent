@@ -1,0 +1,1822 @@
+{
+  "fixture": true,
+  "provenance": [
+    {
+      "path": "qa-skills/tests/test_exports.py",
+      "sha256": "76d675ae0812de6eccf61c492352cf74612947794550aec3848539fc87dc5834"
+    },
+    {
+      "path": "qa-skills/requirement-clarification-test/schemas/clarification-report.schema.json",
+      "sha256": "7d366d5b47d94d1b1758b95f1204eaba81414c5324e53418bd5475a6fba8e2ab"
+    }
+  ],
+  "sanitization": "Synthetic isolated test data; no project facts, credentials, production endpoints, PDFs or reference code. Metadata is not passed to production.",
+  "payload": {
+    "report_meta": {
+      "requirement_name": "夹具库存申请",
+      "source_name": "fixture-source.txt",
+      "generated_at": "2026-10-12"
+    },
+    "admission": {
+      "result": "不建议开测",
+      "can_generate_test_cases": false,
+      "has_p0_blocking": true,
+      "largest_risk": "删除角色未确认"
+    },
+    "requirement_understanding": {
+      "business_goal": "合成库存需求：非项目事实",
+      "roles": "合成库存需求：非项目事实",
+      "entry_path": "合成库存需求：非项目事实",
+      "operation_object": "合成库存需求：非项目事实",
+      "main_flow": "合成库存需求：非项目事实",
+      "success_result": "合成库存需求：非项目事实",
+      "failure_result": "合成库存需求：非项目事实"
+    },
+    "confirmed_items": [],
+    "excluded_items": [],
+    "questions": [
+      {
+        "id": "Q001",
+        "category": "权限",
+        "question": "谁可删除库存记录？",
+        "impact_scope": "库存数据",
+        "priority": "P0",
+        "blocking_status": "⛔ BLOCKING",
+        "product_answer": "主管删除（未确认）",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q002",
+        "category": "展示",
+        "question": "第2个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q003",
+        "category": "展示",
+        "question": "第3个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q004",
+        "category": "展示",
+        "question": "第4个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q005",
+        "category": "展示",
+        "question": "第5个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q006",
+        "category": "展示",
+        "question": "第6个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q007",
+        "category": "展示",
+        "question": "第7个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q008",
+        "category": "展示",
+        "question": "第8个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q009",
+        "category": "展示",
+        "question": "第9个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q010",
+        "category": "展示",
+        "question": "第10个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q011",
+        "category": "展示",
+        "question": "第11个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q012",
+        "category": "展示",
+        "question": "第12个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q013",
+        "category": "展示",
+        "question": "第13个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q014",
+        "category": "展示",
+        "question": "第14个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q015",
+        "category": "展示",
+        "question": "第15个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q016",
+        "category": "展示",
+        "question": "第16个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q017",
+        "category": "展示",
+        "question": "第17个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q018",
+        "category": "展示",
+        "question": "第18个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q019",
+        "category": "展示",
+        "question": "第19个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q020",
+        "category": "展示",
+        "question": "第20个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q021",
+        "category": "展示",
+        "question": "第21个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q022",
+        "category": "展示",
+        "question": "第22个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q023",
+        "category": "展示",
+        "question": "第23个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q024",
+        "category": "展示",
+        "question": "第24个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q025",
+        "category": "展示",
+        "question": "第25个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q026",
+        "category": "展示",
+        "question": "第26个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q027",
+        "category": "展示",
+        "question": "第27个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q028",
+        "category": "展示",
+        "question": "第28个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q029",
+        "category": "展示",
+        "question": "第29个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q030",
+        "category": "展示",
+        "question": "第30个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q031",
+        "category": "展示",
+        "question": "第31个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q032",
+        "category": "展示",
+        "question": "第32个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q033",
+        "category": "展示",
+        "question": "第33个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q034",
+        "category": "展示",
+        "question": "第34个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q035",
+        "category": "展示",
+        "question": "第35个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q036",
+        "category": "展示",
+        "question": "第36个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q037",
+        "category": "展示",
+        "question": "第37个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q038",
+        "category": "展示",
+        "question": "第38个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q039",
+        "category": "展示",
+        "question": "第39个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q040",
+        "category": "展示",
+        "question": "第40个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q041",
+        "category": "展示",
+        "question": "第41个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q042",
+        "category": "展示",
+        "question": "第42个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q043",
+        "category": "展示",
+        "question": "第43个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q044",
+        "category": "展示",
+        "question": "第44个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q045",
+        "category": "展示",
+        "question": "第45个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q046",
+        "category": "展示",
+        "question": "第46个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q047",
+        "category": "展示",
+        "question": "第47个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q048",
+        "category": "展示",
+        "question": "第48个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q049",
+        "category": "展示",
+        "question": "第49个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q050",
+        "category": "展示",
+        "question": "第50个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q051",
+        "category": "展示",
+        "question": "第51个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q052",
+        "category": "展示",
+        "question": "第52个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q053",
+        "category": "展示",
+        "question": "第53个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q054",
+        "category": "展示",
+        "question": "第54个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q055",
+        "category": "展示",
+        "question": "第55个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q056",
+        "category": "展示",
+        "question": "第56个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q057",
+        "category": "展示",
+        "question": "第57个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q058",
+        "category": "展示",
+        "question": "第58个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q059",
+        "category": "展示",
+        "question": "第59个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q060",
+        "category": "展示",
+        "question": "第60个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q061",
+        "category": "展示",
+        "question": "第61个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q062",
+        "category": "展示",
+        "question": "第62个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q063",
+        "category": "展示",
+        "question": "第63个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q064",
+        "category": "展示",
+        "question": "第64个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q065",
+        "category": "展示",
+        "question": "第65个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q066",
+        "category": "展示",
+        "question": "第66个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q067",
+        "category": "展示",
+        "question": "第67个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q068",
+        "category": "展示",
+        "question": "第68个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q069",
+        "category": "展示",
+        "question": "第69个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q070",
+        "category": "展示",
+        "question": "第70个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q071",
+        "category": "展示",
+        "question": "第71个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q072",
+        "category": "展示",
+        "question": "第72个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q073",
+        "category": "展示",
+        "question": "第73个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q074",
+        "category": "展示",
+        "question": "第74个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q075",
+        "category": "展示",
+        "question": "第75个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q076",
+        "category": "展示",
+        "question": "第76个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q077",
+        "category": "展示",
+        "question": "第77个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q078",
+        "category": "展示",
+        "question": "第78个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q079",
+        "category": "展示",
+        "question": "第79个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q080",
+        "category": "展示",
+        "question": "第80个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q081",
+        "category": "展示",
+        "question": "第81个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q082",
+        "category": "展示",
+        "question": "第82个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q083",
+        "category": "展示",
+        "question": "第83个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q084",
+        "category": "展示",
+        "question": "第84个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q085",
+        "category": "展示",
+        "question": "第85个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q086",
+        "category": "展示",
+        "question": "第86个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q087",
+        "category": "展示",
+        "question": "第87个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q088",
+        "category": "展示",
+        "question": "第88个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q089",
+        "category": "展示",
+        "question": "第89个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q090",
+        "category": "展示",
+        "question": "第90个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q091",
+        "category": "展示",
+        "question": "第91个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q092",
+        "category": "展示",
+        "question": "第92个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q093",
+        "category": "展示",
+        "question": "第93个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q094",
+        "category": "展示",
+        "question": "第94个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q095",
+        "category": "展示",
+        "question": "第95个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q096",
+        "category": "展示",
+        "question": "第96个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q097",
+        "category": "展示",
+        "question": "第97个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q098",
+        "category": "展示",
+        "question": "第98个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q099",
+        "category": "展示",
+        "question": "第99个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q100",
+        "category": "展示",
+        "question": "第100个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q101",
+        "category": "展示",
+        "question": "第101个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q102",
+        "category": "展示",
+        "question": "第102个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q103",
+        "category": "展示",
+        "question": "第103个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q104",
+        "category": "展示",
+        "question": "第104个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q105",
+        "category": "展示",
+        "question": "第105个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q106",
+        "category": "展示",
+        "question": "第106个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q107",
+        "category": "展示",
+        "question": "第107个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q108",
+        "category": "展示",
+        "question": "第108个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q109",
+        "category": "展示",
+        "question": "第109个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q110",
+        "category": "展示",
+        "question": "第110个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q111",
+        "category": "展示",
+        "question": "第111个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q112",
+        "category": "展示",
+        "question": "第112个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q113",
+        "category": "展示",
+        "question": "第113个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q114",
+        "category": "展示",
+        "question": "第114个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q115",
+        "category": "展示",
+        "question": "第115个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q116",
+        "category": "展示",
+        "question": "第116个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q117",
+        "category": "展示",
+        "question": "第117个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q118",
+        "category": "展示",
+        "question": "第118个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q119",
+        "category": "展示",
+        "question": "第119个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q120",
+        "category": "展示",
+        "question": "第120个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q121",
+        "category": "展示",
+        "question": "第121个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q122",
+        "category": "展示",
+        "question": "第122个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q123",
+        "category": "展示",
+        "question": "第123个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q124",
+        "category": "展示",
+        "question": "第124个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q125",
+        "category": "展示",
+        "question": "第125个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "schema": [
+      "p0.confirmation.required"
+    ],
+    "sheet-names": [
+      "产品核对问题表",
+      "需求澄清摘要"
+    ],
+    "headers": [
+      "问题 ID",
+      "问题分类",
+      "需要产品确认的问题",
+      "影响范围",
+      "优先级",
+      "阻断状态",
+      "产品答复",
+      "备注"
+    ],
+    "answers": [
+      "主管删除（未确认）",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001",
+      "保留 A|B 😀 é 001"
+    ],
+    "rows": 125,
+    "dropdown-ranges": [
+      "E5:E129",
+      "F5:F129"
+    ],
+    "styles": {
+      "freeze": 4,
+      "wrap": true,
+      "p0Fill": "FFFFC7CE"
+    },
+    "zip-crc": true
+  }
+}

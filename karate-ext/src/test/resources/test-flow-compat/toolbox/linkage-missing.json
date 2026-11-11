@@ -1,0 +1,106 @@
+{
+  "fixture": true,
+  "provenance": [
+    {
+      "path": "ai-test-workflow-toolbox-skill/examples/联动案例-支付成功订单未支付.md",
+      "sha256": "5c720e127c0aa70db1fcf0d5fb59de48afd1a8d790a979f128896345486f2612"
+    }
+  ],
+  "sanitization": "Synthetic isolated test data; no project facts, credentials, production endpoints, PDFs or reference code. Metadata is not passed to production.",
+  "payload": {
+    "workflowVersion": "1.0",
+    "environment": "fixture-isolated",
+    "version": "fixture-v1",
+    "evidenceRefs": [],
+    "children": {
+      "bug": {
+        "workflowVersion": "1.0",
+        "environment": "fixture-isolated",
+        "version": "fixture-v1",
+        "evidenceRefs": [],
+        "title": "合成回调失败",
+        "reproduction_steps": [
+          "创建独立订单",
+          "提交回调"
+        ],
+        "actual_result": "回调500，状态未更新",
+        "expected_result": "回调200，状态更新",
+        "observations": [
+          "fixture-observed-order-001"
+        ],
+        "symptom_tags": [
+          "timeout"
+        ],
+        "modules": [
+          "支付"
+        ],
+        "historical_bugs": [
+          {
+            "bugId": "FIXTURE-HISTORY-1",
+            "title": "fixture library example",
+            "symptomTags": [
+              "timeout"
+            ],
+            "modules": [
+              "支付"
+            ],
+            "rootCause": "abc123 sample-table-volume are library-only examples",
+            "risk": "historical-high"
+          }
+        ]
+      },
+      "log": {
+        "workflowVersion": "1.0",
+        "environment": "fixture-isolated",
+        "version": "fixture-v1",
+        "evidenceRefs": [],
+        "raw_log": "2026-10-12T12:00:00Z ERROR payment-service java.sql.SQLException: Lock wait timeout traceId=FIXTURE-TRACE-9",
+        "business_scene": "支付",
+        "owner_map": {}
+      },
+      "regression": {
+        "workflowVersion": "1.0",
+        "environment": "fixture-isolated",
+        "version": "fixture-v1",
+        "evidenceRefs": [],
+        "bugFixDescription": "支付模块修复重复回调扣款",
+        "changeType": "bug_fix",
+        "directModules": [
+          "支付"
+        ],
+        "impactedModules": [],
+        "scenarios": [
+          {
+            "module": "支付",
+            "scenario": "重复回调",
+            "trigger": "修复重复扣款",
+            "relation": "direct",
+            "testSuggestion": "重复提交相同回调只生效一次"
+          }
+        ],
+        "historicalBugs": []
+      }
+    }
+  },
+  "expected": {
+    "order": [
+      "bug",
+      "log",
+      "sql",
+      "regression"
+    ],
+    "status": "incomplete",
+    "review": true,
+    "envelope": true
+  },
+  "workflow": "linkage",
+  "libraryInputs": [
+    {
+      "fixture": true,
+      "origin": "library",
+      "traceId": "abc123",
+      "dataVolume": "sample-table-volume",
+      "conclusion": "支付成功订单未支付"
+    }
+  ]
+}

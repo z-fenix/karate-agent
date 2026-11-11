@@ -170,7 +170,9 @@ public final class BugAnalysisWorkflow {
             observedFacts, modules, tags, logSignature, List.of(), List.of(), List.of(),
             BugAnalysisProjection.RegressionScope.empty(), null, null, List.of(),
             List.of(), BugAnalysisProjection.ROOT_CAUSE_UNCONFIRMED,
-            BugAnalysisProjection.UNTRIAGED, BugAnalysisProjection.UNTRIAGED, List.of(),
+            BugAnalysisProjection.UNTRIAGED, BugAnalysisProjection.UNTRIAGED,
+            clarifications.stream().map(item -> new BugAnalysisProjection.HumanReviewItem(
+               "复核并解决：" + item, false)).toList(),
             null, BugAnalysisProjection.HANDOFF_NOT_ELIGIBLE, null, null, null);
          return new Plan(projection, AnalysisEnvelope.VERIFICATION_INSUFFICIENT,
             evidenceRefs(input, log, api, sql), List.of());

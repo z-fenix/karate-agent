@@ -1,0 +1,56 @@
+{
+  "schema-additional-properties": {
+    "reference": "Node custom validator incompletely rejects schema extras",
+    "correction": "Use fixed schema and cross-field rules",
+    "verification": "schemaRejectsExtraFieldsAndUnconfirmedP0CannotClose",
+    "status": "runtime"
+  },
+  "dropdown-ranges": {
+    "reference": "E5:E4/F5:F4 on zero rows",
+    "correction": "E5:E4/F5:F4 omitted intentionally",
+    "verification": "zeroQuestionCompatibilityUsesCorrectedDropdownExpectation",
+    "status": "runtime"
+  },
+  "safe-filenames": {
+    "reference": "Scripts reject collisions despite documented deduplication",
+    "correction": "Safe deduplication, no source overwrite",
+    "verification": "browserStateIsNotAnExecutionResultAndNamesNeverOverwrite",
+    "status": "runtime"
+  },
+  "legacy-normalizer": {
+    "reference": "Python/Node accept different legacy layouts",
+    "correction": "One Java 10/11 column normalizer preserves extras",
+    "verification": "legacyColumnsPreserveTheEightValuesAndAllExtras; mindmapsPreserveSemanticNodesAndAutomationMetadata",
+    "status": "runtime"
+  },
+  "filled-xlsx-import": {
+    "reference": "No filled clarification XLSX reader",
+    "correction": "Restricted import; answers never auto-confirm",
+    "verification": "browserStateIsNotAnExecutionResultAndNamesNeverOverwrite",
+    "status": "runtime"
+  },
+  "missing-final-assets": {
+    "reference": "verify_final_assets.py depends on absent deliverables",
+    "correction": "Not a production gate; actual ExportIntegrityValidator gates bytes",
+    "verification": "sourceAttachmentDigestAndCrcTamperingFailClosed",
+    "status": "documentary/non-runtime reference script"
+  },
+  "stale-doc-paths": {
+    "reference": "Missing 评估与验证.md and stale README example paths",
+    "correction": "Not runtime facts; only explicit fixture provenance paths are used",
+    "verification": "No runtime prose assertion; reference provenance recorded",
+    "status": "documentary/non-runtime"
+  },
+  "browser-display-state": {
+    "reference": "localStorage changes browser display only",
+    "correction": "Never read browser display as formal execution result",
+    "verification": "browserStateIsNotAnExecutionResultAndNamesNeverOverwrite",
+    "status": "runtime"
+  },
+  "xmind-uuid": {
+    "reference": "Reference XMind UUID bytes vary",
+    "correction": "Compare stable case IDs, tree text, attachments and hashes, not UUID bytes",
+    "verification": "legacyColumnsPreserveTheEightValuesAndAllExtras; mindmapsPreserveSemanticNodesAndAutomationMetadata",
+    "status": "runtime"
+  }
+}

@@ -754,9 +754,26 @@ public class TestFlowCommandTest {
          })
          .orElseThrow();
       for (String section : io.karatelabs.ext.testflow.analysis.bug.BugAnalysisProjection.SECTIONS) {
+         if ("## 人工复核点".equals(section)) {
+            continue;
+         }
          assertFalse("partial CLI report must not contain " + section,
             markdown.contains(section));
       }
+      List<?> reviews = (List<?>) bug.get("humanReviewItems");
+      assertFalse(reviews.isEmpty());
+      assertTrue(reviews.stream().map(item -> (Map<?, ?>) item)
+         .anyMatch(item -> String.valueOf(item.get("item")).contains("environment")));
+      for (Object item : reviews) {
+         assertEquals(false, ((Map<?, ?>) item).get("checked"));
+      }
+      assertTrue(markdown, markdown.contains("## 人工复核点\n"));
+      assertTrue(markdown, markdown.contains("- [ ] "));
+      assertFalse(markdown.contains("- [x]"));
+      assertFalse(markdown.contains("- [X]"));
+      assertEquals("not_eligible", bug.get("handoffStatus"));
+      assertNull(bug.get("executionResult"));
+      assertNull(bug.get("releaseDecision"));
    }
 
    private String writeBugInputWithoutEnvironment() throws Exception {

@@ -1,0 +1,62 @@
+{
+  "fixture": true,
+  "provenance": [
+    {
+      "path": "ai-test-workflow-toolbox-skill/outputs/回归测试清单输出格式.md",
+      "sha256": "feb39eaf6b6877f7cbb00ca380cef8d502c5c12b9ac8fa53857d9c09df949d83"
+    }
+  ],
+  "sanitization": "Synthetic isolated test data; no project facts, credentials, production endpoints, PDFs or reference code. Metadata is not passed to production.",
+  "payload": {
+    "workflowVersion": "1.0",
+    "environment": "fixture-isolated",
+    "version": "fixture-v1",
+    "evidenceRefs": [],
+    "bugFixDescription": "支付模块修复重复回调扣款",
+    "changeType": "bug_fix",
+    "directModules": [
+      "支付"
+    ],
+    "impactedModules": [],
+    "scenarios": [
+      {
+        "module": "支付",
+        "scenario": "重复回调",
+        "trigger": "修复重复扣款",
+        "relation": "direct",
+        "testSuggestion": "重复提交相同回调只生效一次"
+      }
+    ],
+    "historicalBugs": []
+  },
+  "expected": {
+    "sections": [
+      "改动摘要",
+      "回归测试清单",
+      "人工复核清单"
+    ],
+    "review": true,
+    "envelope": true,
+    "domain": {
+      "historySearchPerformed": true,
+      "riskLevels": [
+        "P0"
+      ],
+      "priorities": [
+        "必须"
+      ],
+      "releaseDecision": null,
+      "executionResult": null
+    }
+  },
+  "workflow": "regression",
+  "libraryInputs": [
+    {
+      "fixture": true,
+      "origin": "library",
+      "traceId": "abc123",
+      "dataVolume": "sample-table-volume",
+      "conclusion": "example only"
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "fixture": true,
+  "provenance": [
+    {
+      "path": "ai-test-workflow-toolbox-skill/outputs/SQL分析输出格式.md",
+      "sha256": "69b09a3d6e52059e96acae9d8b802e13614f82bb49d8f66f3cd82a1d61485f4f"
+    }
+  ],
+  "sanitization": "Synthetic isolated test data; no project facts, credentials, production endpoints, PDFs or reference code. Metadata is not passed to production.",
+  "payload": {
+    "workflowVersion": "1.0",
+    "environment": "fixture-isolated",
+    "version": "fixture-v1",
+    "evidenceRefs": [],
+    "sql": "SELECT * FROM fixture_orders ORDER BY created_at",
+    "tables": [
+      "fixture_orders"
+    ],
+    "business_scene": "支付",
+    "api_name": "/fixture/orders",
+    "symptom": "慢查询",
+    "has_explain": false
+  },
+  "expected": {
+    "review": true,
+    "envelope": true,
+    "domain": {
+      "completeOptimization": false,
+      "hasExplain": false,
+      "explainResult": null,
+      "realVolumeProvided": false,
+      "releaseDecision": null,
+      "executionResult": null
+    }
+  },
+  "workflow": "sql"
+}

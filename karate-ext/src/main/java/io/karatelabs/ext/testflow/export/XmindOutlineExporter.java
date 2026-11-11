@@ -206,6 +206,7 @@ public final class XmindOutlineExporter {
       details.add(new Detail("步骤", oneLine(value.steps())));
       details.add(new Detail("预期", oneLine(value.expectedResult())));
       details.add(new Detail("执行结果", oneLine(value.executionResult())));
+      details.add(new Detail("自动化准入", automationAdmissionDisplay(value)));
       Map<String, Object> automation = value.metadataMap("automation");
       if (!automation.isEmpty()) {
          for (String key : List.of("candidate", "layer", "status", "reason",
@@ -224,6 +225,41 @@ public final class XmindOutlineExporter {
          details.add(new Detail("缺口", gap.isBlank() ? "未声明候选缺口" : gap));
       }
       return new CaseNode(value, heading, List.copyOf(details));
+   }
+
+   /**
+    * Display only, in admission precedence order. This design projection has no trusted run owner
+    * or validated script/evidence snapshot: even a caller's verified declaration and nonempty refs
+    * cannot establish execution evidence. Formal execution results remain a separate projection.
+    */
+   private static String automationAdmissionDisplay(CanonicalCase value) {
+      if (value.candidate()) {
+         return "候选隔离";
+      }
+      String kind = value.metadataText("caseType");
+      if (kind.isBlank() || "unclassified".equals(kind)) {
+         return "待分类";
+      }
+      Map<String, Object> automation = value.metadataMap("automation");
+      Object candidate = automation.get("candidate");
+      if ("unassessed".equals(candidate)) {
+         return "待评估";
+      }
+      if ("no".equals(candidate)) {
+         return "不纳入自动化";
+      }
+      if ("blocked".equals(candidate)) {
+         return "自动化受阻";
+      }
+      if (!"yes".equals(candidate)
+            || !List.of("ui", "api", "performance").contains(scalar(automation.get("layer")))) {
+         return "待评估";
+      }
+      return switch (scalar(automation.get("status"))) {
+         case "not_implemented" -> "待实现";
+         case "implemented", "verified" -> "已实现待验证";
+         default -> "待评估";
+      };
    }
 
    private static void addIfPresent(List<Detail> details, String label, String rawValue) {

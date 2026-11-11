@@ -1,0 +1,65 @@
+{
+  "fixture": true,
+  "provenance": [
+    {
+      "path": "qa-skills/tests/test_exports.py",
+      "sha256": "76d675ae0812de6eccf61c492352cf74612947794550aec3848539fc87dc5834"
+    },
+    {
+      "path": "qa-skills/requirement-clarification-test/schemas/clarification-report.schema.json",
+      "sha256": "7d366d5b47d94d1b1758b95f1204eaba81414c5324e53418bd5475a6fba8e2ab"
+    }
+  ],
+  "sanitization": "Synthetic isolated test data; no project facts, credentials, production endpoints, PDFs or reference code. Metadata is not passed to production.",
+  "payload": {
+    "report_meta": {
+      "requirement_name": "夹具库存申请",
+      "source_name": "fixture-source.txt",
+      "generated_at": "2026-10-12"
+    },
+    "admission": {
+      "result": "可开测",
+      "can_generate_test_cases": true,
+      "has_p0_blocking": false,
+      "largest_risk": "无核心规则缺口"
+    },
+    "requirement_understanding": {
+      "business_goal": "合成库存需求：非项目事实",
+      "roles": "合成库存需求：非项目事实",
+      "entry_path": "合成库存需求：非项目事实",
+      "operation_object": "合成库存需求：非项目事实",
+      "main_flow": "合成库存需求：非项目事实",
+      "success_result": "合成库存需求：非项目事实",
+      "failure_result": "合成库存需求：非项目事实"
+    },
+    "confirmed_items": [],
+    "excluded_items": [],
+    "questions": []
+  },
+  "expected": {
+    "schema": [],
+    "sheet-names": [
+      "产品核对问题表",
+      "需求澄清摘要"
+    ],
+    "headers": [
+      "问题 ID",
+      "问题分类",
+      "需要产品确认的问题",
+      "影响范围",
+      "优先级",
+      "阻断状态",
+      "产品答复",
+      "备注"
+    ],
+    "answers": [],
+    "rows": 0,
+    "dropdown-ranges": [],
+    "styles": {
+      "freeze": 4,
+      "wrap": true,
+      "p0Fill": null
+    },
+    "zip-crc": true
+  }
+}

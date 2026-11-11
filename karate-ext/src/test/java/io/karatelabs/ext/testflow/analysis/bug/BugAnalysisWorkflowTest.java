@@ -106,9 +106,13 @@ public class BugAnalysisWorkflowTest {
       assertFalse(report.bug().clarificationItems().isEmpty());
       assertNull(report.bugId());
       for (String section : BugAnalysisProjection.SECTIONS) {
+         if (BugAnalysisProjection.SECTION_REVIEW.equals(section)) {
+            continue;
+         }
          assertFalse("an incomplete analysis must not contain a complete section: " + section,
             report.markdown().contains(section));
       }
+      assertIncompleteReviews(report);
       assertTrue(report.markdown(), report.markdown().contains("已提取"));
       assertTrue(Files.notExists(BugAnalysisFixtures.analysisWorkspace(report)
          .resolve("bugs/bugs.json")));
@@ -123,6 +127,47 @@ public class BugAnalysisWorkflowTest {
       assertTrue(report.bug().clarificationItems().stream()
          .anyMatch(item -> item.contains("业务预期") && item.contains("澄清")));
       assertNull(report.bugId());
+   }
+
+   @Test
+   public void incompleteReviewsPersistActualGapsWithoutGrantingBugOrExecutionAuthority() {
+      for (BugAnalysisInput input : List.of(BugAnalysisFixtures.missingRequiredInput(),
+            BugAnalysisFixtures.flaggedContradictionInput())) {
+         AnalysisReport report = BugAnalysisFixtures.workflow().analyze(input);
+         assertIncompleteReviews(report);
+         BugAnalysisProjection persisted = BugAnalysisProjection.fromMap(
+            (Map<String, Object>) BugAnalysisFixtures.reportDocument(report).get("bug"));
+         assertEquals(report.bug().humanReviewItems(), persisted.humanReviewItems());
+         assertFalse(persisted.hasTenRequiredSections());
+         assertEquals("unreviewed", report.envelope().reviewStatus());
+         assertEquals(BugAnalysisProjection.HANDOFF_NOT_ELIGIBLE, persisted.handoffStatus());
+         assertNull(persisted.bugId());
+         assertNull(persisted.executionResult());
+         assertNull(persisted.releaseDecision());
+         assertTrue(persisted.contractViolations().toString(), persisted.contractViolations().isEmpty());
+         assertTrue(Files.notExists(BugAnalysisFixtures.analysisWorkspace(report)
+            .resolve("bugs/bugs.json")));
+      }
+   }
+
+   private static void assertIncompleteReviews(AnalysisReport report) {
+      BugAnalysisProjection projection = report.bug();
+      assertFalse("incomplete reports need actual review items", projection.humanReviewItems().isEmpty());
+      for (String clarification : projection.clarificationItems()) {
+         assertTrue(clarification, projection.humanReviewItems().stream()
+            .anyMatch(item -> item.item().contains(clarification)));
+      }
+      for (String missing : projection.missingInputs()) {
+         assertTrue(missing, projection.humanReviewItems().stream()
+            .anyMatch(item -> item.item().contains(missing)));
+      }
+      assertTrue(report.markdown(), report.markdown().contains("## 人工复核点\n"));
+      for (BugAnalysisProjection.HumanReviewItem item : projection.humanReviewItems()) {
+         assertFalse(item.checked());
+         assertTrue(report.markdown(), report.markdown().contains("- [ ] " + item.item()));
+      }
+      assertFalse(report.markdown().contains("- [x]"));
+      assertFalse(report.markdown().contains("- [X]"));
    }
 
    @Test
@@ -392,9 +437,13 @@ public class BugAnalysisWorkflowTest {
          assertNull(report.envelope().version());
       }
       for (String section : BugAnalysisProjection.SECTIONS) {
+         if (BugAnalysisProjection.SECTION_REVIEW.equals(section)) {
+            continue;
+         }
          assertFalse("an incomplete target report must not contain " + section,
             report.markdown().contains(section));
       }
+      assertIncompleteReviews(report);
       assertTrue(Files.notExists(workspace.resolve("bugs/bugs.json")));
       assertNull(report.bug().releaseDecision());
       return report;

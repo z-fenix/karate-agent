@@ -1,0 +1,90 @@
+{
+  "fixture": true,
+  "provenance": [
+    {
+      "path": "prd-to-xmind-testcases/references/xmind-outline-format.md",
+      "sha256": "fef912b7aa744f36ffaeef044606df69bcba2641b6ac4b3bdef382e37f994a02"
+    }
+  ],
+  "sanitization": "Synthetic isolated test data; no project facts, credentials, production endpoints, PDFs or reference code. Metadata is not passed to production.",
+  "payload": {
+    "schema": "karate-test-flow-canonical-cases/v1",
+    "evidenceLevel": "L2",
+    "analysis": [],
+    "cases": [
+      {
+        "caseId": "F-1",
+        "module": "Fixture/库存/保存",
+        "title": "合成库存保存 F-1",
+        "preconditions": "独立数量0记录；fixture=true",
+        "steps": "输入3并保存；重新打开",
+        "expectedResult": "显示3且不改变其他记录",
+        "priority": "P1",
+        "executionResult": "未执行",
+        "caseSet": "formal",
+        "metadata": {
+          "requirementCriteria": [
+            "REQ-001/criterion-1"
+          ],
+          "testPointIds": [
+            "TP-MODULE",
+            "TP-MAIN",
+            "TP-NEG",
+            "TP-BOUNDARY"
+          ],
+          "sourceCitations": [
+            {
+              "sourceId": "fixture-source.txt",
+              "version": "fixture-v1",
+              "section": "库存规则",
+              "changeId": "NONE",
+              "rule": "合成库存保存规则",
+              "effective": true
+            }
+          ],
+          "sourceVersions": [
+            "fixture-v1"
+          ],
+          "changeIds": [
+            "NONE"
+          ],
+          "priorityRationale": "独立合成记录影响，不阻断其他场景",
+          "protocol": "rest",
+          "surface": "api",
+          "target": "fixture-stock",
+          "fixtures": [
+            "fixture=true"
+          ],
+          "assertionPlan": [
+            "回读数量"
+          ],
+          "oracle": "fixture-source.txt",
+          "mockPolicy": "none",
+          "destructive": false,
+          "evidencePlan": [
+            "not run: semantic fixture"
+          ],
+          "caseType": "functional",
+          "automation": {
+            "candidate": "no",
+            "layer": "none",
+            "status": "not_implemented",
+            "reason": "fixture plan only",
+            "script_ref": "",
+            "evidence_ref": ""
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "headings": [
+      "# Fixture 测试用例",
+      "## 库存",
+      "### 保存",
+      "#### F-1｜合成库存保存 F-1"
+    ],
+    "valid": true,
+    "invalid": false
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "fixture": true,
+  "provenance": [
+    {
+      "path": "ai-test-workflow-toolbox-skill/outputs/日志排查输出格式.md",
+      "sha256": "3e221269319eac85f847c22434440ee50f66fe02abc1af8a3e6727d451fb9e02"
+    }
+  ],
+  "sanitization": "Synthetic isolated test data; no project facts, credentials, production endpoints, PDFs or reference code. Metadata is not passed to production.",
+  "payload": {
+    "workflowVersion": "1.0",
+    "environment": "fixture-isolated",
+    "version": "fixture-v1",
+    "evidenceRefs": [],
+    "raw_log": "ERROR",
+    "business_scene": "支付",
+    "owner_map": {}
+  },
+  "expected": {
+    "review": true,
+    "envelope": true,
+    "domain": {
+      "reportKind": "missing-evidence-checklist",
+      "completeSections": false,
+      "traceId": null,
+      "rootCauseService": null,
+      "releaseDecision": null,
+      "executionResult": null
+    }
+  },
+  "workflow": "log"
+}

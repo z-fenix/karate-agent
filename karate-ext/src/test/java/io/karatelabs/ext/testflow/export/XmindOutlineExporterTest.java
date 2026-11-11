@@ -3,6 +3,7 @@ package io.karatelabs.ext.testflow.export;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.core.ArtifactLimits;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.design.DesignFixtures;
 import io.karatelabs.ext.testflow.design.GroupedCases;
 import java.io.IOException;
@@ -10,7 +11,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.junit.Before;
@@ -197,6 +200,102 @@ public class XmindOutlineExporterTest {
          "automation.script_ref：", "automation.evidence_ref：")) {
          assertTrue(texts.toString(), texts.contains(value));
       }
+   }
+
+   @Test
+   public void candidateAdmissionOverridesClassificationAndClaimedVerifiedReferences() throws Exception {
+      assertAdmission(CanonicalCase.CANDIDATE, "unclassified",
+         automation("yes", "api", "verified"), "候选隔离");
+   }
+
+   @Test
+   public void unclassifiedAdmissionPrecedesAutomationAssessment() throws Exception {
+      assertAdmission(CanonicalCase.FORMAL, "unclassified",
+         automation("unassessed", "none", "not_implemented"), "待分类");
+      assertAdmission(CanonicalCase.FORMAL, "unclassified",
+         automation("no", "none", "verified"), "待分类");
+   }
+
+   @Test
+   public void assessmentAndExclusionPrecedeClaimedImplementation() throws Exception {
+      assertAdmission(CanonicalCase.FORMAL, "api", Map.of(), "待评估");
+      assertAdmission(CanonicalCase.FORMAL, "api",
+         automation("unassessed", "none", "verified"), "待评估");
+      assertAdmission(CanonicalCase.FORMAL, "api",
+         automation("no", "none", "verified"), "不纳入自动化");
+      assertAdmission(CanonicalCase.FORMAL, "api",
+         automation("blocked", "api", "verified"), "自动化受阻");
+   }
+
+   @Test
+   public void applicableUnimplementedCaseNeedsLayerBeforeImplementationDisplay() throws Exception {
+      assertAdmission(CanonicalCase.FORMAL, "api",
+         automation("yes", "api", "not_implemented"), "待实现");
+      Map<String, Object> missingLayer = automation("yes", "api", "not_implemented");
+      missingLayer.remove("layer");
+      assertAdmission(CanonicalCase.FORMAL, "api", missingLayer, "待评估");
+      assertAdmission(CanonicalCase.FORMAL, "api",
+         automation("yes", "none", "not_implemented"), "待评估");
+   }
+
+   @Test
+   public void designMetadataAndNonexistentReferencesNeverConferExecutionEvidence() throws Exception {
+      for (String status : List.of("implemented", "verified")) {
+         assertAdmission(CanonicalCase.FORMAL, "api",
+            automation("yes", "api", status), "已实现待验证");
+      }
+   }
+
+   private static Map<String, Object> automation(String candidate, String layer, String status) {
+      return new LinkedHashMap<>(Map.of("candidate", candidate, "layer", layer,
+         "status", status, "reason", "fixture declaration only",
+         "script_ref", "nonexistent-script.feature", "evidence_ref", "nonexistent-run.json"));
+   }
+
+   private void assertAdmission(String caseSet, String kind, Map<String, Object> automation,
+                                String expected) throws Exception {
+      CanonicalCase base = DesignFixtures.groupedOneCase().cases().get(0);
+      Map<String, Object> metadata = new LinkedHashMap<>(base.metadata());
+      metadata.put("caseType", kind);
+      metadata.put("automation", automation);
+      CanonicalCase value = new CanonicalCase(base.caseId(), base.module(), base.title(),
+         base.preconditions(), base.steps(), base.expectedResult(), base.priority(),
+         base.executionResult(), caseSet,
+         CanonicalCase.CANDIDATE.equals(caseSet) ? "fixture-only gap" : null, metadata);
+      // Exercise the display seam directly, including absent metadata that canonical intake rejects.
+      // This does not grant those incomplete declarations admission through the canonical validator.
+      GroupedCases grouped = new GroupedCases(List.of(value), List.of(), List.of());
+      String detail = "自动化准入：" + expected;
+      String markdown = new XmindOutlineExporter().render(grouped);
+      assertTrue(markdown, markdown.contains("- " + detail + "\n"));
+      assertFalse(markdown, markdown.contains("具备执行证据"));
+
+      List<ArtifactRef> maps = new MindMapExporter().write(grouped, temp.newFolder().toPath());
+      var archive = new SecureArchiveReader().read(Path.of(maps.get(0).path()), ArtifactLimits.defaults());
+      String xmind = new String(archive.entry("content.json"), StandardCharsets.UTF_8);
+      assertTrue(xmind, xmind.contains(detail));
+      String freeMind = Files.readString(Path.of(maps.get(1).path()));
+      String html = Files.readString(Path.of(maps.get(2).path()));
+      assertTrue(freeMind, freeMind.contains(detail));
+      assertTrue(html, html.contains(detail));
+      assertFalse(xmind, xmind.contains("具备执行证据"));
+      assertFalse(freeMind, freeMind.contains("具备执行证据"));
+      assertFalse(html, html.contains("具备执行证据"));
+      for (var entry : automation.entrySet()) {
+         String raw = "automation." + entry.getKey() + "：" + entry.getValue();
+         assertTrue(markdown, markdown.contains(raw));
+         assertTrue(xmind, xmind.contains(raw));
+         assertTrue(freeMind, freeMind.contains(raw));
+         assertTrue(html, html.contains(raw));
+      }
+      assertEquals(automation, value.metadataMap("automation"));
+      assertEquals(value, grouped.cases().get(0));
+      assertEquals(CanonicalCase.FORMAL.equals(caseSet) ? 1 : 0, grouped.uniqueFormalCount());
+      assertEquals(CanonicalCase.CANDIDATE.equals(caseSet) ? 1 : 0, grouped.uniqueCandidateCount());
+      Path workbook = Path.of(new TestCaseXlsxExporter().write(grouped,
+         temp.newFolder().toPath()).path());
+      assertEquals(List.of("用例 ID", "所属模块", "用例标题", "前置条件", "测试步骤",
+         "预期结果", "优先级", "执行结果"), XlsxAssert.headerRow(workbook, "正式用例", 4));
    }
 
    @Test

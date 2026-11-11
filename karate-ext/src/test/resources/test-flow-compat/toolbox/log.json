@@ -1,0 +1,53 @@
+{
+  "fixture": true,
+  "provenance": [
+    {
+      "path": "ai-test-workflow-toolbox-skill/outputs/日志排查输出格式.md",
+      "sha256": "3e221269319eac85f847c22434440ee50f66fe02abc1af8a3e6727d451fb9e02"
+    }
+  ],
+  "sanitization": "Synthetic isolated test data; no project facts, credentials, production endpoints, PDFs or reference code. Metadata is not passed to production.",
+  "payload": {
+    "workflowVersion": "1.0",
+    "environment": "fixture-isolated",
+    "version": "fixture-v1",
+    "evidenceRefs": [],
+    "raw_log": "2026-10-12T12:00:00Z ERROR payment-service java.sql.SQLException: Lock wait timeout traceId=FIXTURE-TRACE-9",
+    "business_scene": "支付",
+    "owner_map": {}
+  },
+  "expected": {
+    "sections": [
+      "异常摘要",
+      "异常类型",
+      "调用链",
+      "疑似模块",
+      "建议查看日志",
+      "建议检查接口/SQL",
+      "验证步骤",
+      "历史规律",
+      "风险等级",
+      "缺失信息",
+      "人工复核点"
+    ],
+    "review": true,
+    "envelope": true,
+    "domain": {
+      "reportKind": "log-analysis-report",
+      "traceId": "FIXTURE-TRACE-9",
+      "rootCauseService": "payment-service",
+      "releaseDecision": null,
+      "executionResult": null
+    }
+  },
+  "workflow": "log",
+  "libraryInputs": [
+    {
+      "fixture": true,
+      "origin": "library",
+      "traceId": "abc123",
+      "dataVolume": "sample-table-volume",
+      "conclusion": "example only"
+    }
+  ]
+}

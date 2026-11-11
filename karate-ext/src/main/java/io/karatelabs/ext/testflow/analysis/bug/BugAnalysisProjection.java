@@ -198,8 +198,8 @@ public record BugAnalysisProjection(
    }
 
    /**
-    * The typed Markdown. An incomplete report contains only extracted facts, missing inputs and
-    * clarification items; it never renders the ten fixed sections.
+    * The typed Markdown. An incomplete report contains extracted facts, missing inputs,
+    * clarification items and unchecked human review; it never renders a complete ten-section report.
     */
    public String markdown() {
       if (!hasTenRequiredSections()) {
@@ -274,15 +274,7 @@ public record BugAnalysisProjection(
       out.append('\n').append(SECTION_HYPOTHESES).append("\n\n");
       appendBullets(out, hypotheses, "- 暂无待验证假设。\n");
 
-      out.append('\n').append(SECTION_REVIEW).append("\n\n");
-      if (humanReviewItems.isEmpty()) {
-         out.append("- [ ] 人工复核清单待生成\n");
-      } else {
-         for (HumanReviewItem item : humanReviewItems) {
-            out.append("- [").append(item.checked() ? 'x' : ' ').append("] ")
-               .append(cell(item.item())).append('\n');
-         }
-      }
+      appendReview(out);
       out.append("\n本分析不产生发布决定，也不产生 business verdict；Bug 草稿只能由通过正式")
          .append("门禁的 formal failure 生成。\n");
       return out.toString();
@@ -308,7 +300,20 @@ public record BugAnalysisProjection(
       appendBullets(out, missingInputs, "- 无\n");
       out.append("\n## 澄清项\n\n");
       appendBullets(out, clarificationItems, "- 无\n");
+      appendReview(out);
       return out.toString();
+   }
+
+   private void appendReview(StringBuilder out) {
+      out.append('\n').append(SECTION_REVIEW).append("\n\n");
+      if (humanReviewItems.isEmpty()) {
+         out.append("- [ ] 人工复核清单待生成\n");
+      } else {
+         for (HumanReviewItem item : humanReviewItems) {
+            out.append("- [").append(item.checked() ? 'x' : ' ').append("] ")
+               .append(cell(item.item())).append('\n');
+         }
+      }
    }
 
    private static void appendBullets(StringBuilder out, List<String> values, String fallback) {

@@ -1,0 +1,100 @@
+{
+  "fixture": true,
+  "provenance": [
+    {
+      "path": "qa-skills/tests/test_exports.py",
+      "sha256": "76d675ae0812de6eccf61c492352cf74612947794550aec3848539fc87dc5834"
+    },
+    {
+      "path": "qa-skills/requirement-clarification-test/schemas/clarification-report.schema.json",
+      "sha256": "7d366d5b47d94d1b1758b95f1204eaba81414c5324e53418bd5475a6fba8e2ab"
+    }
+  ],
+  "sanitization": "Synthetic isolated test data; no project facts, credentials, production endpoints, PDFs or reference code. Metadata is not passed to production.",
+  "payload": {
+    "report_meta": {
+      "requirement_name": "夹具库存申请",
+      "source_name": "fixture-source.txt",
+      "generated_at": "2026-10-12"
+    },
+    "admission": {
+      "result": "不建议开测",
+      "can_generate_test_cases": false,
+      "has_p0_blocking": true,
+      "largest_risk": "删除角色未确认"
+    },
+    "requirement_understanding": {
+      "business_goal": "合成库存需求：非项目事实",
+      "roles": "合成库存需求：非项目事实",
+      "entry_path": "合成库存需求：非项目事实",
+      "operation_object": "合成库存需求：非项目事实",
+      "main_flow": "合成库存需求：非项目事实",
+      "success_result": "合成库存需求：非项目事实",
+      "failure_result": "合成库存需求：非项目事实"
+    },
+    "confirmed_items": [],
+    "excluded_items": [],
+    "questions": [
+      {
+        "id": "Q001",
+        "category": "权限",
+        "question": "谁可删除库存记录？",
+        "impact_scope": "库存数据",
+        "priority": "P0",
+        "blocking_status": "⛔ BLOCKING",
+        "product_answer": "主管删除（未确认）",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      },
+      {
+        "id": "Q002",
+        "category": "展示",
+        "question": "第2个空状态是否保留原编号001？",
+        "impact_scope": "库存数据",
+        "priority": "P1",
+        "blocking_status": "非阻断",
+        "product_answer": "保留 A|B 😀 é 001",
+        "note": "fixture answer",
+        "resolution": {
+          "status": "answered"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "schema": [
+      "p0.confirmation.required"
+    ],
+    "sheet-names": [
+      "产品核对问题表",
+      "需求澄清摘要"
+    ],
+    "headers": [
+      "问题 ID",
+      "问题分类",
+      "需要产品确认的问题",
+      "影响范围",
+      "优先级",
+      "阻断状态",
+      "产品答复",
+      "备注"
+    ],
+    "answers": [
+      "主管删除（未确认）",
+      "保留 A|B 😀 é 001"
+    ],
+    "rows": 2,
+    "dropdown-ranges": [
+      "E5:E6",
+      "F5:F6"
+    ],
+    "styles": {
+      "freeze": 4,
+      "wrap": true,
+      "p0Fill": "FFFFC7CE"
+    },
+    "zip-crc": true
+  }
+}

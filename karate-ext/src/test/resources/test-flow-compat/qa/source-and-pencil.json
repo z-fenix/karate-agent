@@ -1,0 +1,69 @@
+{
+  "fixture": true,
+  "provenance": [
+    {
+      "path": "qa-skills/tests/test_exports.py",
+      "sha256": "76d675ae0812de6eccf61c492352cf74612947794550aec3848539fc87dc5834"
+    }
+  ],
+  "sanitization": "Synthetic isolated test data; no project facts, credentials, production endpoints, PDFs or reference code. Metadata is not passed to production.",
+  "payload": {
+    "sourceText": "# Fixture source\nfixture=true\n## 库存\n数量3为合成规则，非当前项目事实。\n",
+    "snapshot": {
+      "roots": [
+        "screen-a"
+      ],
+      "pages": [
+        {
+          "root": "screen-a",
+          "nodes": [
+            {
+              "id": "screen-a",
+              "name": "报销确认",
+              "type": "frame",
+              "parent": null,
+              "bounds": {
+                "x": 0,
+                "y": 0,
+                "width": 800,
+                "height": 600
+              }
+            },
+            {
+              "id": "button-a",
+              "name": "确认按钮",
+              "type": "frame",
+              "parent": "screen-a",
+              "bounds": {
+                "x": 10,
+                "y": 30,
+                "width": 100,
+                "height": 40
+              },
+              "metadata": {
+                "type": "interaction",
+                "action": "confirm"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "expected": {
+    "sourceSha256": "0ab938b6ffc1c89d6dd88a5afe768001778e93f6804149aa33f364a29eb36b32",
+    "headings": [
+      "Fixture source",
+      "库存"
+    ],
+    "lines": [
+      1,
+      3
+    ],
+    "nodes": [
+      "screen-a",
+      "button-a"
+    ],
+    "penRejected": true
+  }
+}
