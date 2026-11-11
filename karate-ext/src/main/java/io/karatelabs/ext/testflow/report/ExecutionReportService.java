@@ -31,6 +31,10 @@ import io.karatelabs.ext.testflow.execution.ExecutionResultJoiner;
 import io.karatelabs.ext.testflow.execution.RunEvidence;
 import io.karatelabs.ext.testflow.execution.StaticEligibility;
 import io.karatelabs.ext.testflow.export.MindMapExporter;
+import io.karatelabs.ext.testflow.export.ExportManifest;
+import io.karatelabs.ext.testflow.export.ExportPublisher;
+import io.karatelabs.ext.testflow.export.ExportIntegrityValidator;
+import io.karatelabs.ext.testflow.core.ArtifactIO;
 import io.karatelabs.ext.testflow.export.XlsxSupport;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -510,7 +514,7 @@ public final class ExecutionReportService {
          if (!safeRegular(path)) {
             return false;
          }
-         return Sha256.a(Files.readAllBytes(path)).equals(sha);
+         return Sha256.a(ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes())).equals(sha);
       } catch (IOException | RuntimeException e) {
          return false;
       }
@@ -801,7 +805,7 @@ public final class ExecutionReportService {
       Path requirementsSnapshot = workspace.resolve("requirements/requirements-snapshot.json");
       if (safeRegular(requirementsSnapshot)) {
          try {
-            byte[] bytes = Files.readAllBytes(requirementsSnapshot);
+            byte[] bytes = ArtifactIO.readChecked(requirementsSnapshot.toAbsolutePath().getParent(), requirementsSnapshot, LIMITS.maxStageOutputBytes());
             inputs.add(new ReportRequest.InputRecord("requirements/requirements-snapshot.json",
                Sha256.a(bytes), bytes.length, "requirements", "approved requirements snapshot"));
          } catch (IOException e) {
@@ -931,7 +935,7 @@ public final class ExecutionReportService {
             if (!safeRegular(path)) {
                continue;
             }
-            byte[] bytes = Files.readAllBytes(path);
+            byte[] bytes = ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes());
             ArtifactRef receipt = null;
             for (ArtifactRef artifact : link.artifacts()) {
                if (artifact.path().equals(link.evidenceRef())) {
@@ -1041,7 +1045,7 @@ public final class ExecutionReportService {
          return "";
       }
       try {
-         byte[] bytes = Files.readAllBytes(path);
+         byte[] bytes = ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes());
          Map<String, Object> coverage = readObjectBytes(bytes);
          if (!safeRegular(ownershipPath)) {
             issues.add("integrity.coverage.ownership-missing");
@@ -1146,7 +1150,7 @@ public final class ExecutionReportService {
       Path path = workspace.resolve("design/canonical-cases.json");
       requireRegular(path, "canonical cases");
       try {
-         JsonNode document = MAPPER.readTree(Files.readAllBytes(path));
+         JsonNode document = MAPPER.readTree(ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes()));
          return new CanonicalCaseValidator().read(document);
       } catch (IOException e) {
          throw new UncheckedIOException("cannot read canonical cases", e);
@@ -1167,7 +1171,7 @@ public final class ExecutionReportService {
          Path canonical = workspace.resolve("design/canonical-cases.json");
          Map<String, Object> value = readObject(binding);
          String expected = string(value.get("canonicalSha256"));
-         String actual = Sha256.a(Files.readAllBytes(canonical));
+         String actual = Sha256.a(ArtifactIO.readChecked(canonical.toAbsolutePath().getParent(), canonical, LIMITS.maxStageOutputBytes()));
          if (expected.isBlank() || !expected.equals(actual)) {
             issues.add("integrity.digest:design/canonical-cases.json");
          }
@@ -1195,7 +1199,7 @@ public final class ExecutionReportService {
          return bugs;
       }
       try {
-         Object parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
+         Object parsed = Json.parseStrict(new String(ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes()), StandardCharsets.UTF_8));
          if (!(parsed instanceof Map<?, ?> document)) {
             issues.add("integrity.bugs.malformed:" + BugDraftService.BUGS_FILE);
             return bugs;
@@ -1280,7 +1284,7 @@ public final class ExecutionReportService {
          return null;
       }
       try {
-         Object parsed = Json.parseStrict(Files.readString(latest, StandardCharsets.UTF_8));
+         Object parsed = Json.parseStrict(new String(ArtifactIO.readChecked(latest.toAbsolutePath().getParent(), latest, LIMITS.maxStageOutputBytes()), StandardCharsets.UTF_8));
          if (!(parsed instanceof Map<?, ?> map)) {
             issues.add("integrity.batch.malformed:" + relative(workspace, latest));
             return null;
@@ -1465,7 +1469,7 @@ public final class ExecutionReportService {
             if (!safeRegular(path)) {
                issues.add("integrity.missing:" + evidenceRef);
             } else {
-               byte[] bytes = Files.readAllBytes(path);
+               byte[] bytes = ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes());
                evidence = MAPPER.readValue(bytes, RunEvidence.class);
                evidenceArtifact = new ArtifactRef(evidenceRef, Sha256.a(bytes), bytes.length);
                if (!runId.equals(evidence.runId())
@@ -1558,7 +1562,7 @@ public final class ExecutionReportService {
             "the current T approval snapshot is missing or not a regular file");
       }
       try {
-         byte[] bytes = Files.readAllBytes(path);
+         byte[] bytes = ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes());
          if (!approval.snapshot().sha256().equals(Sha256.a(bytes))
             || approval.snapshot().size() != bytes.length) {
             throw new ApprovalRequiredException(
@@ -1639,7 +1643,7 @@ public final class ExecutionReportService {
          if (!safeRegular(ledger)) {
             return false;
          }
-         byte[] ledgerBytes = Files.readAllBytes(ledger);
+         byte[] ledgerBytes = ArtifactIO.readChecked(ledger.toAbsolutePath().getParent(), ledger, LIMITS.maxStageOutputBytes());
          if (!markdownSha.equals(Sha256.a(ledgerBytes))
             || ((Number) markdownSize).longValue() != ledgerBytes.length) {
             return false;
@@ -1689,7 +1693,7 @@ public final class ExecutionReportService {
                         continue;
                      }
                      inputs.add(new ReportRequest.InputRecord(path, sha, size, "document",
-                        string(map.get("title"))));
+                        string(map.get("title")), ReportRequest.InputRoot.PROJECT));
                   }
                }
             }
@@ -1721,7 +1725,7 @@ public final class ExecutionReportService {
                         continue;
                      }
                      inputs.add(new ReportRequest.InputRecord(path, sha,
-                        numberLong(map.get("size")), "image", evidenceId));
+                        numberLong(map.get("size")), "image", evidenceId, ReportRequest.InputRoot.PROJECT));
                   }
                }
             }
@@ -1765,7 +1769,7 @@ public final class ExecutionReportService {
       }
       String metaDigest;
       try {
-         metaDigest = Sha256.a(Files.readAllBytes(meta));
+         metaDigest = Sha256.a(ArtifactIO.readChecked(meta.toAbsolutePath().getParent(), meta, LIMITS.maxStageOutputBytes()));
       } catch (IOException e) {
          issues.add("integrity.run-meta.unreadable:" + link.runId());
          return new String[] { "", "", "" };
@@ -2155,7 +2159,7 @@ public final class ExecutionReportService {
             if (!safeRegular(path)) {
                return false;
             }
-            return artifact.sha256().equals(Sha256.a(Files.readAllBytes(path)));
+            return artifact.sha256().equals(Sha256.a(ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes())));
          } catch (IOException | RuntimeException e) {
             return false;
          }
@@ -2264,6 +2268,7 @@ public final class ExecutionReportService {
       Workspace workspace = request.workspace();
       String base = safeOutputDir(request.outputDir()) + "/";
       assertSafeOutputPath(workspace, base);
+      List<ExportManifest.SourceSnapshot> snapshots = inputSnapshots(request);
       List<String> issues = new ArrayList<>(request.integrityIssues());
       issues.addAll(verifyInputs(request));
       verifyApprovedScriptsIfAvailable(request, issues);
@@ -2300,20 +2305,36 @@ public final class ExecutionReportService {
          XlsxSupportSupport.requireSize(entry.getValue(), limits, entry.getKey());
       }
 
-      // A failure while publishing must not leave a complete-looking success summary.
-      deleteIfRegular(workspace.resolve(base + JSON_FILE));
-      List<ArtifactRef> artifacts = new ArrayList<>();
-      for (Map.Entry<String, byte[]> entry : planned.entrySet()) {
-         if (entry.getKey().endsWith("/" + JSON_FILE)) {
-            continue;
-         }
-         artifacts.add(workspace.replaceAtomic(entry.getKey(), entry.getValue()));
+      planned.putAll(mindMaps(workspace, base, report));
+      // The authoritative summary is committed last, inside the same rollback boundary.
+      byte[] summary = planned.remove(base + JSON_FILE);
+      planned.put(base + JSON_FILE, summary);
+      List<ArtifactRef> artifacts = ExportPublisher.publish(workspace.root(), planned,
+         snapshots, List.of(), workspace.root(), workspace.root(), List.copyOf(planned.keySet()), limits);
+      return new Exported(report, artifacts);
+   }
+
+   private List<ExportManifest.SourceSnapshot> inputSnapshots(ReportRequest request) {
+      Workspace workspace = request.workspace();
+      List<ExportManifest.SourceSnapshot> snapshots = new ArrayList<>();
+      for (ReportRequest.InputRecord input : request.summary().inputs()) {
+         Path root = input.root() == ReportRequest.InputRoot.PROJECT ? workspace.projectRoot() : workspace.root();
+         addValidSnapshot(snapshots, root, new ArtifactRef(input.path(), input.sha256(), input.size()));
       }
-      artifacts.addAll(mindMaps(workspace, base, report));
-      // Write the summary last, after every other artifact has been published successfully.
-      artifacts.add(workspace.replaceAtomic(base + JSON_FILE,
-         planned.get(base + JSON_FILE)));
-      return new Exported(report, List.copyOf(artifacts));
+      for (ReportRequest.CaseInput input : request.cases()) for (ArtifactRef ref : input.evidenceRefs()) {
+         addValidSnapshot(snapshots, workspace.root(), ref);
+      }
+      if (safeRegular(workspace.resolve("design/canonical-cases.json")))
+         snapshots.add(ExportPublisher.snapshot(workspace.root(), "design/canonical-cases.json", limits));
+      return List.copyOf(snapshots);
+   }
+
+   private void addValidSnapshot(List<ExportManifest.SourceSnapshot> snapshots, Path root, ArtifactRef ref) {
+      var source = new ExportManifest.SourceSnapshot(root, ref);
+      var manifest = new ExportManifest(root, root, root, List.of(source), List.of(), List.of(), List.of(), limits);
+      // Invalid/missing inputs retain the established disclosed INCOMPLETE contract. Only valid
+      // expected identities become commit-time snapshots; never normalize an invalid receipt.
+      if (new ExportIntegrityValidator().validate(manifest).isEmpty()) snapshots.add(source);
    }
 
    private void verifyApprovedScriptsIfAvailable(ReportRequest request, List<String> issues) {
@@ -2352,7 +2373,12 @@ public final class ExecutionReportService {
       }
       Set<String> issues = new LinkedHashSet<>();
       for (ReportRequest.InputRecord input : request.summary().inputs()) {
-         verify(workspace, input.path(), input.sha256(), input.size(), issues);
+         Path inputRoot = input.root() == ReportRequest.InputRoot.PROJECT ? workspace.projectRoot() : workspace.root();
+         var manifest = new ExportManifest(workspace.root(), inputRoot, inputRoot,
+            List.of(new ExportManifest.SourceSnapshot(inputRoot, new ArtifactRef(input.path(), input.sha256(), input.size()))),
+            List.of(), List.of(), List.of(), limits);
+         for (var issue : new ExportIntegrityValidator().validate(manifest))
+            issues.add("integrity." + issue.code() + ":" + BugDraftService.redact(input.path()));
       }
       for (ReportRequest.CaseInput value : request.cases()) {
          for (ArtifactRef ref : value.evidenceRefs()) {
@@ -2420,9 +2446,16 @@ public final class ExecutionReportService {
                   if (!safeRegular(path)) {
                      continue;
                   }
-                  byte[] bytes = Files.readAllBytes(path);
+                  byte[] bytes = ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes());
                   if (!Sha256.a(bytes).equals(entry.getValue())) {
                      issues.add("native.karate.artifact.digest:" + entry.getKey());
+                     continue;
+                  }
+                  String nativeText = new String(bytes, StandardCharsets.UTF_8);
+                  if (!BugDraftService.redact(nativeText).equals(nativeText)) {
+                     // Original native evidence remains byte-identical and independently owned.
+                     // Do not leak a secret or manufacture a redacted native receipt as proof.
+                     issues.add("native.karate.artifact.secret:" + BugDraftService.redact(entry.getKey()));
                      continue;
                   }
                   String target = ApprovedEvidenceIndex.safe(runId) + "/"
@@ -2474,7 +2507,7 @@ public final class ExecutionReportService {
             try {
                Path path = workspace.resolve(artifact.path());
                if (safeRegular(path)
-                  && artifact.sha256().equals(Sha256.a(Files.readAllBytes(path)))) {
+                  && artifact.sha256().equals(Sha256.a(ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes())))) {
                   check = true;
                }
             } catch (IOException | RuntimeException ignored) {
@@ -2515,7 +2548,7 @@ public final class ExecutionReportService {
          return null;
       }
       try {
-         byte[] bytes = Files.readAllBytes(path);
+         byte[] bytes = ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes());
          if (!Sha256.a(bytes).equals(expected)) {
             issues.add("integrity.digest:" + relative);
             return null;
@@ -2551,8 +2584,8 @@ public final class ExecutionReportService {
    private record NativeArtifact(String target, byte[] bytes) {
    }
 
-   private static void verify(Workspace workspace, String relative, String sha, long size,
-                              Set<String> issues) {
+   private void verify(Workspace workspace, String relative, String sha, long size,
+                       Set<String> issues) {
       Path path;
       try {
          path = resolveInput(workspace, relative);
@@ -2569,11 +2602,12 @@ public final class ExecutionReportService {
          return;
       }
       try {
-         byte[] bytes = Files.readAllBytes(path);
-         if ((size >= 0 && bytes.length != size)
-            || (!sha.isBlank() && !Sha256.a(bytes).equals(sha))) {
+         long expectedSize = size < 0 ? Files.size(path) : size;
+         ArtifactRef reference = new ArtifactRef(relative, sha, expectedSize);
+         var manifest = new ExportManifest(workspace.root(), workspace.root(), workspace.root(),
+            List.of(), List.of(), List.of(reference), List.of(), limits);
+         if (!new io.karatelabs.ext.testflow.export.EvidenceLinkValidator().validate(reference, manifest).isEmpty())
             issues.add("integrity.digest:" + BugDraftService.redact(relative));
-         }
       } catch (IOException e) {
          issues.add("integrity.unreadable:" + BugDraftService.redact(relative));
       }
@@ -2585,28 +2619,20 @@ public final class ExecutionReportService {
          request.repairs(), request.analyses(), issues);
    }
 
-   /**
-    * Source/evidence-manifest paths are project-root relative; case evidence refs are
-    * workspace-relative. Both are resolved with the existing sandboxed path guard.
-    */
+   /** Case/Bug evidence identities are workspace-relative; never substitute a project file. */
    private static Path resolveInput(Workspace workspace, String relative) {
-      Path workspacePath = workspace.resolve(relative);
-      if (Files.isRegularFile(workspacePath, LinkOption.NOFOLLOW_LINKS)
-         || Files.isSymbolicLink(workspacePath)) {
-         return workspacePath;
-      }
-      return MaxPaths.resolveSandboxed(workspace.projectRoot(), relative);
+      return workspace.resolve(relative);
    }
 
-   private List<ArtifactRef> mindMaps(Workspace workspace, String base, TestReport report) {
+   private Map<String, byte[]> mindMaps(Workspace workspace, String base, TestReport report) {
       Path canonical = workspace.resolve("design/canonical-cases.json");
       if (!safeRegular(canonical)) {
-         return List.of();
+         return Map.of();
       }
       List<CanonicalCase> cases;
       try {
          cases = new CanonicalCaseValidator().read(
-            MAPPER.readTree(Files.readAllBytes(canonical)));
+            MAPPER.readTree(ArtifactIO.readChecked(canonical.toAbsolutePath().getParent(), canonical, LIMITS.maxStageOutputBytes())));
       } catch (IOException e) {
          throw new UncheckedIOException("cannot read canonical cases for the mind map", e);
       }
@@ -2621,18 +2647,21 @@ public final class ExecutionReportService {
          overlays.put(value.caseId(), new MindMapExporter.Overlay(value.executionResult(),
             value.bugId(), bug == null || bug.owner() == null ? "" : bug.owner()));
       }
-      List<ArtifactRef> refs = new ArrayList<>();
-      for (String file : List.of(MINDMAP_XMIND_FILE, MINDMAP_FREEMIND_FILE, MINDMAP_HTML_FILE)) {
-         Path target = workspace.resolve(base + file);
-         List<ArtifactRef> written = new MindMapExporter().write(grouped, target, overlays);
-         for (ArtifactRef ref : written) {
-            Path absolute = Path.of(ref.path()).toAbsolutePath().normalize();
-            String relative = workspace.root().relativize(absolute).toString()
-               .replace('\\', '/');
-            refs.add(new ArtifactRef(relative, ref.sha256(), ref.size()));
+      String stage = "reports/.mindmap-" + java.util.UUID.randomUUID() + "/";
+      Map<String, byte[]> rendered = new LinkedHashMap<>();
+      try {
+         for (String file : List.of(MINDMAP_XMIND_FILE, MINDMAP_FREEMIND_FILE, MINDMAP_HTML_FILE)) {
+            Path target = workspace.resolve(stage + file);
+            new MindMapExporter(limits).write(grouped, target, overlays);
+            rendered.put(base + file, ArtifactIO.read(workspace.root(), target, limits.maxStageOutputBytes()));
          }
+         return rendered;
+      } finally {
+         Path directory = workspace.resolve(stage);
+         if (Files.exists(directory)) try (var paths = Files.walk(directory)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+         } catch (IOException ignored) { /* Private rendering only. */ }
       }
-      return refs;
    }
 
    private static void assertSafeOutputPath(Workspace workspace, String base) {
@@ -2664,17 +2693,6 @@ public final class ExecutionReportService {
             + outputDir);
       }
       return value;
-   }
-
-   private static void deleteIfRegular(Path path) {
-      if (Files.isSymbolicLink(path)) {
-         throw new SecurityException("refusing to replace a symlinked report artifact: " + path);
-      }
-      try {
-         Files.deleteIfExists(path);
-      } catch (IOException e) {
-         throw new UncheckedIOException("cannot clear the previous report summary", e);
-      }
    }
 
    private static void requireRegular(Path path, String label) {
@@ -3066,7 +3084,7 @@ public final class ExecutionReportService {
 
    private static Map<String, Object> readObject(Path path) {
       try {
-         Object parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
+         Object parsed = Json.parseStrict(new String(ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes()), StandardCharsets.UTF_8));
          if (!(parsed instanceof Map<?, ?> map)) {
             throw new IllegalStateException(path + " must contain a JSON object");
          }

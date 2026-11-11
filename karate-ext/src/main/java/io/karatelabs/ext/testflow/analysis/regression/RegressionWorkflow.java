@@ -61,8 +61,8 @@ public final class RegressionWorkflow {
       inputs.put("evidenceRefs", plan.evidenceRefs());
       addHistoryLibraryMatches(inputs, plan.projection());
       AnalysisRequest prepared = new AnalysisRequest(request.flowId(), AnalysisKind.REGRESSION,
-         inputs, request.triggerOrigin(), request.formalFailureRef());
-      return new Prepared(prepared, new ProjectionAdapter(plan.projection()));
+         inputs, request.triggerOrigin(), request.formalFailureRef(), request.limits());
+      return new Prepared(prepared, new ProjectionAdapter(plan.projection(), prepared.bindingDigest()));
    }
 
    /**
@@ -446,7 +446,7 @@ public final class RegressionWorkflow {
                           AuxiliaryAnalysisService.Projection projection) {
    }
 
-   private record ProjectionAdapter(RegressionProjection projection)
+   private record ProjectionAdapter(RegressionProjection projection, String requestBinding)
       implements AuxiliaryAnalysisService.Projection {
 
       @Override

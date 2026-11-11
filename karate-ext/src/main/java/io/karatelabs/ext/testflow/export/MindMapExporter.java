@@ -49,7 +49,7 @@ public final class MindMapExporter {
       this(ArtifactLimits.defaults());
    }
 
-   MindMapExporter(ArtifactLimits limits) {
+   public MindMapExporter(ArtifactLimits limits) {
       this.limits = Objects.requireNonNull(limits, "limits");
    }
 
@@ -65,13 +65,19 @@ public final class MindMapExporter {
     */
    public List<ArtifactRef> write(GroupedCases groupedCases, Path target,
                                   Map<String, Overlay> overlays) {
+      return write(groupedCases, target, overlays, List.of());
+   }
+
+   public List<ArtifactRef> write(GroupedCases groupedCases, Path target,
+      Map<String, Overlay> overlays, List<ExportManifest.SourceSnapshot> attachments) {
+      if (attachments.size() > limits.maxAttachments()) throw new IllegalArgumentException("mind-map attachment count limit");
       Objects.requireNonNull(groupedCases, "groupedCases");
       Objects.requireNonNull(target, "target");
       XmindOutlineExporter.Outline outline = withOverlays(
          XmindOutlineExporter.outlineOf(groupedCases), overlays == null ? Map.of() : overlays);
 
       if (XmindOutlineExporter.isDirectoryTarget(target)) {
-         byte[] xmind = xmind(outline);
+         byte[] xmind = xmind(outline, attachments);
          byte[] freeMind = freeMind(outline);
          byte[] html = html(outline);
          return XmindOutlineExporter.publishDirectory(target, List.of(
@@ -85,7 +91,7 @@ public final class MindMapExporter {
       String lower = fileName.toLowerCase(Locale.ROOT);
       byte[] bytes;
       if (lower.endsWith(".xmind")) {
-         bytes = xmind(outline);
+         bytes = xmind(outline, attachments);
       } else if (lower.endsWith(".mm")) {
          bytes = freeMind(outline);
       } else if (lower.endsWith(".html")) {
@@ -148,7 +154,7 @@ public final class MindMapExporter {
 
    // ---- .xmind ----
 
-   private static byte[] xmind(XmindOutlineExporter.Outline outline) {
+   private byte[] xmind(XmindOutlineExporter.Outline outline, List<ExportManifest.SourceSnapshot> attachments) {
       String sheetId = stableId("sheet", outline.rootTitle());
       Map<String, Object> sheet = new LinkedHashMap<>();
       sheet.put("id", sheetId);
@@ -176,8 +182,54 @@ public final class MindMapExporter {
       Map<String, byte[]> entries = new LinkedHashMap<>();
       entries.put("content.json", utf8(content));
       entries.put("metadata.json", utf8(json(metadata)));
+      entries.put("content.xml", utf8("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+         + "<xmap-content xmlns=\"urn:xmind:xmap:xmlns:content:2.0\" version=\"2.0\"><sheet id=\""
+         + sheetId + "\"><title>" + XmindOutlineExporter.xml(outline.rootTitle()) + "</title>"
+         + xmlTopic(rootTopic(outline)) + "</sheet></xmap-content>"));
+      fileEntries.put("content.xml", Map.of());
+      long attachmentBytes = 0;
+      List<Map<String,Object>> receipts = new ArrayList<>();
+      for (int index=0;index<attachments.size();index++) {
+         var source = attachments.get(index);
+         attachmentBytes += source.artifact().size();
+         if (attachmentBytes > limits.maxStageOutputBytes()) throw new IllegalArgumentException("mind-map attachment byte limit");
+         byte[] bytes = io.karatelabs.ext.testflow.core.ArtifactIO.read(source.root(), Path.of(source.artifact().path()),
+            limits.maxStageOutputBytes());
+         if (bytes.length != source.artifact().size() || !Sha256.a(bytes).equals(source.artifact().sha256()))
+            throw new IllegalStateException("mind-map source attachment changed");
+         String text = new String(bytes, StandardCharsets.UTF_8);
+         if (!io.karatelabs.ext.testflow.bug.BugDraftService.redact(text).equals(text))
+            throw new IllegalArgumentException("source attachment contains secret material; supply a redacted source snapshot");
+         String name = attachmentName(index, source);
+         entries.put(name, bytes); fileEntries.put(name, Map.of());
+         receipts.add(Map.of("entry", name, "source", source.artifact().path(), "sha256", source.artifact().sha256(), "size", bytes.length));
+      }
+      entries.put("attachments.json", utf8(json(receipts)));
+      fileEntries.put("attachments.json", Map.of());
       entries.put("manifest.json", utf8(json(manifest)));
-      return zip(entries);
+      byte[] archive = zip(entries);
+      new SecureArchiveReader().readBytes(archive, limits);
+      return archive;
+   }
+
+   public static String attachmentName(int index, ExportManifest.SourceSnapshot source) {
+      return String.format(Locale.ROOT, "attachments/%03d-%s", index + 1,
+         XlsxSupport.safeFileName(Path.of(source.artifact().path()).getFileName().toString(), "source"));
+   }
+
+   private static String xmlTopic(Map<String,Object> topic) {
+      StringBuilder xml = new StringBuilder("<topic id=\"");
+      xml.append(XmindOutlineExporter.xml(String.valueOf(topic.get("id")))).append("\"><title>")
+         .append(XmindOutlineExporter.xml(String.valueOf(topic.get("title")))).append("</title>");
+      if (topic.get("children") instanceof Map<?,?> children && children.get("attached") instanceof List<?> attached) {
+         xml.append("<children><topics type=\"attached\">");
+         for (Object child : attached) {
+            @SuppressWarnings("unchecked") Map<String,Object> node = (Map<String,Object>) child;
+            xml.append(xmlTopic(node));
+         }
+         xml.append("</topics></children>");
+      }
+      return xml.append("</topic>").toString();
    }
 
    private static Map<String, Object> rootTopic(XmindOutlineExporter.Outline outline) {

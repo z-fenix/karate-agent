@@ -49,6 +49,43 @@ public class DesignExportServiceTest {
       Path projectRoot = temp.newFolder("export-" + System.nanoTime()).toPath();
       DesignFixtures.installExport(projectRoot);
       workspace = DesignFixtures.workspace();
+      Files.writeString(workspace.projectRoot().resolve("docs/prd.md"), "explicit cited product evidence");
+   }
+
+   @Test
+   public void mindmapContainsDualContentAndExactOriginalSourceAttachment() throws Exception {
+      install();
+      ArtifactRef map = artifact(exports.export(DesignFixtures.exportRequest()), "mindmap.xmind");
+      try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(workspace.resolve(map.path()).toFile())) {
+         assertTrue("XMind must include its XML interoperability content", zip.getEntry("content.xml") != null);
+         var entry = zip.getEntry("attachments/001-prototype.md");
+         assertTrue("original source is a required attachment, not a metadata flag", entry != null);
+         org.junit.Assert.assertArrayEquals(Files.readAllBytes(workspace.projectRoot().resolve("docs/prototype.md")), zip.getInputStream(entry).readAllBytes());
+      }
+   }
+
+   @Test
+   public void changedOriginalSourceBytesCannotBeExportedUnderAnUnchangedSourceManifest() throws Exception {
+      install();
+      Files.writeString(workspace.projectRoot().resolve("docs/prototype.md"), "mutated source after approval");
+      assertThrows(IllegalStateException.class, () -> exports.export(DesignFixtures.exportRequest()));
+      assertFalse(Files.exists(workspace.resolve(OUTPUT + "/design-report.json")));
+   }
+
+   @Test
+   public void configuredSecretsAreRedactedInEveryDesignFormatWithoutChangingCanonicalBytes() throws Exception {
+      install();
+      DesignExportRequest request = DesignFixtures.withTitle("=1+1 <script>bad</script> password=SHOULD_NOT_LEAK secret://vault/key");
+      byte[] canonical = Files.readAllBytes(workspace.resolve("design/canonical-cases.json"));
+      for (ArtifactRef artifact : exports.export(request)) {
+         byte[] bytes = Files.readAllBytes(workspace.resolve(artifact.path()));
+         if (artifact.path().endsWith(".xlsx") || artifact.path().endsWith(".xmind")) {
+            try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(bytes))) {
+               while (zip.getNextEntry() != null) assertFalse(artifact.path(), new String(zip.readAllBytes(), StandardCharsets.UTF_8).contains("SHOULD_NOT_LEAK"));
+            }
+         } else assertFalse(artifact.path(), new String(bytes, StandardCharsets.UTF_8).contains("SHOULD_NOT_LEAK"));
+      }
+      org.junit.Assert.assertArrayEquals(canonical, Files.readAllBytes(workspace.resolve("design/canonical-cases.json")));
    }
 
    @Test
@@ -329,8 +366,19 @@ public class DesignExportServiceTest {
    }
 
    @Test
+   public void aMissingCitationTargetIsNotPublishedAsASafeEvidenceLink() throws Exception {
+      install();
+      var artifacts = exports.export(DesignFixtures.withHostileEvidence());
+      var report = readObject(artifact(artifacts, "design-report.json").path());
+      @SuppressWarnings("unchecked") var links = (List<Map<String,Object>>) report.get("evidenceLinks");
+      assertTrue(links.stream().anyMatch(link -> "docs/ok.md".equals(link.get("sourceId")) && Boolean.FALSE.equals(link.get("safe"))));
+   }
+
+   @Test
    public void hostileEvidenceTextAndUrlsCannotInjectMarkdown() throws Exception {
       install();
+      for (String name : List.of("docs/ok.md", "docs/a)b.md", "docs/`tick`.md"))
+         Files.writeString(workspace.projectRoot().resolve(name), "explicit source evidence");
       List<ArtifactRef> artifacts = exports.export(DesignFixtures.withHostileEvidence());
       Map<String, Object> report = readObject(artifact(artifacts, "design-report.json").path());
       @SuppressWarnings("unchecked")

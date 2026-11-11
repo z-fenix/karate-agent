@@ -1,6 +1,7 @@
 package io.karatelabs.ext.testflow.bug;
 
 import io.karatelabs.common.Json;
+import io.karatelabs.ext.testflow.core.ArtifactIO;
 import io.karatelabs.ext.agent.llm.SecretRedactor;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
@@ -231,12 +232,21 @@ public final class BugDraftService {
       Map<String, Object> document = new LinkedHashMap<>();
       document.put("schema", BUGS_SCHEMA);
       document.put("bugs", bugs);
-      List<ArtifactRef> written = new ArrayList<>();
-      // Write the Markdown first so the index never points at a missing draft.
-      written.add(workspace.replaceAtomic("bugs/" + safe.bugId() + ".md",
-         safe.markdown().getBytes(StandardCharsets.UTF_8)));
-      written.add(workspace.replaceAtomic(BUGS_FILE, pretty(document)));
-      return List.copyOf(written);
+      var limits = io.karatelabs.ext.testflow.core.ArtifactLimits.defaults();
+      List<io.karatelabs.ext.testflow.export.ExportManifest.SourceSnapshot> sources = new ArrayList<>();
+      for (BugEvidence.Evidence item : safe.evidence()) {
+         var snapshot = io.karatelabs.ext.testflow.export.ExportPublisher.snapshot(workspace.root(), item.relativePath(), limits);
+         if (!snapshot.artifact().sha256().equals(item.sha256())) throw new IllegalStateException("Bug evidence changed before export");
+         sources.add(snapshot);
+      }
+      sources.add(io.karatelabs.ext.testflow.export.ExportPublisher.snapshot(workspace.root(), safe.scriptRef(), limits));
+      sources.add(io.karatelabs.ext.testflow.export.ExportPublisher.snapshot(workspace.root(), "execution/formal/" + safe.runId() + ".json", limits));
+      io.karatelabs.ext.testflow.core.InputBudget.check(document, limits);
+      Map<String,byte[]> planned = new LinkedHashMap<>();
+      planned.put("bugs/" + safe.bugId() + ".md", safe.markdown().getBytes(StandardCharsets.UTF_8));
+      planned.put(BUGS_FILE, pretty(document));
+      return io.karatelabs.ext.testflow.export.ExportPublisher.publish(workspace.root(), planned,
+         sources, List.of(), workspace.root(), workspace.root(), List.copyOf(planned.keySet()), limits);
    }
 
    /**
@@ -433,7 +443,7 @@ public final class BugDraftService {
          return List.of();
       }
       try {
-         byte[] bytes = Files.readAllBytes(path);
+         byte[] bytes = ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes());
          if (!approval.snapshot().sha256().equals(Sha256.a(bytes))
             || approval.snapshot().size() != bytes.length) {
             issues.add(ValidationIssue.of("bug.approval.snapshot",
@@ -462,7 +472,7 @@ public final class BugDraftService {
          return List.of();
       }
       try {
-         return new CanonicalCaseValidator().read(MAPPER.readTree(Files.readAllBytes(path)));
+         return new CanonicalCaseValidator().read(MAPPER.readTree(ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes())));
       } catch (IOException e) {
          throw new UncheckedIOException("cannot read canonical cases", e);
       } catch (RuntimeException e) {
@@ -496,7 +506,7 @@ public final class BugDraftService {
       }
       Map<String, Object> link;
       try {
-         Object parsed = Json.parseStrict(Files.readString(linkPath, StandardCharsets.UTF_8));
+         Object parsed = Json.parseStrict(new String(ArtifactIO.readChecked(linkPath.toAbsolutePath().getParent(), linkPath, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes()), StandardCharsets.UTF_8));
          if (!(parsed instanceof Map<?, ?> map)) {
             issues.add(ValidationIssue.of("bug.receipt.schema",
                "the formal link receipt is not a JSON object"));
@@ -560,7 +570,7 @@ public final class BugDraftService {
       }
       RunEvidence evidence;
       try {
-         byte[] bytes = Files.readAllBytes(evidenceFile);
+         byte[] bytes = ArtifactIO.readChecked(evidenceFile.toAbsolutePath().getParent(), evidenceFile, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes());
          if (!Sha256.a(bytes).equals(recordedSha) || bytes.length != recordedSize) {
             issues.add(ValidationIssue.of("bug.receipt.digest",
                "the saved run evidence bytes do not match the formal receipt digest"));
@@ -660,7 +670,7 @@ public final class BugDraftService {
       Path evidenceFile = workspace.resolve(evidencePath);
       if (safeRegular(evidenceFile)) {
          try {
-            byte[] bytes = Files.readAllBytes(evidenceFile);
+            byte[] bytes = ArtifactIO.readChecked(evidenceFile.toAbsolutePath().getParent(), evidenceFile, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes());
             artifacts.put(evidencePath, Sha256.a(bytes));
          } catch (IOException e) {
             issues.add(ValidationIssue.of("bug.run.evidence",
@@ -703,7 +713,7 @@ public final class BugDraftService {
          if (!safeRegular(path)) {
             return false;
          }
-         return Sha256.a(Files.readAllBytes(path)).equals(sha);
+         return Sha256.a(ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes())).equals(sha);
       } catch (IOException | RuntimeException e) {
          return false;
       }
@@ -851,8 +861,7 @@ public final class BugDraftService {
       }
       Object parsed;
       try {
-         parsed = Json.parseStrict(java.nio.file.Files.readString(path,
-            StandardCharsets.UTF_8));
+         parsed = Json.parseStrict(new String(ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes()), StandardCharsets.UTF_8));
       } catch (java.io.IOException e) {
          throw new IllegalArgumentException("Bug index is unreadable: " + BUGS_FILE, e);
       }

@@ -70,8 +70,8 @@ public final class SqlAnalysisWorkflow {
       inputs.put("verificationStatus", plan.verificationStatus());
       inputs.put("evidenceRefs", plan.evidenceRefs());
       AnalysisRequest prepared = new AnalysisRequest(request.flowId(), AnalysisKind.SQL,
-         inputs, request.triggerOrigin(), request.formalFailureRef());
-      return new Prepared(prepared, new ProjectionAdapter(plan.projection()));
+         inputs, request.triggerOrigin(), request.formalFailureRef(), request.limits());
+      return new Prepared(prepared, new ProjectionAdapter(plan.projection(), prepared.bindingDigest()));
    }
 
    private static Plan plan(SqlInput input) {
@@ -332,7 +332,7 @@ public final class SqlAnalysisWorkflow {
       }
    }
 
-   private record ProjectionAdapter(SqlProjection projection)
+   private record ProjectionAdapter(SqlProjection projection, String requestBinding)
       implements AuxiliaryAnalysisService.Projection {
 
       @Override

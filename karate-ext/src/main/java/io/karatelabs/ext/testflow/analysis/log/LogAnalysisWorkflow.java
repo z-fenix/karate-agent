@@ -88,8 +88,8 @@ public final class LogAnalysisWorkflow {
       inputs.put("libraryMatches",
          mergeLibraryMatches(request.inputs().get("libraryMatches"), plan.matched()));
       AnalysisRequest prepared = new AnalysisRequest(request.flowId(), AnalysisKind.LOG,
-         inputs, request.triggerOrigin(), request.formalFailureRef());
-      return new Prepared(prepared, new ProjectionAdapter(plan.projection()));
+         inputs, request.triggerOrigin(), request.formalFailureRef(), request.limits());
+      return new Prepared(prepared, new ProjectionAdapter(plan.projection(), prepared.bindingDigest()));
    }
 
    private static Plan plan(LogInput input) {
@@ -461,7 +461,7 @@ public final class LogAnalysisWorkflow {
                           AuxiliaryAnalysisService.Projection projection) {
    }
 
-   private record ProjectionAdapter(LogProjection projection)
+   private record ProjectionAdapter(LogProjection projection, String requestBinding)
       implements AuxiliaryAnalysisService.Projection {
 
       @Override

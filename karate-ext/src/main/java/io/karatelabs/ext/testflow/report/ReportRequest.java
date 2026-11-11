@@ -117,15 +117,21 @@ public record ReportRequest(
    }
 
    /** One source/approval input whose exact bytes are verified during export. */
+   public enum InputRoot { PROJECT, WORKSPACE }
+
    public record InputRecord(
       String path,
       String sha256,
       long size,
       String kind,
-      String description
+      String description,
+      InputRoot root
    ) {
-
+      public InputRecord(String path, String sha256, long size, String kind, String description) {
+         this(path, sha256, size, kind, description, InputRoot.WORKSPACE);
+      }
       public InputRecord {
+         Objects.requireNonNull(root, "input ownership root");
          if (path == null || path.isBlank()) {
             throw new IllegalArgumentException("input path must not be blank");
          }

@@ -1,6 +1,7 @@
 package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
+import io.karatelabs.ext.testflow.core.ArtifactIO;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisWorkflow;
 import io.karatelabs.ext.testflow.analysis.bug.BugInputException;
@@ -71,6 +72,9 @@ public final class AuxiliaryAnalysisService {
     * no-business-verdict rules remain owned by this service.
     */
    public interface Projection {
+      /** Identity of the immutable request used by the owning typed preparation. */
+      default String requestBinding() { return null; }
+
       Map<String, Object> documentFields();
 
       void appendMarkdown(StringBuilder out);
@@ -277,6 +281,16 @@ public final class AuxiliaryAnalysisService {
 
       String analysisId = UUID.randomUUID().toString();
       try {
+         if (effectiveProjection != null) {
+            if (!ownsProjection(effectiveRequest.workflowKind(), effectiveProjection))
+               throw new IllegalArgumentException("typed projection is not owned by the requested workflow");
+            Map<String,Object> fields = effectiveProjection.documentFields();
+            validateProjectionFields(fields);
+            if (!fields.keySet().equals(Set.of(effectiveRequest.workflowKind().wireName()))
+               || !effectiveRequest.bindingDigest().equals(effectiveProjection.requestBinding()))
+               throw new IllegalArgumentException("typed projection does not bind this exact prepared request");
+            io.karatelabs.ext.testflow.core.InputBudget.check(fields, effectiveRequest.limits());
+         }
          EnvelopeBuild built;
          try {
             built = buildEnvelope(flowId, effectiveRequest);
@@ -304,11 +318,7 @@ public final class AuxiliaryAnalysisService {
             handoff.bindFormalFailure(built.binding().context());
          }
          AnalysisReport report = writeReport(workspace, flowId, analysisId, envelope,
-            effectiveProjection);
-         Map<String, Object> data = new LinkedHashMap<>();
-         data.put("analysis", analysisPointer(report));
-         store.update(current -> withData(
-            STATE_MACHINE.transition(current, TestFlowState.REPORTING), data));
+            effectiveProjection, effectiveRequest.limits(), built.binding().context(), store);
          return new AnalysisResult(flowId, report, null);
       } catch (AnalysisBlockedException e) {
          throw e;
@@ -419,7 +429,7 @@ public final class AuxiliaryAnalysisService {
       }
       byte[] failureBytes;
       try {
-         failureBytes = Files.readAllBytes(failurePath);
+         failureBytes = ArtifactIO.readChecked(failurePath.toAbsolutePath().getParent(), failurePath, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes());
       } catch (IOException e) {
          throw blocked(flowId, "formal.failure.source.artifact",
             "cannot read the bound formal failure artifact: " + relative);
@@ -563,7 +573,7 @@ public final class AuxiliaryAnalysisService {
          }
          byte[] bytes;
          try {
-            bytes = Files.readAllBytes(batchPath);
+            bytes = ArtifactIO.readChecked(batchPath.toAbsolutePath().getParent(), batchPath, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes());
          } catch (IOException e) {
             throw blocked(flowId, "formal.failure.ownership",
                "the flow-bound formal batch file is unreadable");
@@ -696,7 +706,7 @@ public final class AuxiliaryAnalysisService {
       }
       RunEvidence run;
       try {
-         run = MAPPER.readValue(Files.readAllBytes(path), RunEvidence.class);
+         run = MAPPER.readValue(ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes()), RunEvidence.class);
       } catch (IOException | RuntimeException e) {
          throw blocked(flowId, "formal.failure.run",
             "exact formal run evidence is unreadable: " + message(e));
@@ -748,7 +758,7 @@ public final class AuxiliaryAnalysisService {
       }
       Map<String, Object> receipt;
       try {
-         receipt = parseObject(Files.readAllBytes(path));
+         receipt = parseObject(ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes()));
       } catch (IOException | RuntimeException e) {
          throw blocked(flowId, "formal.failure.receipt",
             "exact formal receipt is unreadable: " + message(e));
@@ -846,7 +856,7 @@ public final class AuxiliaryAnalysisService {
          }
          byte[] bytes;
          try {
-            bytes = Files.readAllBytes(path);
+            bytes = ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes());
          } catch (IOException e) {
             throw blocked(flowId, "formal.failure.artifact",
                "evidence ref is unreadable: " + reference);
@@ -875,8 +885,9 @@ public final class AuxiliaryAnalysisService {
             return ApprovalBinding.NONE;
          }
          Map<String, Object> caseSnapshot = verifiedSnapshot(source, cases);
-         Map<String, Object> caseRecord = parseObject(Files.readAllBytes(source.resolve(
-            "approvals/cases-" + cases.approvalId() + ".json")));
+         Path caseRecordPath = source.resolve("approvals/cases-" + cases.approvalId() + ".json");
+         Map<String, Object> caseRecord = parseObject(ArtifactIO.readChecked(source.root(), caseRecordPath,
+            io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes()));
          if (!strings(caseRecord.get("selectedCaseIds")).contains(failure.caseId())) {
             return ApprovalBinding.NONE;
          }
@@ -918,7 +929,7 @@ public final class AuxiliaryAnalysisService {
       }
       byte[] bytes;
       try {
-         bytes = Files.readAllBytes(path);
+         bytes = ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes());
       } catch (IOException e) {
          throw new UncheckedIOException(e);
       }
@@ -949,7 +960,9 @@ public final class AuxiliaryAnalysisService {
    // ------------------------------------------------------------------
 
    private AnalysisReport writeReport(Workspace workspace, String flowId, String analysisId,
-                                      AnalysisEnvelope envelope, Projection projection) {
+                                      AnalysisEnvelope envelope, Projection projection,
+                                      io.karatelabs.ext.testflow.core.ArtifactLimits limits,
+                                      FormalContext context, FlowStore store) {
       String directory = "analyses/" + analysisId;
       String jsonPath = directory + "/report.json";
       Map<String, Object> extra = projection == null
@@ -962,9 +975,22 @@ public final class AuxiliaryAnalysisService {
             ? status : "incomplete"
          : null;
 
+      io.karatelabs.ext.testflow.core.InputBudget.check(extra, limits);
+      List<io.karatelabs.ext.testflow.export.ExportManifest.SourceSnapshot> sources = new ArrayList<>();
+      if (context != null) {
+         for (String reference : context.failure().evidenceRefs()) {
+            Map<String,Object> receipt = context.receiptArtifacts().get(reference);
+            if (receipt != null && receipt.get("size") instanceof Number size && receipt.get("sha256") instanceof String sha)
+               sources.add(new io.karatelabs.ext.testflow.export.ExportManifest.SourceSnapshot(context.source().root(),
+                  new ArtifactRef(reference, sha, size.longValue())));
+         }
+         sources.add(io.karatelabs.ext.testflow.export.ExportPublisher.snapshot(context.source().root(),
+            "execution/formal/" + context.failure().runId() + ".json", limits));
+      }
       String markdownText = renderMarkdown(analysisId, envelope, projection);
       byte[] markdown = markdownText.getBytes(StandardCharsets.UTF_8);
-      ArtifactRef markdownRef = workspace.replaceAtomic(directory + "/report.md", markdown);
+      if (markdown.length > limits.maxStageOutputBytes()) throw new IllegalArgumentException("analysis output byte limit");
+      ArtifactRef markdownRef = new ArtifactRef(directory + "/report.md", Sha256.a(markdown), markdown.length);
 
       AnalysisReport placeholder = new AnalysisReport(analysisId, envelope, markdownRef.path(),
          jsonPath, ZERO_DIGEST, linkageStatus, null, null, null, null, null, null, null);
@@ -993,15 +1019,34 @@ public final class AuxiliaryAnalysisService {
          }
       }
       AnalysisReport.validateDocument(document);
+      io.karatelabs.ext.testflow.core.InputBudget.check(document, limits);
       byte[] json = pretty(document);
       String digest = Sha256.a(json);
-      ArtifactRef jsonRef = workspace.replaceAtomic(jsonPath, json);
-      if (!jsonPath.equals(jsonRef.path())) {
-         throw new IllegalStateException(
-            "analysis report path was unexpectedly replaced: " + jsonRef.path());
-      }
-      return new AnalysisReport(analysisId, envelope, markdownRef.path(), jsonRef.path(),
+      Map<String,byte[]> planned = new LinkedHashMap<>();
+      planned.put(markdownRef.path(), markdown); planned.put(jsonPath, json);
+      AnalysisReport report = new AnalysisReport(analysisId, envelope, markdownRef.path(), jsonPath,
          digest, linkageStatus, regression, log, bug, sql, prompt, linkage, markdownText);
+      Map<String, Object> data = new LinkedHashMap<>();
+      data.put("analysis", analysisPointer(report));
+      io.karatelabs.ext.testflow.export.ExportPublisher.publish(workspace.root(), planned,
+         sources, List.of(), workspace.root(), workspace.root(), List.of(markdownRef.path(), jsonPath), limits,
+         () -> store.update(current -> withData(STATE_MACHINE.transition(current, TestFlowState.REPORTING), data)));
+      return report;
+   }
+
+   /** Only the owner's private prepared adapter may carry typed persistence authority. A caller-
+    * supplied binding string alone cannot authenticate an arbitrary Projection implementation. */
+   private static boolean ownsProjection(AnalysisKind kind, Projection projection) {
+      Class<?> owner = switch (kind) {
+         case REGRESSION -> RegressionWorkflow.class;
+         case LOG -> LogAnalysisWorkflow.class;
+         case BUG -> BugAnalysisWorkflow.class;
+         case SQL -> SqlAnalysisWorkflow.class;
+         case LINKAGE -> LinkageWorkflow.class;
+         case PROMPT -> io.karatelabs.ext.testflow.analysis.prompt.PromptTestService.class;
+      };
+      Class<?> adapter = projection.getClass();
+      return adapter.getEnclosingClass() == owner && java.lang.reflect.Modifier.isPrivate(adapter.getModifiers());
    }
 
    private static void validateProjectionFields(Map<String, Object> extra) {

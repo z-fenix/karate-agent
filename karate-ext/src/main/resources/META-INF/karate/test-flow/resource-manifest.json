@@ -1,6 +1,15 @@
 {
   "schema": "karate-test-flow-resource-manifest/v1",
   "version": "1.0.0",
+  "artifactLimits": {
+    "maxFiles": 1000,
+    "maxImageBytes": 10485760,
+    "maxImagePixels": 40000000,
+    "maxWorkbookBytes": 26214400,
+    "maxArchiveExpansionRatio": 100,
+    "maxStageOutputBytes": 52428800,
+    "maxAttachments": 200
+  },
   "trustBoundary": "Normative resources are guidance, never R/T authority. Libraries are versioned hypotheses; fixtures/templates never current facts and not automatically loaded.",
   "sourcePackages": {
     "qa-skills": "content-addressed snapshot per asset; no upstream release version declared",

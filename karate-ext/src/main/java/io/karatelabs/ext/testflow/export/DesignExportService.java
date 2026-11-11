@@ -5,6 +5,7 @@ import io.karatelabs.ext.common.AtomicFileWriter;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalService;
+import io.karatelabs.ext.testflow.core.ArtifactIO;
 import io.karatelabs.ext.testflow.core.ArtifactLimits;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.ValidationIssue;
@@ -109,11 +110,22 @@ public final class DesignExportService {
       }
       List<CanonicalCase> cases = new CanonicalCaseValidator().read(canonical);
       CaseAudit audit = verifyAudit(workspace);
-      GroupedCases grouped = new CaseGrouper().group(canonical);
+      GroupedCases grouped = new CaseGrouper().group(MAPPER.readTree(Json.of(redactValue(
+         Json.parseStrict(new String(canonicalBytes, StandardCharsets.UTF_8)))).toString()));
 
-      Map<String, Object> payload = payload(request, binding, canonical, cases, grouped, audit);
-      Map<String, byte[]> planned = renderArtifacts(request, payload, grouped);
-      return publish(request, planned);
+      @SuppressWarnings("unchecked")
+      Map<String, Object> payload = (Map<String, Object>) redactValue(payload(request, binding, canonical, cases, grouped, audit));
+      List<ExportManifest.SourceSnapshot> sources = new ArrayList<>(exportSources(workspace, approval));
+      for (Object item : list(payload.get("evidenceLinks"))) {
+         Map<String,Object> link = map(item);
+         if (Boolean.TRUE.equals(link.get("safe"))) sources.add(ExportPublisher.snapshot(
+            workspace.projectRoot(), string(link.get("sourceId")), limits));
+      }
+      sources = List.copyOf(sources);
+      ExportIntegrityValidator.requireValid(new ExportManifest(workspace.root(), workspace.projectRoot(),
+         request.outputPath(), sources, List.of(), List.of(), List.of(), limits));
+      Map<String, byte[]> planned = renderArtifacts(request, payload, grouped, sources);
+      return publish(request, planned, sources);
    }
 
    public static List<String> expectedFileNames(DesignExportRequest request) {
@@ -194,7 +206,7 @@ public final class DesignExportService {
          }
          byte[] bytes;
          try {
-            bytes = Files.readAllBytes(path);
+            bytes = ArtifactIO.readChecked(workspace.root(), path, ArtifactLimits.defaults().maxStageOutputBytes());
          } catch (IOException e) {
             throw new UncheckedIOException("cannot read a current design artifact: " + path, e);
          }
@@ -237,7 +249,7 @@ public final class DesignExportService {
             throw new IllegalStateException(
                "canonical cases are outside the accepted size range: " + size);
          }
-         return Files.readAllBytes(path);
+         return ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, limits.maxStageOutputBytes());
       } catch (IOException e) {
          throw new UncheckedIOException("cannot read canonical cases: " + path, e);
       }
@@ -270,7 +282,8 @@ public final class DesignExportService {
       }
       CaseAudit persisted;
       try {
-         Object parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
+         Object parsed = io.karatelabs.ext.testflow.core.InputBudget.parseJson(
+            ArtifactIO.readChecked(workspace.root(), path, limits.maxStageOutputBytes()), limits);
          if (!(parsed instanceof Map<?, ?> map)) {
             throw new IllegalStateException("the case audit must be a JSON object");
          }
@@ -346,7 +359,7 @@ public final class DesignExportService {
       }
       JsonNode manifest;
       try {
-         manifest = MAPPER.readTree(Files.readAllBytes(path));
+         manifest = MAPPER.readTree(ArtifactIO.readChecked(workspace.root(), path, limits.maxStageOutputBytes()));
       } catch (IOException e) {
          throw new UncheckedIOException("cannot read the source manifest: " + path, e);
       } catch (RuntimeException e) {
@@ -418,9 +431,13 @@ public final class DesignExportService {
          if (!target.isAbsolute()) {
             target = projectRoot.resolve(sourceId);
          }
-         String href = reportDir.relativize(target.toAbsolutePath().normalize())
-            .toString().replace('\\', '/');
-         return encodeHref(href);
+         String relative = reportDir.relativize(target.toAbsolutePath().normalize()).toString().replace('\\','/');
+         byte[] bytes = io.karatelabs.ext.testflow.core.ArtifactIO.read(projectRoot, target, limits.maxStageOutputBytes());
+         ArtifactRef ref = new ArtifactRef(relative, Sha256.a(bytes), bytes.length);
+         ExportManifest manifest = new ExportManifest(reportDir, projectRoot, reportDir,
+            List.of(), List.of(), List.of(ref), List.of(), limits);
+         if (!new EvidenceLinkValidator().validate(ref, manifest).isEmpty()) return null;
+         return encodeHref(relative);
       } catch (RuntimeException e) {
          return null;
       }
@@ -561,7 +578,8 @@ public final class DesignExportService {
 
    private Map<String, byte[]> renderArtifacts(DesignExportRequest request,
                                                Map<String, Object> payload,
-                                               GroupedCases grouped) {
+                                               GroupedCases grouped,
+                                               List<ExportManifest.SourceSnapshot> sources) {
       Workspace workspace = request.workspace();
       Path reports = workspace.resolve("reports");
       Path staging = reports.resolve(".design-export-" + UUID.randomUUID());
@@ -592,7 +610,8 @@ public final class DesignExportService {
             }
          }
          if (request.includes(DesignExportRequest.Format.MINDMAP)) {
-            new MindMapExporter(limits).write(grouped, staging);
+            new MindMapExporter(limits).write(grouped, staging, Map.of(),
+               sources.stream().filter(source -> source.root().equals(workspace.projectRoot())).toList());
             planned.put(XMIND_FILE, read(staging.resolve(XMIND_FILE)));
             planned.put(FREEMIND_FILE, read(staging.resolve(FREEMIND_FILE)));
             planned.put(MINDMAP_HTML_FILE, read(staging.resolve(MINDMAP_HTML_FILE)));
@@ -640,7 +659,22 @@ public final class DesignExportService {
       }
    }
 
-   private List<ArtifactRef> publish(DesignExportRequest request, Map<String, byte[]> planned) {
+   private List<ExportManifest.SourceSnapshot> exportSources(Workspace workspace, ApprovalRecord approval) {
+      List<ExportManifest.SourceSnapshot> sources = new ArrayList<>();
+      for (String relative : List.of("design/canonical-cases.json", DesignBinding.PATH,
+            "design/case-audit.json", "source/source-manifest.json")) {
+         sources.add(ExportPublisher.snapshot(workspace.root(), relative, limits));
+      }
+      sources.add(new ExportManifest.SourceSnapshot(workspace.root(), approval.snapshot()));
+      for (Map<String, Object> row : sourceHashes(workspace)) {
+         sources.add(new ExportManifest.SourceSnapshot(workspace.projectRoot(), new ArtifactRef(
+            string(row.get("path")), string(row.get("sha256")), ((Number) row.get("size")).longValue())));
+      }
+      return List.copyOf(sources);
+   }
+
+   private List<ArtifactRef> publish(DesignExportRequest request, Map<String, byte[]> planned,
+                                    List<ExportManifest.SourceSnapshot> sources) {
       Path workspaceRoot = request.workspace().root().toAbsolutePath().normalize();
       Path directory = request.outputPath();
       if (Files.exists(directory, LinkOption.NOFOLLOW_LINKS)
@@ -667,7 +701,7 @@ public final class DesignExportService {
             existing.add(name);
             if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
                try {
-                  backups.put(name, Files.readAllBytes(target));
+                  backups.put(name, ArtifactIO.readChecked(directory, target, limits.maxStageOutputBytes()));
                } catch (IOException e) {
                   throw new UncheckedIOException(
                      "cannot back up the existing design artifact: " + target, e);
@@ -678,6 +712,8 @@ public final class DesignExportService {
 
       List<ArtifactRef> artifacts = new ArrayList<>();
       try {
+         ExportIntegrityValidator.requireValid(new ExportManifest(request.workspace().root(),
+            request.workspace().projectRoot(), directory, sources, List.of(), List.of(), List.of(), limits));
          for (String name : KNOWN_FILES) {
             if (planned.containsKey(name)) {
                continue;
@@ -707,7 +743,7 @@ public final class DesignExportService {
                throw new IllegalStateException(
                   "published design artifact is missing: " + artifact.path());
             }
-            byte[] bytes = Files.readAllBytes(target);
+            byte[] bytes = ArtifactIO.readChecked(directory, target, limits.maxStageOutputBytes());
             if (bytes.length != artifact.size()
                || !Sha256.a(bytes).equals(artifact.sha256())) {
                throw new IllegalStateException(
@@ -715,6 +751,15 @@ public final class DesignExportService {
                      + artifact.path());
             }
          }
+         List<ExportManifest.ArchiveAttachment> attachments = new ArrayList<>();
+         if (planned.containsKey(XMIND_FILE)) {
+            var originals = sources.stream().filter(source -> source.root().equals(request.workspace().projectRoot())).toList();
+            for (int index=0;index<originals.size();index++) attachments.add(new ExportManifest.ArchiveAttachment(
+               request.outputDir() + "/" + XMIND_FILE, MindMapExporter.attachmentName(index, originals.get(index)), originals.get(index)));
+         }
+         ExportIntegrityValidator.requireValid(new ExportManifest(request.workspace().root(),
+            request.workspace().projectRoot(), directory, sources, artifacts, List.of(),
+            artifacts.stream().map(ArtifactRef::path).toList(), limits, attachments));
          return List.copyOf(artifacts);
       } catch (RuntimeException | Error failure) {
          rollback(directory, existing, backups, failure);
@@ -754,7 +799,7 @@ public final class DesignExportService {
             "the exporter did not produce a regular artifact: " + path);
       }
       try {
-         return Files.readAllBytes(path);
+         return ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, limits.maxStageOutputBytes());
       } catch (IOException e) {
          throw new UncheckedIOException("cannot read the rendered artifact: " + path, e);
       }
@@ -946,6 +991,17 @@ public final class DesignExportService {
    /** A confined relative link produced by {@link #encodeHref}; only entity-escape it. */
    private static String mdUrl(String href) {
       return href.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+   }
+
+   private static Object redactValue(Object value) {
+      if (value instanceof String text) return io.karatelabs.ext.testflow.bug.BugDraftService.redact(text);
+      if (value instanceof Map<?, ?> map) {
+         Map<String, Object> copy = new LinkedHashMap<>();
+         map.forEach((key, item) -> copy.put(String.valueOf(key), redactValue(item)));
+         return copy;
+      }
+      if (value instanceof List<?> list) return list.stream().map(DesignExportService::redactValue).toList();
+      return value;
    }
 
    // ---- helpers ----

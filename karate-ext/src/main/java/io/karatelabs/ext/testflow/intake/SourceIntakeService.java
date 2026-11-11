@@ -50,6 +50,8 @@ public final class SourceIntakeService {
    public IntakeResult intake(IntakeRequest request) {
       Objects.requireNonNull(request, "request");
       ArtifactLimits limits = request.limits();
+      if ((long) request.documents().size() + request.auxiliaryInputs().size() > limits.maxFiles())
+         return IntakeResult.blocked(List.of(ValidationIssue.of("file-count-limit", "selected intake files exceed the configured limit")));
       if (request.documents().isEmpty()) {
          return IntakeResult.inputRequired(candidateDocuments(), List.of());
       }
@@ -63,8 +65,9 @@ public final class SourceIntakeService {
       if (!inputIssues.isEmpty()) {
          return IntakeResult.inputRequired(candidateDocuments(), inputIssues);
       }
+      List<PrototypeInventory> inventories = new ArrayList<>();
       List<SourceManifest.AuxiliaryInput> auxiliary = loadAuxiliary(request.auxiliaryInputs(), limits,
-         blockingIssues);
+         blockingIssues, inventories);
       if (!blockingIssues.isEmpty()) {
          return IntakeResult.blocked(blockingIssues);
       }
@@ -98,6 +101,9 @@ public final class SourceIntakeService {
       outputs.put("source/source-manifest.json", jsonBytes(sourceManifest.toMap()));
       outputs.put("source/evidence-manifest.json", jsonBytes(evidenceManifest.toMap()));
       outputs.put("source/auxiliary-input-manifest.json", jsonBytes(auxiliaryManifest(auxiliary)));
+      if (!inventories.isEmpty()) outputs.put("source/prototype-inventory.json", jsonBytes(Map.of(
+         "schema", "karate-test-flow-prototype-inventory/v1", "inventories",
+         inventories.stream().map(PrototypeInventory::toMap).toList())));
       outputs.put("source/document-observations.json", jsonBytes(observations(parsed)));
       byte[] pageMatrix = jsonBytes(pageMatrix(parsed, evidence));
       outputs.put("source/prototype-page-matrix.json", pageMatrix);
@@ -192,7 +198,8 @@ public final class SourceIntakeService {
    }
 
    private List<SourceManifest.AuxiliaryInput> loadAuxiliary(List<Path> inputs, ArtifactLimits limits,
-                                                             List<ValidationIssue> blockingIssues) {
+                                                             List<ValidationIssue> blockingIssues,
+                                                             List<PrototypeInventory> inventories) {
       List<SourceManifest.AuxiliaryInput> auxiliary = new ArrayList<>();
       Set<Path> seen = new HashSet<>();
       for (Path input : inputs) {
@@ -245,11 +252,28 @@ public final class SourceIntakeService {
                      + limits.maxStageOutputBytes()));
                continue;
             }
-            bytes = Files.readAllBytes(real);
-         } catch (IOException e) {
+            bytes = io.karatelabs.ext.testflow.core.ArtifactIO.read(workspace.projectRoot(), candidate,
+               limits.maxStageOutputBytes());
+         } catch (IOException | IllegalArgumentException e) {
             blockingIssues.add(ValidationIssue.at("unreadable-auxiliary-input", display,
-               "auxiliary input cannot be read: " + e.getMessage()));
+               "auxiliary input cannot be read safely"));
             continue;
+         }
+         if ("json".equals(format)) {
+            Object value;
+            try { value = io.karatelabs.ext.testflow.core.InputBudget.parseJson(bytes, limits); }
+            catch (RuntimeException invalid) {
+               blockingIssues.add(ValidationIssue.at("invalid-auxiliary-json", display,
+                  "explicit JSON input is malformed or exceeds structural limits"));
+               continue;
+            }
+            if (value instanceof Map<?, ?> map && (map.containsKey("roots") || map.containsKey("pages"))) {
+               try { inventories.add(new PencilSnapshotImporter(workspace.projectRoot(), limits).importJson(candidate)); }
+               catch (IllegalArgumentException e) {
+                  blockingIssues.add(ValidationIssue.at("invalid-pencil-snapshot", display, e.getMessage()));
+                  continue;
+               }
+            }
          }
          auxiliary.add(new SourceManifest.AuxiliaryInput(
             MarkdownEvidenceParser.relativePath(workspace.projectRoot(), real),

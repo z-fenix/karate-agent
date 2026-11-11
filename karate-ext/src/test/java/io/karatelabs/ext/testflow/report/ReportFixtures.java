@@ -146,11 +146,13 @@ public final class ReportFixtures {
 
    /** Exportable request that references real workspace files for digest/link verification. */
    public static ReportRequest exportable(Workspace workspace) {
+      return exportable(workspace, "<!DOCTYPE html><html><body>native</body></html>\n".getBytes(StandardCharsets.UTF_8));
+   }
+
+   static ReportRequest exportable(Workspace workspace, byte[] nativeBytes) {
       CanonicalCase green = AutomationFixtures.formalApiCase();
       CanonicalCase second = secondCase();
       try {
-         byte[] nativeBytes = "<!DOCTYPE html><html><body>native</body></html>\n"
-            .getBytes(StandardCharsets.UTF_8);
          ArtifactRef nativeOne = new ArtifactRef("runs/run-green-1/karate-summary.html",
             Sha256.a(nativeBytes), nativeBytes.length);
          ArtifactRef nativeTwo = new ArtifactRef("runs/run-green-2/karate-summary.html",

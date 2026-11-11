@@ -59,6 +59,14 @@ public class SourceIntakeServiceTest {
    }
 
    @Test
+   public void selectedFileCountIsBoundedBeforeOpeningOrParsingInputs() {
+      var limits = new io.karatelabs.ext.testflow.core.ArtifactLimits(1, 1024, 1000, 1024, 10, 4096, 1);
+      var request = new IntakeRequest(List.of(Path.of("missing-one.md"),Path.of("missing-two.md")),List.of(),limits);
+      assertEquals(IntakeResult.Status.BLOCKED, intake.intake(request).status());
+      assertNoIntakeArtifacts();
+   }
+
+   @Test
    public void missingDocumentSelectionWaitsInsteadOfChoosingSample() throws Exception {
       IntakeFixtures.write(projectRoot, "README.md", "# Sample\n");
       IntakeFixtures.write(projectRoot, "docs/sample.md", "# Sample\n");

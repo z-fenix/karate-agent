@@ -81,7 +81,7 @@ public final class LinkageWorkflow {
          try {
             AnalysisRequest childRequest = new AnalysisRequest(childFlowId,
                AnalysisKind.fromWire(workflow), raw, input.triggerOrigin(),
-               input.formalFailureRef());
+               input.formalFailureRef(), request.limits());
             AnalysisResult result = children.analyze(childRequest);
             AnalysisReport report = result.report();
             childReports.put(workflow, report);
@@ -106,7 +106,7 @@ public final class LinkageWorkflow {
          }
       }
 
-      LinkageProjection.PromptBranch prompt = promptBranch(children, input, childPrefix);
+      LinkageProjection.PromptBranch prompt = promptBranch(children, input, childPrefix, request.limits());
       missing.clear();
       for (LinkageProjection.ChildReport child : reports) {
          if (!LinkageProjection.CHILD_COMPLETE.equals(child.status())) {
@@ -133,8 +133,8 @@ public final class LinkageWorkflow {
       inputs.put("evidenceRefs", evidence);
       inputs.put("libraryMatches", List.of());
       AnalysisRequest prepared = new AnalysisRequest(input.flowId(), AnalysisKind.LINKAGE,
-         inputs, input.triggerOrigin(), input.formalFailureRef());
-      return new Prepared(prepared, new ProjectionAdapter(projection));
+         inputs, input.triggerOrigin(), input.formalFailureRef(), request.limits());
+      return new Prepared(prepared, new ProjectionAdapter(projection, prepared.bindingDigest()));
    }
 
    private static LinkageProjection.ChildReport toChildReport(String workflow, String childFlowId,
@@ -194,7 +194,8 @@ public final class LinkageWorkflow {
 
    private static LinkageProjection.PromptBranch promptBranch(AuxiliaryAnalysisService children,
                                                               LinkageInput input,
-                                                              String childPrefix) {
+                                                              String childPrefix,
+                                                              io.karatelabs.ext.testflow.core.ArtifactLimits limits) {
       Map<String, Object> prompt = input.prompt();
       if (prompt == null) {
          return null;
@@ -213,7 +214,7 @@ public final class LinkageWorkflow {
       promptInputs.put("version", input.version());
       try {
          AnalysisRequest request = new AnalysisRequest(childPrefix + "-prompt",
-            AnalysisKind.PROMPT, promptInputs, AnalysisEnvelope.TRIGGER_USER_SUPPLIED, null);
+            AnalysisKind.PROMPT, promptInputs, AnalysisEnvelope.TRIGGER_USER_SUPPLIED, null, limits);
          AnalysisReport report = children.analyze(request).report();
          return new LinkageProjection.PromptBranch(report.analysisId(), report.reportDigest(),
             report.status() == null ? "NOT_RUN" : report.status(), false,
@@ -375,8 +376,11 @@ public final class LinkageWorkflow {
 
    private static final class ProjectionAdapter implements AuxiliaryAnalysisService.Projection {
       private final LinkageProjection projection;
+      private final String binding;
+      @Override public String requestBinding() { return binding; }
 
-      private ProjectionAdapter(LinkageProjection projection) {
+      private ProjectionAdapter(LinkageProjection projection, String binding) {
+         this.binding = binding;
          this.projection = projection;
       }
 

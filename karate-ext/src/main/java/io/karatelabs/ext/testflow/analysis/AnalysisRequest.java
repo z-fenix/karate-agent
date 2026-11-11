@@ -21,8 +21,14 @@ public record AnalysisRequest(
    AnalysisKind workflowKind,
    Map<String, Object> inputs,
    String triggerOrigin,
-   String formalFailureRef
+   String formalFailureRef,
+   io.karatelabs.ext.testflow.core.ArtifactLimits limits
 ) {
+   public AnalysisRequest(String flowId, AnalysisKind kind, Map<String, Object> inputs,
+                          String triggerOrigin, String formalFailureRef) {
+      this(flowId, kind, inputs, triggerOrigin, formalFailureRef,
+         io.karatelabs.ext.testflow.core.ArtifactLimits.defaults());
+   }
 
    private static final Pattern FLOW_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
 
@@ -31,13 +37,15 @@ public record AnalysisRequest(
          throw new IllegalArgumentException("invalid analysis flowId: " + flowId);
       }
       Objects.requireNonNull(workflowKind, "workflowKind");
+      Objects.requireNonNull(limits, "limits");
+      io.karatelabs.ext.testflow.core.InputBudget.check(inputs, limits);
       Map<String, Object> copy = new LinkedHashMap<>();
       if (inputs != null) {
          Object value = Json.copy(inputs, true, false);
          if (!(value instanceof Map<?, ?> map)) {
             throw new IllegalArgumentException("analysis inputs must be a JSON object");
          }
-         map.forEach((key, item) -> copy.put(String.valueOf(key), item));
+         map.forEach((key, item) -> copy.put(String.valueOf(key), freeze(item)));
       }
       inputs = Collections.unmodifiableMap(copy);
       if (!AnalysisEnvelope.TRIGGER_FORMAL_RUN.equals(triggerOrigin)
@@ -55,5 +63,23 @@ public record AnalysisRequest(
          throw new IllegalArgumentException(
             "a formal_run analysis requires a bound formal failure reference");
       }
+   }
+   private static Object freeze(Object value) {
+      if (value instanceof Map<?, ?> map) {
+         Map<String, Object> copy = new LinkedHashMap<>();
+         map.forEach((key,item) -> copy.put((String) key, freeze(item)));
+         return Collections.unmodifiableMap(copy);
+      }
+      if (value instanceof java.util.List<?> list) return list.stream().map(AnalysisRequest::freeze).toList();
+      return value;
+   }
+
+   /** Exact immutable prepared request identity, including derived envelope inputs and policy. */
+   public String bindingDigest() {
+      Map<String,Object> binding = new LinkedHashMap<>();
+      binding.put("flowId", flowId); binding.put("workflowKind", workflowKind.wireName());
+      binding.put("inputs", inputs); binding.put("triggerOrigin", triggerOrigin);
+      binding.put("formalFailureRef", formalFailureRef); binding.put("limits", limits.toString());
+      return io.karatelabs.ext.common.Sha256.a(Json.of(binding).toString());
    }
 }

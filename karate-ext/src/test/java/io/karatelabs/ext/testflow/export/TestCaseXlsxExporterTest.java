@@ -34,6 +34,29 @@ public class TestCaseXlsxExporterTest {
    public TemporaryFolder temp = new TemporaryFolder();
 
    @Test
+   public void standaloneExportersRedactSecretAssignmentsButKeepFormulaTextInert() throws Exception {
+      CanonicalCase baseline = DesignFixtures.groupedOneCase().cases().get(0);
+      CanonicalCase value = new CanonicalCase(baseline.caseId(), baseline.module(), "=1+1 password=RAW_VALUE secret://vault/key",
+         baseline.preconditions(), baseline.steps(), baseline.expectedResult(), baseline.priority(), baseline.executionResult(),
+         baseline.caseSet(), baseline.gap(), baseline.metadata());
+      GroupedCases grouped = new CaseGrouper().group(List.of(value));
+      Path xlsx = export(grouped, "secret.xlsx");
+      String title = XlsxAssert.cellText(xlsx, "正式用例", 5, 3);
+      assertFalse(title, title.contains("RAW_VALUE"));
+      assertTrue(title, title.contains("secret://vault/key"));
+      assertTrue(title.startsWith("=1+1"));
+      XlsxAssert.assertNoFormula(xlsx, "正式用例");
+      Path directory = temp.newFolder("direct-mindmap").toPath();
+      for (ArtifactRef ref : new MindMapExporter().write(grouped, directory)) {
+         Path file = Path.of(ref.path());
+         if (file.toString().endsWith(".xmind")) try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(file.toFile())) {
+            var entries = zip.entries(); while (entries.hasMoreElements())
+               assertFalse(new String(zip.getInputStream(entries.nextElement()).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).contains("RAW_VALUE"));
+         } else assertFalse(Files.readString(file).contains("RAW_VALUE"));
+      }
+   }
+
+   @Test
    public void writesFormalCandidateAndAnalysisSheetsWithExactCaseColumns() throws Exception {
       GroupedCases grouped = new CaseGrouper().group(DesignFixtures.baseCases());
       Path file = export(grouped, "cases.xlsx");

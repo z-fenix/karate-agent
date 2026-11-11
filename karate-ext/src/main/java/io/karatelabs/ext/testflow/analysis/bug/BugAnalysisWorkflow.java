@@ -93,8 +93,8 @@ public final class BugAnalysisWorkflow {
       inputs.put("evidenceRefs", plan.evidenceRefs());
       inputs.put("libraryMatches", plan.libraryMatches());
       AnalysisRequest prepared = new AnalysisRequest(request.flowId(), AnalysisKind.BUG,
-         inputs, request.triggerOrigin(), request.formalFailureRef());
-      return new Prepared(prepared, new ProjectionAdapter(plan.projection()));
+         inputs, request.triggerOrigin(), request.formalFailureRef(), request.limits());
+      return new Prepared(prepared, new ProjectionAdapter(plan.projection(), prepared.bindingDigest()));
    }
 
    private static Plan plan(BugAnalysisInput input) {
@@ -562,8 +562,11 @@ public final class BugAnalysisWorkflow {
       implements AuxiliaryAnalysisService.FormalHandoff {
 
       private volatile BugAnalysisProjection current;
+      private final String binding;
+      @Override public String requestBinding() { return binding; }
 
-      private ProjectionAdapter(BugAnalysisProjection projection) {
+      private ProjectionAdapter(BugAnalysisProjection projection, String binding) {
+         this.binding = binding;
          this.current = projection;
       }
 

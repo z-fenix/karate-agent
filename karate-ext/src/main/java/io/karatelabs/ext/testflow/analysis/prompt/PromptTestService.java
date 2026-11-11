@@ -1185,10 +1185,10 @@ public final class PromptTestService {
          List.of("在 T 批准后通过 TestFlowService.promptTest 执行受控稳定性测试",
             "不得在 standalone analyze 中伪造运行、输出、时间或记录"),
          null, null, null);
-      return new ProjectionAdapter(projection);
+      return new ProjectionAdapter(projection, request.bindingDigest());
    }
 
-   private record ProjectionAdapter(PromptProjection projection)
+   private record ProjectionAdapter(PromptProjection projection, String requestBinding)
       implements AuxiliaryAnalysisService.Projection {
 
       @Override

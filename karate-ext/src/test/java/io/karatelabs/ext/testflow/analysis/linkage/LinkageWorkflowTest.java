@@ -59,6 +59,16 @@ public class LinkageWorkflowTest {
    }
 
    @Test
+   public void preparedLinkageRetainsTheExactTightenedPolicy() {
+      var original = LinkageFixtures.completeFormalFailure("tightened-linkage").toRequest();
+      var limits = new io.karatelabs.ext.testflow.core.ArtifactLimits(900, 1000000, 1000000,
+         1000000, 90, 1000000, 100);
+      var request = new io.karatelabs.ext.testflow.analysis.AnalysisRequest(original.flowId(),
+         original.workflowKind(), original.inputs(), original.triggerOrigin(), original.formalFailureRef(), limits);
+      assertEquals(limits, LinkageWorkflow.prepare(projectRoot, request).request().limits());
+   }
+
+   @Test
    public void linkageKeepsFourIndependentReportsInFixedOrder() {
       AnalysisReport report = linkage.analyze(LinkageFixtures.completeFormalFailure());
 

@@ -396,7 +396,7 @@ public final class XmindOutlineExporter {
                throw new IllegalArgumentException(
                   "explicit outline target is too large to replace safely: " + absolute);
             }
-            previous = Files.readAllBytes(absolute);
+            previous = io.karatelabs.ext.testflow.core.ArtifactIO.readChecked(absolute.getParent(), absolute, limits.maxStageOutputBytes());
          } catch (IOException e) {
             throw new UncheckedIOException("cannot stage prior explicit target: " + absolute, e);
          }
@@ -552,6 +552,7 @@ public final class XmindOutlineExporter {
       if (text == null || text.isEmpty()) {
          return "";
       }
+      text = io.karatelabs.ext.testflow.bug.BugDraftService.redact(text);
       StringBuilder out = new StringBuilder(text.length());
       boolean pendingSpace = false;
       for (int offset = 0; offset < text.length(); ) {

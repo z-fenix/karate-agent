@@ -40,6 +40,21 @@ public class ExecutionReportServiceTest {
    private final ExecutionReportService reports = new ExecutionReportService();
 
    @Test
+   public void publicationFailureRestoresExistingSummaryAndRemovesOnlyNewPartialReports() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("publication").toPath(), "report");
+      ReportRequest request = ReportFixtures.exportable(workspace);
+      workspace.replaceAtomic("reports/test-report.json", "previous valid report".getBytes(StandardCharsets.UTF_8));
+      workspace.replaceAtomic("reports/test-report.md", "previous markdown".getBytes(StandardCharsets.UTF_8));
+      Files.createDirectory(workspace.resolve("reports/test-report.html"));
+      org.junit.Assert.assertThrows(RuntimeException.class, () -> reports.export(request));
+      assertTrue("previous summary must survive a later publication failure", Files.isRegularFile(workspace.resolve("reports/test-report.json")));
+      assertEquals("previous valid report", Files.readString(workspace.resolve("reports/test-report.json")));
+      assertEquals("previous markdown", Files.readString(workspace.resolve("reports/test-report.md")));
+      assertTrue(Files.isDirectory(workspace.resolve("reports/test-report.html")));
+      assertFalse(Files.exists(workspace.resolve("reports/test-report.xlsx")));
+   }
+
+   @Test
    public void blockedApprovedCasePreventsOverallPass() {
       TestReport report = reports.build(ReportFixtures.oneGreenOneBlocked());
       assertEquals("INCOMPLETE", report.testVerdict());
@@ -256,6 +271,36 @@ public class ExecutionReportServiceTest {
       JsonNode json = MAPPER.readTree(workspace.resolve("reports/test-report.json"));
       assertEquals("INCOMPLETE", json.get("testVerdict").asText());
       assertTrue(json.get("integrityIssues").toString().contains("integrity.digest"));
+   }
+
+   @Test
+   public void secretBearingNativeBytesAreNotMirroredOrRewritten() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("project-native-secret").toPath(), "flow-native-secret");
+      byte[] original = "<html><body>password=RAW_NATIVE_VALUE</body></html>".getBytes(StandardCharsets.UTF_8);
+      ReportRequest request = ReportFixtures.exportable(workspace, original);
+      var exported = reports.exportWithReport(request);
+      assertEquals("INCOMPLETE", exported.report().testVerdict());
+      assertTrue(exported.report().integrityIssues().toString().contains("native.karate.artifact.secret"));
+      assertFalse(Files.exists(workspace.resolve("reports/karate/native/run-green-1/karate-summary.html")));
+      org.junit.Assert.assertArrayEquals(original, Files.readAllBytes(workspace.resolve("runs/run-green-1/karate-summary.html")));
+      for (ArtifactRef ref : exported.artifacts()) assertFalse(new String(Files.readAllBytes(workspace.resolve(ref.path())),
+         StandardCharsets.UTF_8).contains("RAW_NATIVE_VALUE"));
+   }
+
+   @Test
+   public void projectFileCannotSubstituteForMissingWorkspaceEvidence() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("project-shadow").toPath(), "flow-shadow");
+      ReportRequest request = ReportFixtures.exportable(workspace);
+      ArtifactRef ref = request.cases().get(0).evidenceRefs().get(0);
+      byte[] bytes = Files.readAllBytes(workspace.resolve(ref.path()));
+      Files.delete(workspace.resolve(ref.path()));
+      Path shadow = workspace.projectRoot().resolve(ref.path());
+      Files.createDirectories(shadow.getParent());
+      Files.write(shadow, bytes);
+      var exported = reports.exportWithReport(request);
+      assertTrue(exported.report().integrityIssues().toString(),
+         exported.report().integrityIssues().stream().anyMatch(issue -> issue.equals("integrity.missing:" + ref.path())));
+      org.junit.Assert.assertArrayEquals(bytes, Files.readAllBytes(shadow));
    }
 
    @Test

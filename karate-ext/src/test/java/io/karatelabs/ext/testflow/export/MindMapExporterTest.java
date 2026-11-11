@@ -82,7 +82,7 @@ public class MindMapExporterTest {
       Path second = Path.of(exporter.write(grouped, secondDir).get(0).path());
 
       Map<String, byte[]> entries = zipEntries(first);
-      assertEquals(List.of("content.json", "metadata.json", "manifest.json"),
+      assertEquals(List.of("content.json", "metadata.json", "content.xml", "attachments.json", "manifest.json"),
          List.copyOf(entries.keySet()));
       for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
          assertTrue(entry.getKey(), entry.getValue().length > 0);
@@ -113,7 +113,7 @@ public class MindMapExporterTest {
       JsonNode metadata = MAPPER.readTree(entries.get("metadata.json"));
       assertEquals(sheet.get("id").asText(), metadata.get("activeSheetId").asText());
       JsonNode manifest = MAPPER.readTree(entries.get("manifest.json"));
-      assertEquals(Set.of("content.json", "metadata.json", "manifest.json"),
+      assertEquals(Set.of("content.json", "metadata.json", "content.xml", "attachments.json", "manifest.json"),
          manifest.get("file-entries").propertyNames());
    }
 
@@ -246,14 +246,16 @@ public class MindMapExporterTest {
    public void laterPreflightFailurePublishesNoMindMapArtifacts() throws Exception {
       GroupedCases grouped = DesignFixtures.groupedOneCase();
       Path sizeDir = temp.newFolder("size-baseline").toPath().toRealPath();
-      List<ArtifactRef> baseline = new MindMapExporter().write(grouped, sizeDir);
+      Map<String, MindMapExporter.Overlay> overlays = Map.of(grouped.cases().get(0).caseId(),
+         new MindMapExporter.Overlay("<".repeat(200), "", ""));
+      List<ArtifactRef> baseline = new MindMapExporter().write(grouped, sizeDir, overlays);
       long limit = Math.max(baseline.get(0).size(), baseline.get(1).size());
       assertTrue("fixture must make HTML the later failing artifact",
          baseline.get(2).size() > limit);
 
       Path target = temp.newFolder("preflight-failure").toPath().toRealPath();
       MindMapExporter exporter = new MindMapExporter(limits(limit));
-      assertThrows(IllegalArgumentException.class, () -> exporter.write(grouped, target));
+      assertThrows(IllegalArgumentException.class, () -> exporter.write(grouped, target, overlays));
       assertOutputsAbsent(target);
       assertNoTemps(target);
    }
