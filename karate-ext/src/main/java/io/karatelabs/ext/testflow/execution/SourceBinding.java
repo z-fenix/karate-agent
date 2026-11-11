@@ -25,8 +25,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Exact source binding for the current phase's supported shapes: a REST {@code .feature} or a
- * desktop Web {@code .js} check.
+ * Exact source binding for REST {@code .feature}, desktop Web {@code .js}, and deterministic
+ * conditional protocol {@code .feature} preparation. Conditional sources must byte-match the
+ * approved protocol plan; source binding does not supply a missing real-provider observation adapter.
  *
  * <p>This is the single source of truth for the canonical {@code .js} header parse and for the
  * exact scenario/assertion/leaf-criterion mapping checks. Supported eligibility is deliberately
@@ -41,6 +42,7 @@ final class SourceBinding {
 
    enum Shape {
       REST_FEATURE,
+      PROTOCOL_FEATURE,
       WEB_JS
    }
 
@@ -102,6 +104,8 @@ final class SourceBinding {
          add(issues, "approvedCase.digest");
       }
       Shape shape = shape(manifest.scriptRef());
+      if (shape == Shape.REST_FEATURE && io.karatelabs.ext.testflow.automation.ProtocolSource.PROTOCOLS
+         .contains(approvedCase.metadataText("protocol"))) shape = Shape.PROTOCOL_FEATURE;
       if (shape == null) {
          add(issues, "source.shape");
          return new Binding(null, issues);
@@ -126,6 +130,12 @@ final class SourceBinding {
       if (manifest.sourceDigest().isBlank()
          || !Sha256.a(bytes).equals(manifest.sourceDigest())) {
          add(issues, "source.digest");
+      }
+      if (shape == Shape.PROTOCOL_FEATURE) {
+         try {
+            if (!java.util.Arrays.equals(bytes, io.karatelabs.ext.testflow.automation.ProtocolSource
+               .render(approvedCase).getBytes(StandardCharsets.UTF_8))) add(issues, "protocol.source.review");
+         } catch (RuntimeException e) { add(issues, "protocol.source.review"); }
       }
       if (!issues.isEmpty()) {
          return new Binding(shape, issues);
@@ -214,11 +224,15 @@ final class SourceBinding {
       if ("performance".equals(caseType) || "performance".equals(layer)) {
          add(issues, "performance.blocked");
       }
-      String expectedLayer = shape == Shape.REST_FEATURE ? "api" : "ui";
+      String expectedLayer = shape == Shape.WEB_JS ? "ui" : "api";
       if (!expectedLayer.equals(layer)) {
          add(issues, "automation.layer");
       }
-      if (shape == Shape.REST_FEATURE) {
+      if (shape == Shape.PROTOCOL_FEATURE) {
+         if (!io.karatelabs.ext.testflow.automation.ProtocolSource.PROTOCOLS.contains(protocol) || !"api".equals(surface)) {
+            add(issues, "channel.mismatch");
+         }
+      } else if (shape == Shape.REST_FEATURE) {
          if (!REST_PROTOCOLS.contains(protocol) || !"api".equals(surface)) {
             add(issues, "channel.mismatch");
          }

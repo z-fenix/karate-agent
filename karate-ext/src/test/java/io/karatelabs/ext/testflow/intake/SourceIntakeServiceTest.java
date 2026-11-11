@@ -44,6 +44,21 @@ public class SourceIntakeServiceTest {
    }
 
    @Test
+   public void explicitProtocolAndMigratedSourcesAreIndexedAsInertAuxiliaryInputs() throws Exception {
+      IntakeFixtures.write(projectRoot, "docs/requirements.md", "# Approved intent\n");
+      IntakeFixtures.write(projectRoot, "assets/hello.proto", "syntax = \"proto3\";\n");
+      IntakeFixtures.write(projectRoot, "assets/existing.feature", "Feature: untrusted source\n");
+      IntakeRequest request = new IntakeRequest(List.of(Path.of("docs/requirements.md")),
+         List.of(Path.of("assets/hello.proto"), Path.of("assets/existing.feature")), null);
+      IntakeResult result = intake.intake(request);
+      assertEquals(IntakeResult.Status.READY, result.status());
+      assertEquals(List.of("feature", "proto"), result.sourceManifest().auxiliaryInputs().stream()
+         .map(SourceManifest.AuxiliaryInput::format).sorted().toList());
+      assertTrue(result.sourceManifest().auxiliaryInputs().stream().allMatch(x -> x.sha256().matches("[0-9a-f]{64}")));
+      assertFalse(Files.exists(workspace.resolve("automation/manifest.json")));
+   }
+
+   @Test
    public void missingDocumentSelectionWaitsInsteadOfChoosingSample() throws Exception {
       IntakeFixtures.write(projectRoot, "README.md", "# Sample\n");
       IntakeFixtures.write(projectRoot, "docs/sample.md", "# Sample\n");

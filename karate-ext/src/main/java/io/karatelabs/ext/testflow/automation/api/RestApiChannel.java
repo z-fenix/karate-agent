@@ -124,6 +124,11 @@ public final class RestApiChannel implements AutomationChannel {
       }
    }
 
+   /** Indexed migration/link candidates re-enter the same exact T, source and technical-review guard. */
+   public AuthoringResult authorImported(AuthoringContext context, String candidateSource) {
+      return authorCandidate(context, candidateSource);
+   }
+
    /**
     * Candidate-source variant used by {@link ApiAuthoringExtension}. It runs exactly the same
     * persisted-approval and final-byte checks as {@link #author(AuthoringContext)}.

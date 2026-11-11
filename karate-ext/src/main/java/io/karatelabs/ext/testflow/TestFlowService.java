@@ -297,6 +297,19 @@ public final class TestFlowService {
          .importIntoMain(flowId, analysisId, reportDigest);
    }
 
+   /** Explicit post-T conditional protocol authoring; never falls back to REST or probes a service. */
+   public io.karatelabs.ext.testflow.automation.ConditionalAuthoringService.Summary authorConditional(String flowId) {
+      validateFlowId(flowId);
+      return new io.karatelabs.ext.testflow.automation.ConditionalAuthoringService(projectRoot).author(flowId);
+   }
+
+   /** Offline indexed-asset preparation. A caller context never replaces current persisted R/T. */
+   public io.karatelabs.ext.testflow.automation.AssetPreparationResult prepareAssets(
+      io.karatelabs.ext.testflow.automation.AssetWorkflowRequest request) {
+      if (!request.workspace().projectRoot().equals(projectRoot)) throw new SecurityException("asset project mismatch");
+      return new io.karatelabs.ext.testflow.automation.ConditionalAssetWorkflowService().prepare(request);
+   }
+
    /**
     * Normal post-T authoring entry: in the persisted AUTHORING state, opens the channel-owned
     * desktop driver, wires the restricted {@code Web} extension, and authors every selected

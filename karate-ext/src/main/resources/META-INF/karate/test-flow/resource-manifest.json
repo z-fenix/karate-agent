@@ -910,11 +910,11 @@
     },
     {
       "source": "karate-built-in/META-INF/karate/test-flow/source-manifest.schema.json",
-      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
-      "sourceSha256": "c8e01cb41d0c6227b08e9005551f9fc64b192a900a8aacd24df9bc1aa6172e3a",
+      "sourceVersion": "test-flow-v1@bcfdd959+plan05-task2",
+      "sourceSha256": "41363d8ef077c74c6a402104a04dedae34dff8f13f81dfb2ac0691e6759b558a",
       "classification": "normative",
       "path": "META-INF/karate/test-flow/source-manifest.schema.json",
-      "sha256": "c8e01cb41d0c6227b08e9005551f9fc64b192a900a8aacd24df9bc1aa6172e3a",
+      "sha256": "41363d8ef077c74c6a402104a04dedae34dff8f13f81dfb2ac0691e6759b558a",
       "references": []
     },
     {

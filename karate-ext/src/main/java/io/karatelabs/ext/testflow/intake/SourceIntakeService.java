@@ -228,7 +228,7 @@ public final class SourceIntakeService {
          String format = SourceManifest.formatOf(real.getFileName().toString());
          if (format == null) {
             blockingIssues.add(ValidationIssue.at("unsupported-auxiliary-input", display,
-               "only .txt/.json/.csv/.yaml/.yml auxiliary inputs are indexed"));
+               "only .txt/.json/.csv/.yaml/.yml/.proto/.feature inert auxiliary inputs are indexed"));
             continue;
          }
          if (!seen.add(real)) {

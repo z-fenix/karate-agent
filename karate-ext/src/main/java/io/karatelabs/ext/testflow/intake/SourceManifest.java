@@ -127,7 +127,7 @@ public record SourceManifest(
 
    public record AuxiliaryInput(String path, String format, String sha256, long size) {
 
-      public static final Set<String> FORMATS = Set.of("txt", "json", "csv", "yaml", "yml");
+      public static final Set<String> FORMATS = Set.of("txt", "json", "csv", "yaml", "yml", "proto", "feature");
 
       public AuxiliaryInput {
          requireNonBlank("path", path);

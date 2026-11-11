@@ -58,6 +58,15 @@ public final class ChannelRegistry {
       this.channels = List.copyOf(copy);
    }
 
+   /** Production inventory; missing addons remain explicit channels with capability blockers. */
+   public static ChannelRegistry standard() {
+      return new ChannelRegistry(List.of(new io.karatelabs.ext.testflow.automation.api.RestApiChannel(),
+         new io.karatelabs.ext.testflow.automation.web.WebBrowserChannel(),
+         new io.karatelabs.ext.testflow.automation.grpc.GrpcAutomationChannel(),
+         new io.karatelabs.ext.testflow.automation.kafka.KafkaAutomationChannel(),
+         new io.karatelabs.ext.testflow.automation.websocket.WebSocketAutomationChannel()));
+   }
+
    /** One assignment per input case, in the same order. */
    public List<ChannelAssignment> route(List<CanonicalCase> cases) {
       List<CanonicalCase> input = Objects.requireNonNull(cases, "cases");

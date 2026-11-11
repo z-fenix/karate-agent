@@ -516,8 +516,27 @@ public final class ApiFixtures {
 
    public static Fixture installAuthoringWorkspace(Path root, CanonicalCase approvedCase,
                                                    CaseApprovalRequest.ExecutionPolicy policy) {
+      return installAuthoringWorkspace(root, approvedCase, policy, null);
+   }
+
+   /** Allows explicit indexed inputs to be installed before the real R digest is approved. */
+   public static Fixture installAuthoringWorkspace(Path root, CanonicalCase approvedCase,
+                                                   CaseApprovalRequest.ExecutionPolicy policy,
+                                                   java.util.function.Consumer<Workspace> beforeR) {
       Path projectRoot = root.toAbsolutePath().normalize();
-      DesignFixtures.installCaseReview(projectRoot);
+      if (beforeR == null) {
+         DesignFixtures.installCaseReview(projectRoot);
+      } else {
+         io.karatelabs.ext.testflow.core.ApprovalFixtures.install(projectRoot);
+         var base = io.karatelabs.ext.testflow.core.ApprovalFixtures.validRWithDesignEvidence(DesignFixtures.generalDesignEvidence());
+         Workspace initial = io.karatelabs.ext.testflow.core.ApprovalFixtures.workspace();
+         beforeR.accept(initial);
+         var service = new ApprovalService(projectRoot);
+         try {
+            service.approveRequirements(FLOW_ID, base.withExpectedDigest(service.currentRequirementsDigest(FLOW_ID)));
+         } catch (Exception e) { throw new IllegalStateException("cannot approve indexed asset fixture R", e); }
+         DesignFixtures.installDesignAfterRequirementsApproval(projectRoot);
+      }
       Workspace workspace = DesignFixtures.workspace();
       ApprovalService approvals = new ApprovalService(projectRoot);
 

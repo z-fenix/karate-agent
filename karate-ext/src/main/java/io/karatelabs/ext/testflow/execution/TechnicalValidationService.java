@@ -36,8 +36,10 @@ import java.util.Set;
  * eligibility; it returns {@code not-validated}. The authorized production route is
  * {@link #validateSaved(Workspace, CanonicalCase, AutomationManifest, RunEvidence)}, which binds
  * the current approved case, exact saved source bytes/digest and exact source mapping for every
- * supported protocol. This phase supports only REST {@code .feature} and desktop Web {@code .js}
- * sources. A REST {@code .feature} additionally requires the actual saved passing recomputed
+ * supported protocol. REST {@code .feature} and desktop Web {@code .js} can acquire eligibility.
+ * Conditional protocol sources re-enter exact source review but remain ineligible without a
+ * channel-owned observation adapter; caller-supplied target/provider claims cannot replace it.
+ * A REST {@code .feature} additionally requires the actual saved passing recomputed
  * technical-review artifact; unknown/mismatched shapes fail closed. No business result is
  * written.</p>
  */
@@ -291,7 +293,14 @@ public final class TechnicalValidationService {
                List.of("review.error"));
          }
       }
-      return classify(manifest, evidence);
+      TechnicalValidation validation = classify(manifest, evidence);
+      if (binding.shape() == SourceBinding.Shape.PROTOCOL_FEATURE && validation.formalEligible()) {
+         // There is no installed channel-owned observation adapter in the base TestFlow runner.
+         // Well-shaped caller/provider claims must not manufacture real-provider conformance.
+         return result(manifest, AutomationManifest.NOT_VALIDATED, false, evidence,
+            List.of("protocol.observation-adapter-unavailable"));
+      }
+      return validation;
    }
 
    private static TechnicalValidation result(AutomationManifest manifest, String status,

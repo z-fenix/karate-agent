@@ -7,10 +7,10 @@ import java.util.Objects;
 /**
  * Declared capabilities of one automation channel.
  *
- * <p>{@code requiredExtension} is empty when the channel is built in. Extension availability is
- * supplied explicitly through {@link ChannelContext}; it is never inferred from the filesystem or
- * environment. A phase that needs an unavailable extension is exposed through
- * {@link #readyForExecution()}, not silently downgraded to another channel.</p>
+ * <p>{@code requiredExtension} is empty when the channel is built in. A channel may verify addon
+ * installation without initializing it. {@link ChannelContext} provides eligibility hints, never
+ * authorization or real-provider proof. Unsupported phases and prerequisites are disclosed in
+ * {@link #limitations()} and {@link #readyForExecution()}, not silently downgraded.
  */
 public record ChannelCapabilities(
    String channelId,
@@ -23,8 +23,19 @@ public record ChannelCapabilities(
    boolean execution,
    boolean evidence,
    boolean coverage,
-   boolean repair
+   boolean repair,
+   boolean persistentDeclaredCoverage,
+   java.util.Map<String, String> limitations
 ) {
+
+   /** Source-compatible constructor for existing channel clients. */
+   public ChannelCapabilities(String channelId, String protocol, List<String> surfaces,
+                              String requiredExtension, boolean extensionAvailable,
+                              boolean authoring, boolean validation, boolean execution,
+                              boolean evidence, boolean coverage, boolean repair) {
+      this(channelId, protocol, surfaces, requiredExtension, extensionAvailable, authoring,
+         validation, execution, evidence, coverage, repair, coverage, java.util.Map.of());
+   }
 
    public ChannelCapabilities {
       channelId = required("channelId", channelId);
@@ -38,6 +49,7 @@ public record ChannelCapabilities(
       }
       surfaces = List.copyOf(copy);
       requiredExtension = requiredExtension == null ? "" : requiredExtension;
+      limitations = java.util.Map.copyOf(Objects.requireNonNull(limitations, "limitations"));
    }
 
    /** True only when the phase is supported and any required extension is available. */

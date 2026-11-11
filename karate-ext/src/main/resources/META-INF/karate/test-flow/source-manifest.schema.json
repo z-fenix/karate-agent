@@ -108,7 +108,7 @@
           },
           "format": {
             "type": "string",
-            "enum": ["txt", "json", "csv", "yaml", "yml"]
+            "enum": ["txt", "json", "csv", "yaml", "yml", "proto", "feature"]
           },
           "sha256": {
             "type": "string",
