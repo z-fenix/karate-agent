@@ -106,6 +106,11 @@ public record AnalysisReport(
       validateWith("analysis-envelope.schema.json", document.get("envelope"),
          "analysis envelope");
       Map<String, Object> envelope = object(document.get("envelope"));
+      Map<String, Object> bug = optionalObject(document.get("bug"));
+      boolean incompleteBug = "bug".equals(envelope.get("workflow")) && bug != null
+         && BugAnalysisProjection.REPORT_KIND_INCOMPLETE.equals(string(bug.get("reportKind")));
+      validateTarget(envelope, "environment", incompleteBug);
+      validateTarget(envelope, "version", incompleteBug);
       if ("log".equals(envelope.get("workflow"))) {
          Map<String, Object> typed = optionalObject(document.get("log"));
          if (typed == null) {
@@ -272,6 +277,22 @@ public record AnalysisReport(
    public boolean hasTenRequiredSections() {
       BugAnalysisProjection projection = bug();
       return projection != null && projection.hasTenRequiredSections();
+   }
+
+   private static void validateTarget(Map<String, Object> envelope, String name,
+                                      boolean allowNull) {
+      Object value = envelope.get(name);
+      if (value == null) {
+         if (!allowNull) {
+            throw new IllegalStateException(
+               "analysis envelope must record a nonblank " + name);
+         }
+         return;
+      }
+      if (!(value instanceof String text) || text.isBlank()) {
+         throw new IllegalStateException(
+            "analysis envelope " + name + " must be a nonblank string");
+      }
    }
 
    private static String string(Object value) {

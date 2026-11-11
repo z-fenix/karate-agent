@@ -117,8 +117,9 @@ public final class BugAnalysisWorkflow {
       }
       String logSignature = derivation(log, explicitSignature);
       List<String> missing = input.missingRequiredInputs();
+      boolean requiredPresent = input.requiredInputsPresent();
       boolean contradiction = input.contradictoryBusinessExpectation();
-      boolean complete = missing.isEmpty() && !contradiction;
+      boolean complete = requiredPresent && !contradiction;
 
       List<String> clarifications = new ArrayList<>();
       for (String field : missing) {
@@ -127,6 +128,9 @@ public final class BugAnalysisWorkflow {
       if (contradiction) {
          clarifications.add("业务预期「" + business + "」与期望结果「" + expected
             + "」矛盾，需先澄清业务预期");
+      } else if (input.businessExpectationParaphrase()) {
+         clarifications.add("业务预期与期望结果表述不同，已按兼容理解处理，建议人工确认"
+            + "（不影响完整分析）");
       }
 
       List<BugAnalysisProjection.ObservedFact> observedFacts = new ArrayList<>();
@@ -161,7 +165,7 @@ public final class BugAnalysisWorkflow {
 
       if (!complete) {
          BugAnalysisProjection projection = new BugAnalysisProjection(
-            BugAnalysisProjection.REPORT_KIND_INCOMPLETE, false, false, missing,
+            BugAnalysisProjection.REPORT_KIND_INCOMPLETE, false, requiredPresent, missing,
             clarifications, inputSummary, blank(actual) ? "" : "实际结果：" + actual,
             observedFacts, modules, tags, logSignature, List.of(), List.of(), List.of(),
             BugAnalysisProjection.RegressionScope.empty(), null, null, List.of(),
@@ -192,11 +196,12 @@ public final class BugAnalysisWorkflow {
          ? BugAnalysisProjection.HANDOFF_FORMAL_GATE_NOT_PASSED
          : BugAnalysisProjection.HANDOFF_NOT_REQUESTED;
       BugAnalysisProjection projection = new BugAnalysisProjection(
-         BugAnalysisProjection.REPORT_KIND_COMPLETE, true, true, List.of(), List.of(),
-         inputSummary, phenomenon, observedFacts, modules, tags, logSignature, logChecks,
-         sqlChecks, matches, regression, riskLevel, riskReason, hypotheses, evidenceGaps,
-         BugAnalysisProjection.ROOT_CAUSE_UNCONFIRMED, BugAnalysisProjection.UNTRIAGED,
-         BugAnalysisProjection.UNTRIAGED, reviews, null, handoffStatus, null, null, null);
+         BugAnalysisProjection.REPORT_KIND_COMPLETE, true, requiredPresent, missing,
+         clarifications, inputSummary, phenomenon, observedFacts, modules, tags, logSignature,
+         logChecks, sqlChecks, matches, regression, riskLevel, riskReason, hypotheses,
+         evidenceGaps, BugAnalysisProjection.ROOT_CAUSE_UNCONFIRMED,
+         BugAnalysisProjection.UNTRIAGED, BugAnalysisProjection.UNTRIAGED, reviews, null,
+         handoffStatus, null, null, null);
       return new Plan(projection, AnalysisEnvelope.VERIFICATION_PENDING,
          evidenceRefs(input, log, api, sql), libraryMatches(matches));
    }
@@ -571,6 +576,12 @@ public final class BugAnalysisWorkflow {
       @Override
       public void appendMarkdown(StringBuilder out) {
          out.append(current.markdown());
+      }
+
+      @Override
+      public boolean allowsMissingTargetFields() {
+         return current != null
+            && BugAnalysisProjection.REPORT_KIND_INCOMPLETE.equals(current.reportKind());
       }
 
       @Override

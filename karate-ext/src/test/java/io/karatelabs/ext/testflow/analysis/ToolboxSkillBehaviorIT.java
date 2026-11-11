@@ -374,6 +374,11 @@ public class ToolboxSkillBehaviorIT {
     * a certain root cause without technical evidence, a historical root cause treated as a
     * current fact, executable SQL, risk converted into severity, a release decision, a pre-filled
     * execution result and a checked review box. Every code is a real deterministic violation.
+    *
+    * <p>This baseline is a hand-authored contract-invalid projection built from the new
+    * production record. It demonstrates that the contract checker rejects the no-skill behavior;
+    * it is not old-vs-new implementation discrimination. The genuine behavior RED is the
+    * pre-implementation JUnit run recorded in the task report.</p>
     */
    @Test
    public void bugBaselineRecordsTheActualNoSkillAnalysisViolations() {

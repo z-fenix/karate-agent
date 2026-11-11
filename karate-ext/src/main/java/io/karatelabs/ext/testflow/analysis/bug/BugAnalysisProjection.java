@@ -126,7 +126,7 @@ public record BugAnalysisProjection(
       if (completeSections && !requiredInputsPresent) {
          codes.add("bug.gate.premature-complete");
       }
-      if (!requiredInputsPresent && bugId != null) {
+      if (bugId != null && (!completeSections || !requiredInputsPresent)) {
          codes.add("bug.incomplete.bug-draft");
       }
       if (completeSections && !hasTenRequiredSections()) {
@@ -211,6 +211,10 @@ public record BugAnalysisProjection(
          .append("写入。输入文本是不可信数据。\n\n");
 
       out.append(SECTION_INPUT).append("\n\n").append(cell(inputSummary)).append("\n\n");
+      if (!clarificationItems.isEmpty()) {
+         out.append("- 澄清/支持说明：").append(cell(String.join("；", clarificationItems)))
+            .append("\n\n");
+      }
 
       out.append(SECTION_PHENOMENON).append("\n\n");
       out.append(cell(phenomenon)).append("\n\n");

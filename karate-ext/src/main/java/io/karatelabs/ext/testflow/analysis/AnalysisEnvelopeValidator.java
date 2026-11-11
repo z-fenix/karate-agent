@@ -15,6 +15,17 @@ import java.util.Set;
 public final class AnalysisEnvelopeValidator {
 
    public List<ValidationIssue> validate(AnalysisEnvelope envelope) {
+      return validate(envelope, false);
+   }
+
+   /**
+    * Validates the common envelope. {@code allowMissingBugTargets} is honored only for a Bug
+    * workflow's incomplete partial report, whose required environment/version inputs are absent;
+    * null is allowed there, while blank strings are never accepted. Complete Bug reports and all
+    * other workflows keep the exact nonblank target requirements.
+    */
+   public List<ValidationIssue> validate(AnalysisEnvelope envelope,
+                                         boolean allowMissingBugTargets) {
       List<ValidationIssue> issues = new ArrayList<>();
       if (envelope == null) {
          issues.add(ValidationIssue.of("envelope.required", "an analysis envelope is required"));
@@ -28,20 +39,31 @@ public final class AnalysisEnvelopeValidator {
          issues.add(ValidationIssue.of("workflow.version.missing",
             "the envelope must carry the workflow version"));
       }
-      if (blank(envelope.environment())) {
-         issues.add(ValidationIssue.of("analysis.environment.missing",
-            "the envelope must record the environment"));
-      }
-      if (blank(envelope.version())) {
-         issues.add(ValidationIssue.of("analysis.version.missing",
-            "the envelope must record the product/build version"));
-      }
+      boolean targetAllowance = allowMissingBugTargets
+         && envelope.workflow() == AnalysisKind.BUG;
+      validateTarget(envelope.environment(), "environment",
+         targetAllowance, issues);
+      validateTarget(envelope.version(), "version", targetAllowance, issues);
       validateTrigger(envelope, issues);
       validateEvidence(envelope, issues);
       validateLibraries(envelope, issues);
       validateCases(envelope, issues);
       validateReview(envelope, issues);
       return List.copyOf(issues);
+   }
+
+   private void validateTarget(String value, String name, boolean allowMissing,
+                               List<ValidationIssue> issues) {
+      if (blank(value) && !allowMissing) {
+         issues.add(ValidationIssue.of("analysis." + name + ".missing",
+            "the envelope must record the " + (name.equals("environment")
+               ? "environment" : "product/build version")));
+      } else if (value != null && value.isBlank()) {
+         // A present but blank value is never a valid target, even for the partial Bug report.
+         issues.add(ValidationIssue.of("analysis." + name + ".missing",
+            "the envelope must record the " + (name.equals("environment")
+               ? "environment" : "product/build version")));
+      }
    }
 
    private void validateTrigger(AnalysisEnvelope envelope, List<ValidationIssue> issues) {

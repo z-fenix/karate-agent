@@ -305,38 +305,62 @@ public record BugDraft(
       out.append('\n');
 
       out.append("## 辅助分析视图（假设，不是当前缺陷事实）\n\n");
-      out.append("### 输入摘要\n\n").append(auxiliary.inputSummary()).append("\n\n");
-      out.append("### 问题现象\n\n").append(auxiliary.phenomenon()).append("\n\n");
-      bullets(out, "影响模块", auxiliary.impactedModules());
-      bullets(out, "日志排查建议", auxiliary.logTroubleshooting());
-      bullets(out, "SQL 排查建议", auxiliary.sqlTroubleshooting());
-      bullets(out, "历史 Bug 关联", auxiliary.historicalBugs());
-      out.append("### 回归范围\n\n");
+      out.append("### 输入摘要\n\n").append(auxLine(auxiliary.inputSummary())).append("\n\n");
+      out.append("### 问题现象\n\n").append(auxLine(auxiliary.phenomenon())).append("\n\n");
+      auxBullets(out, "影响模块", auxiliary.impactedModules());
+      auxBullets(out, "日志排查建议", auxiliary.logTroubleshooting());
+      auxBullets(out, "SQL 排查建议", auxiliary.sqlTroubleshooting());
+      auxBullets(out, "历史 Bug 关联", auxiliary.historicalBugs());
+      out.append("### 回归范围（必测/建议测/抽测）\n\n");
       for (Map.Entry<String, String> entry : auxiliary.regressionScope().entrySet()) {
-         out.append("- ").append(entry.getKey()).append("：").append(entry.getValue())
-            .append('\n');
+         out.append("- ").append(auxLine(bucketLabel(entry.getKey()))).append("：")
+            .append(auxLine(entry.getValue())).append('\n');
       }
       if (auxiliary.regressionScope().isEmpty()) {
          out.append("- 无\n");
       }
-      out.append("\n### 风险等级\n\n").append(auxiliary.riskLevel()).append("\n\n");
-      bullets(out, "待验证假设", auxiliary.hypotheses());
-      bullets(out, "人工复核点", auxiliary.manualReviewChecklist());
+      out.append("\n### 风险等级\n\n").append(auxLine(auxiliary.riskLevel())).append("\n\n");
+      auxBullets(out, "待验证假设", auxiliary.hypotheses());
+      auxBullets(out, "人工复核点", auxiliary.manualReviewChecklist());
       out.append("## 人工复核\n\n");
       out.append("- [ ] 已人工复核（本草稿初始未复核；复核不授权外发、tracker 写入或规则库更新）\n");
       return out.toString();
    }
 
-   private static void bullets(StringBuilder out, String heading, List<String> values) {
+   private static String bucketLabel(String key) {
+      return switch (key) {
+         case "mustTest" -> "必测";
+         case "suggested" -> "建议测";
+         case "sampled" -> "抽测";
+         default -> key;
+      };
+   }
+
+   private static void auxBullets(StringBuilder out, String heading, List<String> values) {
       out.append("### ").append(heading).append("\n\n");
       if (values.isEmpty()) {
          out.append("- 无\n\n");
          return;
       }
       for (String value : values) {
-         out.append("- ").append(value).append('\n');
+         out.append("- ").append(auxLine(value)).append('\n');
       }
       out.append('\n');
+   }
+
+   /**
+    * User-supplied auxiliary text is untrusted: escape HTML metacharacters in addition to the
+    * normal Markdown line/table handling. This mirrors the analysis report's escaping.
+    */
+   private static String auxLine(String value) {
+      if (value == null) {
+         return "";
+      }
+      return line(value)
+         .replace("&", "&amp;")
+         .replace("<", "&lt;")
+         .replace(">", "&gt;")
+         .replace("|", "\\|");
    }
 
    private static void field(StringBuilder out, String label, String value) {

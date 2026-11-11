@@ -39,8 +39,43 @@ public record BugAnalysisInput(
    List<HistoricalBug> historicalBugs,
    String triggerOrigin,
    String formalFailureRef,
-   List<Map<String, Object>> evidenceRefs
+   List<Map<String, Object>> evidenceRefs,
+   Boolean businessExpectationContradicts
 ) {
+
+   /** Historical-risk values are a distinct reference vocabulary, never current risk. */
+   public static final List<String> HISTORICAL_RISKS = List.of(
+      "historical-critical", "historical-high", "historical-medium", "historical-low",
+      "unknown");
+
+   private static final List<String> NEGATIONS = List.of(
+      "不应", "不需要", "无需", "不必", "不能", "禁止", "不得", "不是", "不会",
+      "not ", "should not", "must not", "no need");
+
+   private static final List<String[]> OPPOSITE_PAIRS = List.of(
+      new String[]{"成功", "失败"},
+      new String[]{"已支付", "未支付"},
+      new String[]{"允许", "禁止"},
+      new String[]{"返回 200", "返回 500"},
+      new String[]{"正常", "异常"},
+      new String[]{"开启", "关闭"},
+      new String[]{"true", "false"});
+
+   /** Backwards-compatible constructor without the explicit contradiction flag. */
+   public BugAnalysisInput(String flowId, String title, String environment, String version,
+                           List<String> reproductionSteps, String actualResult,
+                           String expectedResult, String businessExpectation,
+                           List<String> observations, List<String> symptomTags,
+                           List<String> modules, String logEvidence, String apiEvidence,
+                           String sqlEvidence, String traceId, String logSignature,
+                           List<String> evidenceGaps, List<HistoricalBug> historicalBugs,
+                           String triggerOrigin, String formalFailureRef,
+                           List<Map<String, Object>> evidenceRefs) {
+      this(flowId, title, environment, version, reproductionSteps, actualResult, expectedResult,
+         businessExpectation, observations, symptomTags, modules, logEvidence, apiEvidence,
+         sqlEvidence, traceId, logSignature, evidenceGaps, historicalBugs, triggerOrigin,
+         formalFailureRef, evidenceRefs, false);
+   }
 
    public BugAnalysisInput {
       reproductionSteps = copy(reproductionSteps);
@@ -76,6 +111,34 @@ public record BugAnalysisInput(
          && (formalFailureRef == null || formalFailureRef.isBlank())) {
          throw new IllegalArgumentException(
             "a formal_run bug analysis requires a bound formal failure reference");
+      }
+      for (String gap : evidenceGaps) {
+         if (gap == null || gap.isBlank()) {
+            throw new BugInputException("analysis.bug.evidenceGaps",
+               "evidence_gaps must not contain blank values");
+         }
+      }
+      for (HistoricalBug bug : historicalBugs) {
+         if (bug.bugId() == null || bug.bugId().isBlank()) {
+            throw new BugInputException("analysis.bug.historicalBugs",
+               "historical_bugs entries require a nonblank bugId");
+         }
+         for (String tag : bug.symptomTags()) {
+            if (tag == null || tag.isBlank()) {
+               throw new BugInputException("analysis.bug.historicalBugs",
+                  "historical_bugs symptomTags must not contain blank values");
+            }
+         }
+         for (String module : bug.modules()) {
+            if (module == null || module.isBlank()) {
+               throw new BugInputException("analysis.bug.historicalBugs",
+                  "historical_bugs modules must not contain blank values");
+            }
+         }
+         if (bug.risk() != null && !HISTORICAL_RISKS.contains(bug.risk())) {
+            throw new BugInputException("analysis.bug.historicalRisk",
+               "historical risk must be one of " + HISTORICAL_RISKS);
+         }
       }
    }
 
@@ -113,8 +176,43 @@ public record BugAnalysisInput(
 
    /** True when the supplied business expectation contradicts the expected result. */
    public boolean contradictoryBusinessExpectation() {
+      if (blank(businessExpectation) || blank(expectedResult)) {
+         return false;
+      }
+      if (Boolean.TRUE.equals(businessExpectationContradicts)) {
+         return true;
+      }
+      String business = normalize(businessExpectation);
+      String expected = normalize(expectedResult);
+      if (containsNegation(business) != containsNegation(expected)) {
+         return true;
+      }
+      for (String[] pair : OPPOSITE_PAIRS) {
+         if ((business.contains(pair[0]) && expected.contains(pair[1]))
+            || (business.contains(pair[1]) && expected.contains(pair[0]))) {
+            return true;
+         }
+      }
+      return false;
+   }
+
+   /**
+    * True when the supplied business expectation is non-verbatim but not an explicit
+    * contradiction. It remains complete and gets a non-blocking supporting clarification.
+    */
+   public boolean businessExpectationParaphrase() {
       return !blank(businessExpectation) && !blank(expectedResult)
+         && !contradictoryBusinessExpectation()
          && !normalize(businessExpectation).equals(normalize(expectedResult));
+   }
+
+   private static boolean containsNegation(String value) {
+      for (String term : NEGATIONS) {
+         if (value.contains(term)) {
+            return true;
+         }
+      }
+      return false;
    }
 
    public Map<String, Object> toInputs() {
@@ -138,6 +236,9 @@ public record BugAnalysisInput(
       inputs.put("evidence_gaps", evidenceGaps);
       inputs.put("historical_bugs", historicalBugMaps());
       inputs.put("evidenceRefs", evidenceRefs);
+      if (businessExpectationContradicts != null) {
+         inputs.put("business_expectation_contradicts", businessExpectationContradicts);
+      }
       return inputs;
    }
 
@@ -160,13 +261,31 @@ public record BugAnalysisInput(
       String sql = stringify(inputs, "sql_evidence", "sqlEvidence");
       String trace = stringify(inputs, "trace_id", "traceId");
       String signature = stringify(inputs, "log_signature", "logSignature");
-      List<String> gaps = strings(inputs, "evidence_gaps", "evidenceGaps");
+      List<String> gaps = evidenceGaps(inputs);
       return new BugAnalysisInput(request.flowId(), title, environment, version, reproduction,
          actual, expected, business, observations, tags, modules, log, api, sql, trace,
          signature, gaps, historicalBugs(inputs.get("historical_bugs") == null
             ? inputs.get("historicalBugs") : inputs.get("historical_bugs")),
          request.triggerOrigin(), request.formalFailureRef(),
-         maps(inputs.get("evidenceRefs")));
+         maps(inputs.get("evidenceRefs")), bool(inputs, "business_expectation_contradicts",
+            "businessExpectationContradicts"));
+   }
+
+   private static List<String> evidenceGaps(Map<String, Object> inputs) {
+      List<String> gaps;
+      try {
+         gaps = strings(inputs, "evidence_gaps", "evidenceGaps");
+      } catch (IllegalArgumentException e) {
+         throw new BugInputException("analysis.bug.evidenceGaps",
+            "evidence_gaps must be an array of nonblank strings");
+      }
+      for (String gap : gaps) {
+         if (gap == null || gap.isBlank()) {
+            throw new BugInputException("analysis.bug.evidenceGaps",
+               "evidence_gaps must not contain blank values");
+         }
+      }
+      return gaps;
    }
 
    private List<Map<String, Object>> historicalBugMaps() {
@@ -182,22 +301,47 @@ public record BugAnalysisInput(
          return List.of();
       }
       if (!(value instanceof List<?> list)) {
-         throw new IllegalArgumentException("historical_bugs must be an array");
+         throw new BugInputException("analysis.bug.historicalBugs",
+            "historical_bugs must be an array of objects");
       }
       List<HistoricalBug> bugs = new ArrayList<>();
       for (Object element : list) {
          if (!(element instanceof Map<?, ?> map)) {
-            throw new IllegalArgumentException("historical_bugs must contain objects");
+            throw new BugInputException("analysis.bug.historicalBugs",
+               "historical_bugs must contain objects");
          }
          Map<String, Object> row = new LinkedHashMap<>();
          map.forEach((key, item) -> row.put(String.valueOf(key), item));
-         List<String> tags = stringList(row.get("symptomTags"), row.get("symptom_tags"));
-         List<String> modules = stringList(row.get("modules"));
-         bugs.add(new HistoricalBug(string(row.get("bugId"), row.get("bug_id")),
-            string(row.get("title")), tags, modules,
+         String bugId = string(row.get("bugId"), row.get("bug_id"));
+         if (bugId == null || bugId.isBlank()) {
+            throw new BugInputException("analysis.bug.historicalBugs",
+               "historical_bugs entries require a nonblank bugId");
+         }
+         List<String> tags;
+         List<String> modules;
+         try {
+            tags = stringList(row.get("symptomTags"), row.get("symptom_tags"));
+            modules = stringList(row.get("modules"));
+         } catch (IllegalArgumentException e) {
+            throw new BugInputException("analysis.bug.historicalBugs",
+               "historical_bugs tags/modules must be arrays of nonblank strings");
+         }
+         if (tags.stream().anyMatch(BugAnalysisInput::blank)
+            || modules.stream().anyMatch(BugAnalysisInput::blank)) {
+            throw new BugInputException("analysis.bug.historicalBugs",
+               "historical_bugs tags/modules must not contain blank values");
+         }
+         String risk = string(row.get("risk"));
+         if (risk != null && risk.isBlank()) {
+            risk = null;
+         }
+         if (risk != null && !HISTORICAL_RISKS.contains(risk)) {
+            throw new BugInputException("analysis.bug.historicalRisk",
+               "historical risk must be one of " + HISTORICAL_RISKS);
+         }
+         bugs.add(new HistoricalBug(bugId, string(row.get("title")), tags, modules,
             string(row.get("logSignature"), row.get("log_signature")),
-            string(row.get("rootCause"), row.get("root_cause")),
-            string(row.get("risk"))));
+            string(row.get("rootCause"), row.get("root_cause")), risk));
       }
       return List.copyOf(bugs);
    }
@@ -225,6 +369,19 @@ public record BugAnalysisInput(
       if (value != null) {
          inputs.put(key, value);
       }
+   }
+
+   private static Boolean bool(Map<String, Object> inputs, String... keys) {
+      for (String key : keys) {
+         if (inputs.containsKey(key) && inputs.get(key) != null) {
+            Object value = inputs.get(key);
+            if (!(value instanceof Boolean flag)) {
+               throw new IllegalArgumentException("bug input " + key + " must be a boolean");
+            }
+            return flag;
+         }
+      }
+      return false;
    }
 
    private static String stringify(Map<String, Object> inputs, String... keys) {

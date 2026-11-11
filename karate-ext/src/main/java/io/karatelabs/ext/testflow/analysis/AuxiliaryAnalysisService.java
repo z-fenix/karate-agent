@@ -3,6 +3,7 @@ package io.karatelabs.ext.testflow.analysis;
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisWorkflow;
+import io.karatelabs.ext.testflow.analysis.bug.BugInputException;
 import io.karatelabs.ext.testflow.analysis.log.LogAnalysisWorkflow;
 import io.karatelabs.ext.testflow.analysis.log.LogInputException;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
@@ -70,6 +71,15 @@ public final class AuxiliaryAnalysisService {
       Map<String, Object> documentFields();
 
       void appendMarkdown(StringBuilder out);
+
+      /**
+       * True only for a partial Bug report that may carry null/absent environment/version because
+       * those required inputs are missing. Complete Bug reports and every other workflow keep the
+       * exact nonblank target requirements.
+       */
+      default boolean allowsMissingTargetFields() {
+         return false;
+      }
    }
 
    /**
@@ -227,7 +237,9 @@ public final class AuxiliaryAnalysisService {
             throw e;
          } catch (IllegalArgumentException e) {
             String code = e instanceof LogInputException typed
-               ? typed.code() : "analysis.request.invalid";
+               ? typed.code()
+               : e instanceof BugInputException bugTyped
+                  ? bugTyped.code() : "analysis.request.invalid";
             List<String> blockers = List.of(code + ": " + redact(message(e)));
             block(store, blockers);
             throw new AnalysisBlockedException(flowId, blockers, "analysis request is invalid",
@@ -250,7 +262,9 @@ public final class AuxiliaryAnalysisService {
                e);
          }
          AnalysisEnvelope envelope = built.envelope();
-         List<ValidationIssue> issues = VALIDATOR.validate(envelope);
+         boolean allowMissingTargets = effectiveProjection != null
+            && effectiveProjection.allowsMissingTargetFields();
+         List<ValidationIssue> issues = VALIDATOR.validate(envelope, allowMissingTargets);
          if (!issues.isEmpty()) {
             List<String> blockers = issueMessages(issues);
             block(store, blockers);
@@ -308,8 +322,8 @@ public final class AuxiliaryAnalysisService {
          binding.testApprovalRef(),
          binding.runId(),
          binding.caseIds(),
-         redact(stringInput(inputs, "environment", null)),
-         redact(stringInput(inputs, "version", null)),
+         redactNullable(stringInput(inputs, "environment", null)),
+         redactNullable(stringInput(inputs, "version", null)),
          trigger,
          evidence,
          redact(stringInput(inputs, "verificationStatus",

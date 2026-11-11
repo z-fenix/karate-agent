@@ -678,6 +678,92 @@ public class TestFlowCommandTest {
       assertNull(analyzed.get("businessTestVerdict"));
    }
 
+   @Test
+   public void analyzeBugReturnsTypedProjectionWithoutAllocatingABugId() throws Exception {
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "analyze";
+      command.flowId = "bug-cli";
+      command.workflowKind = "bug";
+      command.triggerOrigin = "user_supplied";
+      command.analysisInputFile = writeBugInput();
+
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      Map<String, Object> analyzed = json(out);
+      assertEquals("bug-cli", analyzed.get("flowId"));
+      assertEquals("bug", analyzed.get("workflow"));
+      assertNull(analyzed.get("bugId"));
+      assertNull(analyzed.get("businessTestVerdict"));
+      assertNull(analyzed.get("regression"));
+      assertNull(analyzed.get("log"));
+      Map<?, ?> bug = (Map<?, ?>) analyzed.get("bug");
+      assertNotNull(bug);
+      assertEquals("bug-analysis-report", bug.get("reportKind"));
+      assertEquals("UNTRIAGED", bug.get("severity"));
+      assertEquals("UNTRIAGED", bug.get("priority"));
+      assertNotNull(analyzed.get("analysisId"));
+      assertNotNull(analyzed.get("reportDigest"));
+   }
+
+   @Test
+   public void analyzeBugWithMalformedHistoricalBugReturnsBlockedNotFailed() throws Exception {
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "analyze";
+      command.flowId = "bug-cli-bad-history";
+      command.workflowKind = "bug";
+      command.triggerOrigin = "user_supplied";
+      command.analysisInputFile = writeBugInput(Map.of("historical_bugs", List.of(Map.of(
+         "symptomTags", List.of("超时"), "modules", List.of("支付")))));
+
+      assertEquals(TestFlowCommand.EXIT_BLOCKED, command.run());
+      Map<String, Object> error = json(out);
+      assertEquals("ANALYSIS_BLOCKED", error.get("code"));
+      assertEquals("bug-cli-bad-history", error.get("flowId"));
+      assertTrue(error.get("blockers").toString()
+         .contains("analysis.bug.historicalBugs"));
+      assertEquals(io.karatelabs.ext.testflow.core.TestFlowState.BLOCKED,
+         new io.karatelabs.ext.testflow.core.FlowStore(
+            Workspace.open(root, "bug-cli-bad-history")).load().state());
+      assertFalse(hasAnalysisReport("bug-cli-bad-history"));
+   }
+
+   @Test
+   public void analyzeBugWithBlankEvidenceGapReturnsBlockedNotFailed() throws Exception {
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "analyze";
+      command.flowId = "bug-cli-bad-gap";
+      command.workflowKind = "bug";
+      command.triggerOrigin = "user_supplied";
+      command.analysisInputFile = writeBugInput(Map.of("evidence_gaps", List.of("")));
+
+      assertEquals(TestFlowCommand.EXIT_BLOCKED, command.run());
+      Map<String, Object> error = json(out);
+      assertEquals("ANALYSIS_BLOCKED", error.get("code"));
+      assertTrue(error.get("blockers").toString().contains("analysis.bug.evidenceGaps"));
+      assertFalse(hasAnalysisReport("bug-cli-bad-gap"));
+   }
+
+   private String writeBugInput() throws Exception {
+      return writeBugInput(Map.of());
+   }
+
+   private String writeBugInput(Map<String, Object> overrides) throws Exception {
+      Map<String, Object> inputs = new LinkedHashMap<>();
+      inputs.put("workflowVersion", "1.0");
+      inputs.put("title", "支付回调失败");
+      inputs.put("environment", "staging");
+      inputs.put("version", "2.1.0");
+      inputs.put("reproduction_steps", List.of("1. 创建订单"));
+      inputs.put("actual_result", "回调返回 500");
+      inputs.put("expected_result", "回调返回 200");
+      inputs.put("historical_bugs", List.of());
+      inputs.put("evidenceRefs", List.of());
+      inputs.put("libraryMatches", List.of());
+      inputs.putAll(overrides);
+      Path input = root.resolve("bug-input-" + System.nanoTime() + ".json");
+      Files.writeString(input, Json.of(inputs).toStringPretty(), StandardCharsets.UTF_8);
+      return input.toString();
+   }
+
    private String writeAnalysisInput() throws Exception {
       return writeAnalysisInput("staging");
    }

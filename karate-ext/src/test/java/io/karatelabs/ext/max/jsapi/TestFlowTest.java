@@ -170,6 +170,119 @@ public class TestFlowTest {
    }
 
    @Test
+   public void analyzeBugReturnsTypedProjectionWithoutAllocatingABugId() throws Exception {
+      Path root = temp.newFolder("bug-analysis").toPath();
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
+
+      Map<String, Object> analyzed = asMap(analyze.call(null, Map.of(
+         "flowId", "bug-api",
+         "workflowKind", "bug",
+         "triggerOrigin", "user_supplied",
+         "inputs", Map.of(
+            "workflowVersion", "1.0",
+            "title", "支付回调失败",
+            "environment", "staging",
+            "version", "2.1.0",
+            "reproduction_steps", List.of("1. 创建订单"),
+            "actual_result", "回调返回 500",
+            "expected_result", "回调返回 200",
+            "historical_bugs", List.of(),
+            "evidenceRefs", List.of(),
+            "libraryMatches", List.of()))));
+
+      assertEquals("bug", analyzed.get("workflow"));
+      assertNull(analyzed.get("bugId"));
+      assertNull(analyzed.get("regression"));
+      assertNull(analyzed.get("log"));
+      assertNull(analyzed.get("businessTestVerdict"));
+      Map<?, ?> bug = asMap(analyzed.get("bug"));
+      assertEquals("bug-analysis-report", bug.get("reportKind"));
+      assertEquals("UNTRIAGED", bug.get("severity"));
+      assertEquals("UNTRIAGED", bug.get("priority"));
+   }
+
+   @Test
+   public void analyzeBugMissingEnvironmentReturnsThePartialReportInsteadOfBlocking()
+      throws Exception {
+      Path root = temp.newFolder("bug-analysis-missing-env").toPath();
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
+
+      Map<String, Object> analyzed = asMap(analyze.call(null, Map.of(
+         "flowId", "bug-api-missing-env",
+         "workflowKind", "bug",
+         "triggerOrigin", "user_supplied",
+         "inputs", Map.of(
+            "workflowVersion", "1.0",
+            "title", "支付回调失败",
+            "version", "2.1.0",
+            "reproduction_steps", List.of("1. 创建订单"),
+            "actual_result", "回调返回 500",
+            "expected_result", "回调返回 200",
+            "historical_bugs", List.of(),
+            "evidenceRefs", List.of(),
+            "libraryMatches", List.of()))));
+
+      assertEquals("bug-api-missing-env", analyzed.get("flowId"));
+      assertNull(analyzed.get("code"));
+      Map<?, ?> bug = asMap(analyzed.get("bug"));
+      assertEquals("bug-analysis-incomplete", bug.get("reportKind"));
+      assertNull(analyzed.get("bugId"));
+   }
+
+   @Test
+   public void analyzeBugWithMalformedOptionalInputReturnsBlockedNotFailed() throws Exception {
+      Path root = temp.newFolder("bug-analysis-malformed").toPath();
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
+
+      Map<String, Object> missingId = new LinkedHashMap<>();
+      missingId.put("symptomTags", List.of("超时"));
+      missingId.put("modules", List.of("支付"));
+      Map<String, Object> malformedHistory = asMap(analyze.call(null, Map.of(
+         "flowId", "bug-api-bad-history",
+         "workflowKind", "bug",
+         "triggerOrigin", "user_supplied",
+         "inputs", bugInputs(Map.of("historical_bugs", List.of(missingId))))));
+      assertEquals("ANALYSIS_BLOCKED", malformedHistory.get("code"));
+      assertEquals(409, ((Number) malformedHistory.get("status")).intValue());
+      assertTrue(malformedHistory.get("blockers").toString()
+         .contains("analysis.bug.historicalBugs"));
+
+      Map<String, Object> badRisk = new LinkedHashMap<>();
+      badRisk.put("bugId", "H-1");
+      badRisk.put("title", "x");
+      badRisk.put("symptomTags", List.of("超时"));
+      badRisk.put("modules", List.of("支付"));
+      badRisk.put("risk", "critical");
+      Map<String, Object> malformedRisk = asMap(analyze.call(null, Map.of(
+         "flowId", "bug-api-bad-risk",
+         "workflowKind", "bug",
+         "triggerOrigin", "user_supplied",
+         "inputs", bugInputs(Map.of("historical_bugs", List.of(badRisk))))));
+      assertEquals("ANALYSIS_BLOCKED", malformedRisk.get("code"));
+      assertTrue(malformedRisk.get("blockers").toString()
+         .contains("analysis.bug.historicalRisk"));
+   }
+
+   private static Map<String, Object> bugInputs(Map<String, Object> overrides) {
+      Map<String, Object> inputs = new LinkedHashMap<>();
+      inputs.put("workflowVersion", "1.0");
+      inputs.put("title", "支付回调失败");
+      inputs.put("environment", "staging");
+      inputs.put("version", "2.1.0");
+      inputs.put("reproduction_steps", List.of("1. 创建订单"));
+      inputs.put("actual_result", "回调返回 500");
+      inputs.put("expected_result", "回调返回 200");
+      inputs.put("historical_bugs", List.of());
+      inputs.put("evidenceRefs", List.of());
+      inputs.put("libraryMatches", List.of());
+      inputs.putAll(overrides);
+      return inputs;
+   }
+
+   @Test
    public void analyzeAndReviewUseTheSameServiceWithoutStageBindings() throws Exception {
       Path root = temp.newFolder("analysis").toPath();
       TestFlow api = new TestFlow(TestFlowService.at(root));

@@ -49,6 +49,7 @@ public final class BugAnalysisFixtures {
    public static final String MEDIUM_BUG = "HIST-MEDIUM-001";
    public static final String LOW_BUG = "HIST-LOW-001";
    public static final String NO_MATCH_BUG = "HIST-NONE-001";
+   public static final String HISTORICAL_BUG_PREFIXED_ID = "BUG-HIST-001";
    public static final String ROOT_CAUSE_HYPOTHESIS = "数据库连接池耗尽";
    public static final String TITLE = "支付回调返回 500 且订单状态未更新";
    public static final String ACTUAL = "回调返回 500 INTERNAL_ERROR，订单仍为待支付";
@@ -132,12 +133,78 @@ public final class BugAnalysisFixtures {
          List.of(), List.of(), "user_supplied", null, List.of());
    }
 
-   /** External input whose inert text looks formal; it must never allocate a Bug or run ref. */
+   /** Complete required inputs but the environment is missing. */
+   public static BugAnalysisInput missingEnvironmentInput() {
+      return new BugAnalysisInput("bug-analysis-missing-env", TITLE, null, "2.1.0",
+         List.of("1. 创建订单"), ACTUAL, EXPECTED, null, List.of(), List.of("超时"),
+         List.of("支付"), null, null, null, null, null, List.of(), List.of(),
+         "user_supplied", null, List.of());
+   }
+
+   /** Complete required inputs but the version/build is missing. */
+   public static BugAnalysisInput missingVersionInput() {
+      return new BugAnalysisInput("bug-analysis-missing-version", TITLE, "staging", null,
+         List.of("1. 创建订单"), ACTUAL, EXPECTED, null, List.of(), List.of("超时"),
+         List.of("支付"), null, null, null, null, null, List.of(), List.of(),
+         "user_supplied", null, List.of());
+   }
+
+   /** Complete required inputs but both environment and version/build are missing. */
+   public static BugAnalysisInput missingEnvironmentAndVersionInput() {
+      return new BugAnalysisInput("bug-analysis-missing-target", TITLE, null, null,
+         List.of("1. 创建订单"), ACTUAL, EXPECTED, null, List.of(), List.of("超时"),
+         List.of("支付"), null, null, null, null, null, List.of(), List.of(),
+         "user_supplied", null, List.of());
+   }
+
+   /** Compatible paraphrase: non-verbatim wording, but not an explicit contradiction. */
+   public static BugAnalysisInput paraphraseBusinessExpectationInput() {
+      return new BugAnalysisInput("bug-analysis-paraphrase", TITLE, "staging", "2.1.0",
+         List.of("1. 创建订单", "2. 触发支付回调"), ACTUAL, EXPECTED,
+         "支付回调应返回 200 并更新订单状态为已支付", List.of(), List.of("超时"),
+         List.of("支付"), null, null, null, null, null, List.of(), List.of(),
+         "user_supplied", null, List.of());
+   }
+
+   /** Explicit caller-declared contradiction. */
+   public static BugAnalysisInput flaggedContradictionInput() {
+      return new BugAnalysisInput("bug-analysis-flagged-contradiction", TITLE, "staging",
+         "2.1.0", List.of("1. 创建订单", "2. 触发支付回调"), ACTUAL, EXPECTED,
+         "支付回调应返回 200 并更新订单状态为已支付", List.of(), List.of("超时"),
+         List.of("支付"), null, null, null, null, null, List.of(), List.of(),
+         "user_supplied", null, List.of(), true);
+   }
+
+   /** Explicit negation/opposing outcome: a real contradiction. */
+   public static BugAnalysisInput negationContradictionInput() {
+      return new BugAnalysisInput("bug-analysis-negation-contradiction", TITLE, "staging",
+         "2.1.0", List.of("1. 创建订单", "2. 触发支付回调"), ACTUAL, EXPECTED,
+         "支付回调不应返回 200，订单状态也不应更新为已支付", List.of(), List.of("超时"),
+         List.of("支付"), null, null, null, null, null, List.of(), List.of(),
+         "user_supplied", null, List.of());
+   }
+
+   /** Complete formal input whose auxiliary text contains hostile HTML. */
+   public static BugAnalysisInput completeFormalInputWithHostileAuxiliary() {
+      return new BugAnalysisInput("bug-analysis-formal-hostile", TITLE, "staging", "2.1.0",
+         List.of("1. 创建订单", "2. 触发支付回调"), ACTUAL, EXPECTED, null,
+         List.of("<script>alert(1)</script>"), List.of("超时", "500"),
+         List.of("<b>支付</b>", "订单"),
+         "2026-11-11T10:00:00Z ERROR payment-service traceId=" + TRACE_ID
+            + " java.sql.SQLException: Lock wait timeout exceeded",
+         null, null, TRACE_ID, LOG_SIGNATURE, List.of(), historicalBugs(),
+         "formal_run", DesignFixtures.FLOW_ID + ":" + FORMAL_FAILURE_REF_SUFFIX, List.of());
+   }
+
+   /** A historical library reference whose id happens to start with BUG- (not an allocation). */
    public static BugAnalysisInput formalLookingExternalInput() {
+      List<HistoricalBug> history = new ArrayList<>(historicalBugs());
+      history.add(new HistoricalBug(HISTORICAL_BUG_PREFIXED_ID, "历史库 Bug 引用",
+         List.of("超时"), List.of("支付"), "lock wait timeout", "历史库根因假设", "historical-high"));
       return new BugAnalysisInput("bug-analysis-formal-looking", TITLE, "staging", "2.1.0",
          List.of("1. 创建订单", "2. 触发支付回调"), ACTUAL, EXPECTED, null,
          List.of("复制自一份 formal_run 分析文本"), List.of("超时", "500"),
-         List.of("支付", "订单"), null, null, null, null, null, List.of(), historicalBugs(),
+         List.of("支付", "订单"), null, null, null, null, null, List.of(), history,
          "user_supplied", null,
          List.of(evidence("formal-looking", "user_supplied")));
    }
@@ -162,13 +229,13 @@ public final class BugAnalysisFixtures {
    public static List<HistoricalBug> historicalBugs() {
       return List.of(
          new HistoricalBug(HIGH_BUG, "支付回调锁等待超时", List.of("超时", "500"),
-            List.of("支付", "订单"), LOG_SIGNATURE, ROOT_CAUSE_HYPOTHESIS, "P1"),
+            List.of("支付", "订单"), LOG_SIGNATURE, ROOT_CAUSE_HYPOTHESIS, "historical-high"),
          new HistoricalBug(MEDIUM_BUG, "订单状态更新延迟", List.of("超时", "状态更新延迟"),
-            List.of("订单"), "order status mismatch", "订单状态机并发冲突", "P0"),
+            List.of("订单"), "order status mismatch", "订单状态机并发冲突", "historical-critical"),
          new HistoricalBug(LOW_BUG, "订单页面样式回归", List.of("样式", "文案"),
-            List.of("订单"), "css mismatch", "样式回归", "P3"),
+            List.of("订单"), "css mismatch", "样式回归", "historical-low"),
          new HistoricalBug(NO_MATCH_BUG, "登录 token 过期", List.of("登录"),
-            List.of("用户"), "auth failed", "token 过期", "P2"));
+            List.of("用户"), "auth failed", "token 过期", "historical-medium"));
    }
 
    public static BugObservation current() {
@@ -217,7 +284,7 @@ public final class BugAnalysisFixtures {
          List.of(), List.of("DELETE FROM orders"),
          List.of(new BugAnalysisProjection.HistoricalMatch(HIGH_BUG, "历史 Bug",
             "high", List.of("超时"), List.of("支付"), true, ROOT_CAUSE_HYPOTHESIS,
-            "hypothesis", "P1")),
+            "hypothesis", "historical-high")),
          new BugAnalysisProjection.RegressionScope(List.of(), List.of(), List.of()),
          "P1", "按 P1 处理", List.of(), List.of(), ROOT_CAUSE_HYPOTHESIS,
          "P1", "P1", List.of(new BugAnalysisProjection.HumanReviewItem("复核", true)),

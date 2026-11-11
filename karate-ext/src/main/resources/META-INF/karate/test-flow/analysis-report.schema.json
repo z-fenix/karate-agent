@@ -47,6 +47,31 @@
         "required": ["envelope"]
       },
       "then": { "required": ["bug"] }
+    },
+    {
+      "if": {
+        "properties": {
+          "envelope": {
+            "properties": { "workflow": { "const": "bug" } },
+            "required": ["workflow"]
+          },
+          "bug": {
+            "properties": { "reportKind": { "const": "bug-analysis-report" } },
+            "required": ["reportKind"]
+          }
+        },
+        "required": ["envelope", "bug"]
+      },
+      "then": {
+        "properties": {
+          "envelope": {
+            "properties": {
+              "environment": { "type": "string", "minLength": 1 },
+              "version": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
     }
   ],
   "$defs": {
@@ -66,8 +91,8 @@
           "uniqueItems": true,
           "items": { "type": "string", "minLength": 1 }
         },
-        "environment": { "type": "string", "minLength": 1 },
-        "version": { "type": "string", "minLength": 1 },
+        "environment": { "type": ["string", "null"], "minLength": 1 },
+        "version": { "type": ["string", "null"], "minLength": 1 },
         "triggerOrigin": { "enum": ["formal_run", "user_supplied"] },
         "evidenceRefs": {
           "type": "array",
@@ -113,6 +138,20 @@
         "workflow", "workflowVersion", "requirementApprovalRef", "testApprovalRef",
         "runId", "caseIds", "environment", "version", "triggerOrigin", "evidenceRefs",
         "verificationStatus", "libraryMatches", "reviewStatus", "reviewerRef"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "workflow": { "not": { "const": "bug" } } },
+            "required": ["workflow"]
+          },
+          "then": {
+            "properties": {
+              "environment": { "type": "string", "minLength": 1 },
+              "version": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
       ]
     },
     "regression": {
@@ -421,7 +460,8 @@
               "historicalRootCauseHypothesisOrigin": { "const": "hypothesis" },
               "historicalRisk": {
                 "anyOf": [
-                  { "enum": ["P0", "P1", "P2", "P3"] },
+                  { "enum": ["historical-critical", "historical-high", "historical-medium",
+                    "historical-low", "unknown"] },
                   { "type": "null" }
                 ]
               }

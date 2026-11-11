@@ -56,6 +56,7 @@ public class BugAnalysisWorkflowTest {
 
    @Test
    public void completeExternalBugAnalysisDoesNotAllocateBugId() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
       AnalysisReport report = BugAnalysisFixtures.workflow()
          .analyze(BugAnalysisFixtures.completeExternalInput());
 
@@ -325,15 +326,240 @@ public class BugAnalysisWorkflowTest {
    @Test
    public void completeExternalAnalysisWithFormalLookingTextStillWritesNoBugsFile()
       throws Exception {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
       AnalysisReport report = BugAnalysisFixtures.workflow()
          .analyze(BugAnalysisFixtures.formalLookingExternalInput());
 
       assertEquals("user_supplied", report.envelope().triggerOrigin());
       assertNull(report.envelope().runId());
       assertNull(report.bugId());
+      assertTrue("a historical library reference may start with BUG- but is not an allocation",
+         report.bug().historicalBugs().stream()
+            .anyMatch(match -> BugAnalysisFixtures.HISTORICAL_BUG_PREFIXED_ID
+               .equals(match.bugId())));
       assertTrue(Files.notExists(BugAnalysisFixtures.analysisWorkspace(report)
          .resolve("bugs/bugs.json")));
-      assertFalse(BugAnalysisFixtures.reportJson(report).contains("BUG-"));
+      assertTrue(Files.notExists(projectRoot
+         .resolve("test-flows/" + AnalysisFixtures.MAIN_FLOW_ID + "/bugs/bugs.json")));
+   }
+
+   @Test
+   public void missingEnvironmentStillPersistsIncompleteReportWithFactsAndClarifications()
+      throws Exception {
+      assertPartialTargetReport(BugAnalysisFixtures.missingEnvironmentInput(),
+         "bug-analysis-missing-env", "environment");
+   }
+
+   @Test
+   public void missingVersionStillPersistsIncompleteReportWithFactsAndClarifications()
+      throws Exception {
+      assertPartialTargetReport(BugAnalysisFixtures.missingVersionInput(),
+         "bug-analysis-missing-version", "version");
+   }
+
+   @Test
+   public void missingEnvironmentAndVersionTogetherStillPersistIncompleteReport()
+      throws Exception {
+      AnalysisReport report = assertPartialTargetReport(
+         BugAnalysisFixtures.missingEnvironmentAndVersionInput(),
+         "bug-analysis-missing-target", "environment");
+      assertTrue(report.bug().missingInputs().contains("version"));
+   }
+
+   private AnalysisReport assertPartialTargetReport(BugAnalysisInput input, String flowId,
+                                                     String missing) throws Exception {
+      AnalysisReport report = BugAnalysisFixtures.workflow().analyze(input);
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+
+      assertEquals(TestFlowState.REPORTING, new FlowStore(workspace).load().state());
+      assertTrue(Files.isRegularFile(workspace.resolve(report.jsonPath())));
+      assertTrue(Files.isRegularFile(workspace.resolve(report.markdownPath())));
+      assertEquals("bug-analysis-incomplete", report.bug().reportKind());
+      assertFalse(report.hasTenRequiredSections());
+      assertFalse(report.bug().requiredInputsPresent());
+      assertTrue(report.bug().missingInputs().contains(missing));
+      assertFalse(report.bug().observedFacts().isEmpty());
+      assertFalse(report.bug().clarificationItems().isEmpty());
+      assertNull(report.bugId());
+      if (missing.equals("environment")) {
+         assertNull(report.envelope().environment());
+         // Version may be present or absent depending on the fixture.
+         assertTrue(report.envelope().version() == null
+            || !report.envelope().version().isBlank());
+      }
+      if (missing.equals("version")) {
+         assertEquals("staging", report.envelope().environment());
+         assertNull(report.envelope().version());
+      }
+      for (String section : BugAnalysisProjection.SECTIONS) {
+         assertFalse("an incomplete target report must not contain " + section,
+            report.markdown().contains(section));
+      }
+      assertTrue(Files.notExists(workspace.resolve("bugs/bugs.json")));
+      assertNull(report.bug().releaseDecision());
+      return report;
+   }
+
+   @Test
+   public void completeBugReportStillRequiresNonblankTargetFields() {
+      AnalysisReport report = BugAnalysisFixtures.workflow()
+         .analyze(BugAnalysisFixtures.completeExternalInput());
+      Map<String, Object> document = new LinkedHashMap<>(
+         BugAnalysisFixtures.reportDocument(report));
+      Map<String, Object> envelope = new LinkedHashMap<>(
+         (Map<String, Object>) document.get("envelope"));
+      envelope.put("environment", null);
+      envelope.put("version", null);
+      document.put("envelope", envelope);
+
+      assertThrows(IllegalStateException.class,
+         () -> AnalysisReport.validateDocument(document));
+   }
+
+   @Test
+   public void nonBugWorkflowsStillRequireNonblankTargetFields() {
+      Map<String, Object> inputs = BugAnalysisFixtures.baseInputs();
+      inputs.remove("environment");
+      AnalysisRequest request = new AnalysisRequest("sql-missing-target", AnalysisKind.SQL,
+         inputs, "user_supplied", null);
+
+      AnalysisBlockedException blocked = assertThrows(AnalysisBlockedException.class,
+         () -> AnalysisFixtures.analyses().analyze(request));
+      assertTrue(blocked.blockers().toString(),
+         blocked.blockers().stream().anyMatch(code -> code.contains("analysis.environment.missing")));
+   }
+
+   @Test
+   public void compatibleParaphraseBusinessExpectationStaysCompleteWithSupportingNote() {
+      AnalysisReport report = BugAnalysisFixtures.workflow()
+         .analyze(BugAnalysisFixtures.paraphraseBusinessExpectationInput());
+
+      assertTrue(report.hasTenRequiredSections());
+      assertEquals("bug-analysis-report", report.bug().reportKind());
+      assertTrue(report.bug().requiredInputsPresent());
+      assertTrue(report.bug().missingInputs().isEmpty());
+      assertTrue(report.bug().clarificationItems().stream()
+         .anyMatch(item -> item.contains("表述不同") || item.contains("已按兼容")));
+      assertNull(report.bugId());
+   }
+
+   @Test
+   public void explicitContradictionFlagDowngradesToIncompleteButKeepsRequiredInputsPresent() {
+      AnalysisReport report = BugAnalysisFixtures.workflow()
+         .analyze(BugAnalysisFixtures.flaggedContradictionInput());
+
+      assertFalse(report.hasTenRequiredSections());
+      assertEquals("bug-analysis-incomplete", report.bug().reportKind());
+      assertTrue("required inputs are present; only the expectation is contradictory",
+         report.bug().requiredInputsPresent());
+      assertTrue(report.bug().missingInputs().isEmpty());
+      assertTrue(report.bug().clarificationItems().stream()
+         .anyMatch(item -> item.contains("矛盾") && item.contains("澄清")));
+      assertNull(report.bugId());
+   }
+
+   @Test
+   public void explicitNegationContradictionDowngradesToIncomplete() {
+      AnalysisReport report = BugAnalysisFixtures.workflow()
+         .analyze(BugAnalysisFixtures.negationContradictionInput());
+
+      assertFalse(report.hasTenRequiredSections());
+      assertEquals("bug-analysis-incomplete", report.bug().reportKind());
+      assertTrue(report.bug().requiredInputsPresent());
+      assertTrue(report.bug().clarificationItems().stream()
+         .anyMatch(item -> item.contains("矛盾")));
+   }
+
+   @Test
+   public void historicalRiskVocabularyStaysDistinctFromCurrentRisk() {
+      AnalysisReport report = BugAnalysisFixtures.workflow()
+         .analyze(BugAnalysisFixtures.completeExternalInput());
+
+      assertEquals("P1", report.bug().riskLevel());
+      assertFalse(report.bug().historicalBugs().isEmpty());
+      for (BugAnalysisProjection.HistoricalMatch match : report.bug().historicalBugs()) {
+         assertTrue("historical risk must use its own vocabulary: " + match.historicalRisk(),
+            BugAnalysisInput.HISTORICAL_RISKS.contains(match.historicalRisk()));
+         assertFalse("historical risk must not be the current risk vocabulary",
+            BugAnalysisProjection.RISKS.contains(match.historicalRisk()));
+      }
+   }
+
+   @Test
+   public void malformedHistoricalBugWithoutIdUsesTheTypedBlockedContract() throws Exception {
+      Map<String, Object> inputs = BugAnalysisFixtures.baseInputs();
+      inputs.put("historical_bugs", List.of(Map.of(
+         "symptomTags", List.of("超时"), "modules", List.of("支付"))));
+      assertTypedBlocked("bug-malformed-history", inputs, "analysis.bug.historicalBugs");
+   }
+
+   @Test
+   public void blankEvidenceGapUsesTheTypedBlockedContract() throws Exception {
+      Map<String, Object> inputs = BugAnalysisFixtures.baseInputs();
+      inputs.put("evidence_gaps", List.of(""));
+      assertTypedBlocked("bug-blank-gap", inputs, "analysis.bug.evidenceGaps");
+   }
+
+   @Test
+   public void outOfVocabularyHistoricalRiskUsesTheTypedBlockedContract() throws Exception {
+      Map<String, Object> inputs = BugAnalysisFixtures.baseInputs();
+      inputs.put("historical_bugs", List.of(Map.of(
+         "bugId", "H-1", "title", "historical", "symptomTags", List.of("超时"),
+         "modules", List.of("支付"), "risk", "critical")));
+      assertTypedBlocked("bug-bad-history-risk", inputs, "analysis.bug.historicalRisk");
+   }
+
+   @Test
+   public void wrongTypedHistoricalBugsUsesTheTypedBlockedContract() throws Exception {
+      Map<String, Object> inputs = BugAnalysisFixtures.baseInputs();
+      inputs.put("historical_bugs", "not-an-array");
+      assertTypedBlocked("bug-bad-history-type", inputs, "analysis.bug.historicalBugs");
+   }
+
+   private void assertTypedBlocked(String flowId, Map<String, Object> inputs, String code)
+      throws Exception {
+      AnalysisRequest request = new AnalysisRequest(flowId, AnalysisKind.BUG, inputs,
+         "user_supplied", null);
+
+      AnalysisBlockedException blocked = assertThrows(AnalysisBlockedException.class,
+         () -> AnalysisFixtures.analyses().analyze(request));
+
+      assertEquals(flowId, blocked.flowId());
+      assertTrue(blocked.blockers().toString(),
+         blocked.blockers().stream().anyMatch(value -> value.contains(code)));
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      assertEquals(TestFlowState.BLOCKED, new FlowStore(workspace).load().state());
+      assertFalse("malformed optional input must not write a report", hasReport(workspace));
+   }
+
+   @Test
+   public void formalBugMarkdownKeepsTenSectionNamesAndEscapesHostileAuxiliaryText()
+      throws Exception {
+      BugAnalysisFixtures.installFormalHandoff(projectRoot);
+
+      AnalysisReport report = BugAnalysisFixtures.workflow()
+         .analyze(BugAnalysisFixtures.completeFormalInputWithHostileAuxiliary());
+
+      assertNotNull(report.bugId());
+      Path source = BugAnalysisFixtures.formalSourceWorkspace().root();
+      String markdown = Files.readString(source.resolve("bugs/" + report.bugId() + ".md"),
+         StandardCharsets.UTF_8);
+      for (String heading : List.of("输入摘要", "问题现象", "影响模块", "日志排查建议",
+         "SQL 排查建议", "历史 Bug 关联", "回归范围（必测/建议测/抽测）", "风险等级",
+         "待验证假设", "人工复核点")) {
+         assertTrue("missing BUG-*.md auxiliary heading " + heading,
+            markdown.contains("### " + heading));
+      }
+      assertTrue(markdown, markdown.contains("必测："));
+      assertTrue(markdown, markdown.contains("建议测："));
+      assertTrue(markdown, markdown.contains("抽测："));
+      assertFalse("English bucket keys must not leak into BUG-*.md",
+         markdown.contains("mustTest"));
+      assertFalse("hostile HTML must be escaped in BUG-*.md",
+         markdown.contains("<script>"));
+      assertFalse(markdown.contains("<b>"));
+      assertTrue(markdown, markdown.contains("&lt;script&gt;"));
+      assertTrue(markdown, markdown.contains("&lt;b&gt;"));
    }
 
    private static boolean hasReport(Workspace workspace) {

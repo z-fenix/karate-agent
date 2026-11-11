@@ -18,8 +18,8 @@
       "uniqueItems": true,
       "items": { "type": "string", "minLength": 1 }
     },
-    "environment": { "type": "string", "minLength": 1 },
-    "version": { "type": "string", "minLength": 1 },
+    "environment": { "type": ["string", "null"], "minLength": 1 },
+    "version": { "type": ["string", "null"], "minLength": 1 },
     "triggerOrigin": {
       "enum": ["formal_run", "user_supplied"]
     },
@@ -71,6 +71,18 @@
     "verificationStatus", "libraryMatches", "reviewStatus", "reviewerRef"
   ],
   "allOf": [
+    {
+      "if": {
+        "properties": { "workflow": { "not": { "const": "bug" } } },
+        "required": ["workflow"]
+      },
+      "then": {
+        "properties": {
+          "environment": { "type": "string", "minLength": 1 },
+          "version": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     {
       "if": { "properties": { "triggerOrigin": { "const": "user_supplied" } } },
       "then": {
