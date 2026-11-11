@@ -294,6 +294,10 @@ public final class BugDraftService {
                issues.add(ValidationIssue.of("bug.assertion.not-approved",
                   "the Bug assertion is not in the approved unit mapping"));
             }
+            if (!unit.approvesPair(draft.scenarioStableId(), draft.assertionId())) {
+               issues.add(ValidationIssue.of("bug.assertion-scenario.not-approved",
+                  "the Bug assertion and scenario are not an exact approved pair"));
+            }
             if (!verifyArtifact(workspace, draft.scriptRef(), draft.sourceDigest())) {
                issues.add(ValidationIssue.of("bug.script.bytes",
                   "the saved script bytes do not match the approved source digest"));

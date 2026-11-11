@@ -6,6 +6,7 @@ import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.bug.BugDraft;
 import io.karatelabs.ext.testflow.bug.BugDraftService;
 import io.karatelabs.ext.testflow.bug.BugEvidence;
+import io.karatelabs.ext.testflow.bug.BugEvidenceGate;
 import io.karatelabs.ext.testflow.bug.BugFixtures;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
@@ -1658,6 +1659,82 @@ public class AutomationEvidenceIT {
    }
 
    @Test
+   public void readinessOwnershipCannotOmitAnAlternateEvidenceRun() throws Exception {
+      List<String> selected = new ArrayList<>(formalCaseIds().subList(0, 2));
+      selected.sort(String::compareTo);
+      approveSelected(selected);
+      installGreenFormalEvidence(selected);
+      String conventional = "runs/formal-it-2/testflow-run-evidence.json";
+      String alternate = "runs/formal-it-2/alternate-evidence.json";
+      byte[] evidenceBytes = Files.readAllBytes(workspace.resolve(conventional));
+      workspace.replaceAtomic(alternate, evidenceBytes);
+      Path linkPath = workspace.resolve("execution/formal/formal-it-2.json");
+      Map<String, Object> link = readObject(linkPath);
+      link.put("evidenceRef", alternate);
+      List<Map<String, Object>> artifacts = new ArrayList<>();
+      for (Object value : (List<?>) link.get("artifacts")) {
+         Map<String, Object> artifact = new LinkedHashMap<>((Map<String, Object>) value);
+         if (conventional.equals(artifact.get("path"))) {
+            artifact.put("path", alternate);
+         }
+         artifacts.add(artifact);
+      }
+      link.put("artifacts", artifacts);
+      workspace.replaceAtomic("execution/formal/formal-it-2.json",
+         (io.karatelabs.common.Json.of(link).toStringPretty() + "\n")
+            .getBytes(StandardCharsets.UTF_8));
+      writeOwnedCoverageProjection(List.of("formal-it-1", "formal-it-2"),
+         List.of("formal-it-1"), FLOW_ID, null);
+
+      TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
+      assertEquals("INCOMPLETE", result.testVerdict());
+      assertTrue(result.integrityIssues().toString().contains("integrity.coverage.unverified"));
+      assertEquals("NOT_EVALUATED", MAPPER.readTree(workspace.resolve("reports/test-report.json"))
+         .get("sections").get("7-coverage").get("readiness").asText());
+   }
+
+   @Test
+   public void trustedBugCreationRejectsAnApprovedButWrongAssertionScenarioPair() throws Exception {
+      String caseId = formalCaseIds().get(0);
+      String runId = "bug-wrong-pair-run";
+      approveSelected(List.of(caseId));
+      installPairRun(caseId, runId, true);
+      String evidenceRef = "runs/" + runId + "/testflow-run-evidence.json";
+      byte[] evidenceBytes = Files.readAllBytes(workspace.resolve(evidenceRef));
+      RunEvidence evidence = MAPPER.readValue(evidenceBytes, RunEvidence.class);
+      CanonicalCase approved = canonicalCase(caseId);
+      String scriptRef = "automation/features/" + caseId + ".feature";
+      AutomationManifest manifest = new AutomationManifest(caseId, evidence.approvedCaseDigest(),
+         scriptRef, List.of(caseId + "-S1", caseId + "-S2"),
+         approved.metadataStrings("requirementCriteria"), List.of(caseId + "-A1", caseId + "-A2"),
+         evidence.sourceDigest(), AutomationManifest.IMPLEMENTED,
+         AutomationManifest.VALIDATED_PRODUCT_RED, evidenceRef, List.of(), List.of(),
+         AutomationManifest.RunProjection.empty());
+      FailureAnalysis diagnosis = new FailureDiagnosisService().diagnose(new DiagnosisRequest(caseId,
+         DiagnosisRequest.PHASE_FORMAL, runId, evidence, DiagnosisRequest.VERDICT_SUT_BUG,
+         List.of("assertion-failure"), new DiagnosisRequest.Corroboration("expected-value",
+            "actual-value", caseId + "-A1", manifest.assertionIds(), true, true, false, false,
+            false, false, false, false), List.of(evidenceRef)));
+      String sha = Sha256.a(evidenceBytes);
+      List<BugEvidence.Evidence> required = List.of(
+         new BugEvidence.Evidence("EV-EXPECTED", "approved-expectation", "formal_run", runId,
+            evidenceRef, sha, "application/json", "approved expected"),
+         new BugEvidence.Evidence("EV-ACTUAL", "real-actual", "formal_run", runId, evidenceRef,
+            sha, "application/json", "real actual"),
+         new BugEvidence.Evidence("EV-ASSERTION", "failed-assertion", "formal_run", runId,
+            evidenceRef, sha, "application/json", "failed assertion"),
+         new BugEvidence.Evidence("EV-RUN", "terminal-run", "formal_run", runId, evidenceRef,
+            sha, "application/json", "terminal run"));
+      BugEvidence bugEvidence = new BugEvidence(BugEvidence.SCHEMA, approved, manifest, evidence,
+         diagnosis, required, BugEvidence.AuxiliaryView.empty(), "2026-11-10T00:00:00Z",
+         "2026-11-10T00:00:00Z", List.of(), List.of(), scriptRef);
+
+      List<String> gateCodes = BugEvidenceGate.codes(new BugEvidenceGate().validate(bugEvidence));
+      assertTrue(gateCodes.toString(), gateCodes.contains("assertion-scenario.not-approved"));
+      assertTrue(new BugDraftService().createTrusted(workspace, bugEvidence).isEmpty());
+   }
+
+   @Test
    public void unproducedReadinessFallbackIsNotImported() throws Exception {
       String caseId = formalCaseIds().get(0);
       approveSelected(List.of(caseId));
@@ -2093,12 +2170,19 @@ public class AutomationEvidenceIT {
 
    private void writeOwnedCoverageProjection(List<String> runIds, String ownershipFlowId,
                                               String digestOverride) throws Exception {
+      writeOwnedCoverageProjection(runIds, runIds, ownershipFlowId, digestOverride);
+   }
+
+   private void writeOwnedCoverageProjection(List<String> projectionRunIds,
+                                              List<String> ownershipRunIds,
+                                              String ownershipFlowId,
+                                              String digestOverride) throws Exception {
       Map<String, Object> coverage = new LinkedHashMap<>();
       coverage.put("flowId", FLOW_ID);
       coverage.put("nodes", List.of());
       coverage.put("edges", List.of());
       List<Map<String, Object>> executions = new ArrayList<>();
-      for (String runId : runIds) {
+      for (String runId : projectionRunIds) {
          executions.add(Map.of("id", "test:" + runId, "runId", runId,
             "lifecycle", "completed"));
       }
@@ -2109,7 +2193,7 @@ public class AutomationEvidenceIT {
       ApprovalRecord approval = service.approvals().casesApproval(FLOW_ID);
       ApprovalRecord requirements = service.approvals().requirementsApproval(FLOW_ID);
       List<Map<String, Object>> runs = new ArrayList<>();
-      for (String runId : runIds) {
+      for (String runId : ownershipRunIds) {
          Path evidencePath = workspace.resolve(
             "runs/" + runId + "/testflow-run-evidence.json");
          String digest = Files.isRegularFile(evidencePath)

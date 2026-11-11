@@ -227,6 +227,13 @@ public final class BugEvidenceGate {
          add(issues, "scenario.not-approved",
             "the failed scenario is not in the approved stable scenario mapping");
       }
+      boolean exactPair = evidence.formalRun().selectedUnits().stream().anyMatch(unit ->
+         unit.selected() && unit.scenarioStableId().equals(outcome.scenarioStableId())
+            && unit.assertionIds().contains(outcome.assertionId()));
+      if (!exactPair) {
+         add(issues, "assertion-scenario.not-approved",
+            "the failed assertion and scenario are not an exact approved pair");
+      }
       if (outcome.expected().isBlank() || outcome.actual().isBlank()) {
          add(issues, "expected-actual.missing",
             "approved expected and real actual evidence are required");

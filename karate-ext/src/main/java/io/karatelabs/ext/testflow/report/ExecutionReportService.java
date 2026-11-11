@@ -476,8 +476,8 @@ public final class ExecutionReportService {
             invalidSources, issues, rejections);
          caseInputs.add(input);
       }
-      ReportRequest.FlowSummary summary = flowSummary(workspace, canonical, caseInputs, issues,
-         approval, approvals.requirementsApproval(workspace.flowId()));
+      ReportRequest.FlowSummary summary = flowSummary(workspace, canonical, caseInputs, links,
+         issues, approval, approvals.requirementsApproval(workspace.flowId()));
       return new ReportRequest(workspace.flowId(), workspace, outputDir, caseInputs,
          new ArrayList<>(bugs.values()), rejections, summary, repairs,
          readAnalyses(workspace, issues), issues);
@@ -643,8 +643,7 @@ public final class ExecutionReportService {
       List<String> countGaps = new ArrayList<>();
       countGaps.add("count.gap.steps");
       String bugId = "";
-      BugDraft exactBug = selectBug(bugs, approved.caseId(), link.runId(),
-         failedAssertionIds(evidence), issues);
+      BugDraft exactBug = selectBug(bugs, approved.caseId(), link.runId(), evidence, unit, issues);
       if (CaseExecutionResult.FAIL.equals(execution)) {
          if (exactBug != null) {
             bugId = exactBug.bugId();
@@ -738,30 +737,23 @@ public final class ExecutionReportService {
       return List.copyOf(values);
    }
 
-   private static List<String> failedAssertionIds(RunEvidence evidence) {
-      List<String> ids = new ArrayList<>();
-      for (RunEvidence.AssertionOutcome outcome : evidence.assertions()) {
-         if (outcome.actualAssertion()
-            && RunEvidence.STATUS_FAILED.equals(outcome.status())
-            && !ids.contains(outcome.assertionId())) {
-            ids.add(outcome.assertionId());
-         }
-      }
-      return List.copyOf(ids);
-   }
-
    private static BugDraft selectBug(List<BugDraft> bugs, String caseId, String runId,
-                                     List<String> failedAssertionIds, List<String> issues) {
+                                     RunEvidence evidence,
+                                     ApprovedEvidenceIndex.UnitExpectation unit,
+                                     List<String> issues) {
       List<BugDraft> candidates = new ArrayList<>();
       for (BugDraft bug : bugs) {
-         if (!bug.caseId().equals(caseId) || !bug.runId().equals(runId)) {
+         if (!bug.caseId().equals(caseId) || !bug.runId().equals(runId) || unit == null
+            || !unit.approvesPair(bug.scenarioStableId(), bug.assertionId())) {
             continue;
          }
-         if (!failedAssertionIds.isEmpty()
-            && !failedAssertionIds.contains(bug.assertionId())) {
-            continue;
+         boolean exactFailedPair = evidence.assertions().stream().anyMatch(outcome ->
+            outcome.actualAssertion() && RunEvidence.STATUS_FAILED.equals(outcome.status())
+               && outcome.scenarioStableId().equals(bug.scenarioStableId())
+               && outcome.assertionId().equals(bug.assertionId()));
+         if (exactFailedPair) {
+            candidates.add(bug);
          }
-         candidates.add(bug);
       }
       if (candidates.size() > 1) {
          issues.add("bug.exact-run.conflict:" + runId);
@@ -798,6 +790,7 @@ public final class ExecutionReportService {
    private ReportRequest.FlowSummary flowSummary(Workspace workspace,
                                                  List<CanonicalCase> canonical,
                                                  List<ReportRequest.CaseInput> cases,
+                                                 Map<String, LinkInfo> links,
                                                  List<String> issues,
                                                  ApprovalRecord approval,
                                                  ApprovalRecord requirements) {
@@ -836,20 +829,14 @@ public final class ExecutionReportService {
             Integer::sum);
       }
       Set<String> recordedRuns = new LinkedHashSet<>();
-      Map<String, String> runEvidenceDigests = new LinkedHashMap<>();
       for (ReportRequest.CaseInput value : cases) {
          String runId = value.execution().runId();
-         if (runId.isBlank()) {
-            continue;
-         }
-         recordedRuns.add(runId);
-         String evidencePath = "runs/" + runId + "/testflow-run-evidence.json";
-         for (ArtifactRef ref : value.evidenceRefs()) {
-            if (ref.path().equals(evidencePath)) {
-               runEvidenceDigests.put(runId, ref.sha256());
-            }
+         if (!runId.isBlank()) {
+            recordedRuns.add(runId);
          }
       }
+      Map<String, String> runEvidenceDigests = verifiedRunEvidenceDigests(workspace,
+         links.values());
       int mock = 0;
       int oracle = 0;
       int model = 0;
@@ -920,6 +907,49 @@ public final class ExecutionReportService {
             .filter(value -> "api".equals(value.approvedCase().metadataText("surface")))
             .count()), ruleCoverage, qualifiers, regressionScope, unselectedReasons,
          disclosures);
+   }
+
+   /** Digest the exact verified evidence receipt used by each case, never a conventional-path side
+    * copy or an unverified link claim. Missing/conflicting receipts cannot supply coverage READY. */
+   private static Map<String, String> verifiedRunEvidenceDigests(Workspace workspace,
+                                                                  Iterable<LinkInfo> links) {
+      Map<String, String> values = new LinkedHashMap<>();
+      Set<String> conflicts = new LinkedHashSet<>();
+      for (LinkInfo link : links) {
+         String runId = link.runId();
+         if (runId.isBlank() || link.evidence() == null || !link.inventoryTrusted()
+            || conflicts.contains(runId)) {
+            continue;
+         }
+         try {
+            Path path = workspace.resolve(link.evidenceRef());
+            if (!safeRegular(path)) {
+               continue;
+            }
+            byte[] bytes = Files.readAllBytes(path);
+            ArtifactRef receipt = null;
+            for (ArtifactRef artifact : link.artifacts()) {
+               if (artifact.path().equals(link.evidenceRef())) {
+                  receipt = artifact;
+                  break;
+               }
+            }
+            String digest = Sha256.a(bytes);
+            if (receipt == null || !receipt.sha256().equals(digest)
+               || receipt.size() != bytes.length) {
+               continue;
+            }
+            String previous = values.putIfAbsent(runId, digest);
+            if (previous != null && !previous.equals(digest)) {
+               values.remove(runId);
+               conflicts.add(runId);
+            }
+         } catch (IOException | RuntimeException e) {
+            values.remove(runId);
+            conflicts.add(runId);
+         }
+      }
+      return values;
    }
 
    private static void readAcceptance(Workspace workspace, ApprovalRecord requirements,
@@ -1096,13 +1126,15 @@ public final class ExecutionReportService {
             }
             String runId = string(run.get("runId"));
             String digest = string(run.get("evidenceSha256"));
-            if (runId.isBlank() || !digest.matches("[0-9a-f]{64}")) {
+            if (runId.isBlank() || !digest.matches("[0-9a-f]{64}")
+               || owned.putIfAbsent(runId, digest) != null) {
                return false;
             }
-            owned.put(runId, digest);
          }
       }
-      return owned.equals(runEvidenceDigests);
+      return owned.keySet().equals(recordedRunIds)
+         && runEvidenceDigests.keySet().equals(recordedRunIds)
+         && owned.equals(runEvidenceDigests);
    }
 
    private static List<CanonicalCase> readCanonical(Workspace workspace) {
