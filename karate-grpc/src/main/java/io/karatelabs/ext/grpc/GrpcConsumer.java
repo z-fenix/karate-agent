@@ -65,6 +65,7 @@ public class GrpcConsumer implements SimpleObject {
    private final List<Object> results = new ArrayList<>();
    private CompletableFuture<List<Object>> resultsFuture = new CompletableFuture<>();
    private volatile CompletableFuture<String> terminal = new CompletableFuture<>();
+   private long callDeadline;
    io.karatelabs.ext.common.NativeProtocolCapture.Handle capture;
    boolean capturedServerStreaming;
    final List<Map<String, Object>> exchanges = new ArrayList<>();
@@ -129,6 +130,8 @@ public class GrpcConsumer implements SimpleObject {
    CompletableFuture<String> beginGrpcCall() {
       this.lastStatus = null;
       terminal = new CompletableFuture<>();
+      // A captured finite call has one response-plus-terminal budget, starting with the call.
+      callDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout == null ? 5000 : timeout);
       return terminal;
    }
 
@@ -145,6 +148,8 @@ public class GrpcConsumer implements SimpleObject {
 
    public Void start() {
       if (capture != null) {
+         if (timeout == null) timeout = 5000L;
+         if (timeout <= 0) throw new SecurityException("captured gRPC requires a finite positive timeout");
          if (proto == null || (protoRoots != null && !protoRoots.isEmpty()) || filterFunction != null
             || clientCert != null || clientKey != null || trustCert != null || (metadataRequest != null && !metadataRequest.isEmpty()))
             throw new SecurityException("unsupported captured gRPC boot configuration");
@@ -222,10 +227,13 @@ public class GrpcConsumer implements SimpleObject {
 
    public List<Object> collect() {
       try {
-         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout == null ? 30000 : timeout);
-         List<Object> list = this.timeout != null ? this.resultsFuture.get(this.timeout, TimeUnit.MILLISECONDS) : this.resultsFuture.get();
-         String status = terminal.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-         if (!"OK".equals(status)) throw new IllegalStateException("native RPC closed with " + status);
+         List<Object> list = capture != null
+            ? this.resultsFuture.get(Math.max(1, callDeadline - System.nanoTime()), TimeUnit.NANOSECONDS)
+            : (this.timeout != null ? this.resultsFuture.get(this.timeout, TimeUnit.MILLISECONDS) : this.resultsFuture.get());
+         if (capture != null) {
+            String status = terminal.get(Math.max(1, callDeadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            if (!"OK".equals(status)) throw new IllegalStateException("native RPC closed with " + status);
+         }
          List<Object> clone = new ArrayList<>(list);
          if (capture != null && capturedServerStreaming) capture.consumed(clone);
          this.resultsFuture = new CompletableFuture<>();
@@ -234,6 +242,10 @@ public class GrpcConsumer implements SimpleObject {
          this.emitCoverageMatch();
          return clone;
       } catch (TimeoutException var3) {
+         if (capture != null) {
+            capture.failed("native-grpc-call-timeout");
+            this.stop();
+         }
          String msg = "grpc "
             + this.service
             + "/"
@@ -359,7 +371,8 @@ public class GrpcConsumer implements SimpleObject {
          "metadata",
          "metadataResponse",
          "status",
-         "statusDetails"
+         "statusDetails",
+         "timeout"
       );
    }
 
@@ -386,12 +399,17 @@ public class GrpcConsumer implements SimpleObject {
          case "metadataResponse" -> this.metadataResponse;
          case "status" -> this.lastStatus != null ? this.lastStatus : "OK";
          case "statusDetails" -> this.lastStatusDetails;
+         case "timeout" -> this.timeout;
          default -> null;
       };
    }
 
    public void putMember(String name, Object value) {
       switch (name) {
+         case "timeout":
+            this.timeout = value instanceof Number n ? n.longValue() : Long.parseLong(value.toString());
+            if (this.timeout <= 0) throw new IllegalArgumentException("gRPC timeout must be positive");
+            break;
          case "filter":
             if (value instanceof JavaCallable jc) {
                this.filterFunction = jc;

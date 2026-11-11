@@ -81,6 +81,8 @@ public final class ProtocolExecutionBridge {
             .configVersion(configVersion).mockPolicy(policy.mockPolicy()).build();
          RunRecord record = gateway.suite(request);
          return new Started(record, () -> {
+            if (record.attributes().containsKey(KarateRunGateway.PROTOCOL_PERSISTENCE_FAILURE))
+               throw new IllegalStateException("native protocol evidence persistence failed: " + record.attributes().get(KarateRunGateway.PROTOCOL_PERSISTENCE_FAILURE));
             RunEvidence evidence = gateway.readEvidence(record.runId());
             workspace.replaceAtomic("runs/" + record.runId() + "/testflow-run-evidence.json", JsonMapper.builder().build().writeValueAsBytes(evidence));
             ProtocolProof.commit(workspace, manifest, record, capture, approval, requirements);

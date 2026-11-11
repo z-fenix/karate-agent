@@ -93,6 +93,7 @@ public final class ProtocolSource {
             commands.add("consumer.count = 1");
             commands.add("consumer.timeout = 5000");
             commands.add("consumer.start()");
+            commands.add("configure followRedirects = false");
             commands.add("url " + literal(required(trigger, "url")));
             commands.add("header " + correlation.get("triggerHeader") + " = " + literal(correlation.get("value")));
             if (trigger.containsKey("body")) commands.add("request " + literal(trigger.get("body")));

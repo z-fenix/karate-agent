@@ -40,6 +40,7 @@ public final class KarateRunGateway implements RunGateway {
    private static final String EVIDENCE_FILE = "testflow-run-evidence.json";
    private static final String META_FILE = "meta.json";
    private static final String EVENTS_FILE = "karate-json/karate-events.jsonl";
+   static final String PROTOCOL_PERSISTENCE_FAILURE = "protocolEvidencePersistenceFailure";
    /**
     * Exact runner-owned native report names. The production runner writes these beside the run
     * evidence; recording their digests here makes native reports part of the trusted run artifact
@@ -140,14 +141,25 @@ public final class KarateRunGateway implements RunGateway {
 
       RunObservation observation = RunObservation.from(observationAdapter, request, runId,
          source.digest());
-      if (observationAdapter instanceof ProtocolRunCapture capture) {
-         writeAtomic(runsRoot.resolve(runId).resolve("testflow-native-protocol.json"), MAPPER.writeValueAsBytes(capture.proof(runId)));
-      }
-      RunEvidence evidence = buildEvidence(request, runId, terminalStatus, source, observation);
-      writeAtomic(runsRoot.resolve(runId).resolve(EVIDENCE_FILE), evidenceBytes(evidence));
-      mergeMeta(request, runId, source, observation);
-      List<ArtifactRef> artifacts = artifacts(runId);
       Map<String, Object> attributes = new LinkedHashMap<>();
+      List<ArtifactRef> artifacts;
+      try {
+         if (observationAdapter instanceof ProtocolRunCapture capture) {
+            writeAtomic(runsRoot.resolve(runId).resolve("testflow-native-protocol.json"), MAPPER.writeValueAsBytes(capture.proof(runId)));
+         }
+         RunEvidence evidence = buildEvidence(request, runId, terminalStatus, source, observation);
+         writeAtomic(runsRoot.resolve(runId).resolve(EVIDENCE_FILE), evidenceBytes(evidence));
+         mergeMeta(request, runId, source, observation);
+         artifacts = artifacts(runId);
+      } catch (RuntimeException e) {
+         if (!(observationAdapter instanceof ProtocolRunCapture) || total == 0) throw e;
+         // Native Runner has already returned real terminal totals. Return that record so the
+         // formal owner settles its reservation before completion discloses this auxiliary failure.
+         // No incomplete inventory may become native proof or trigger an implicit retry.
+         attributes.put(PROTOCOL_PERSISTENCE_FAILURE, message(e));
+         artifacts = List.of();
+         observation = RunObservation.unsupported();
+      }
       attributes.put("dryRun", request.dryRun());
       attributes.put("formal", request.formal());
       attributes.put("observation", observation.observed() ? "observed" : "unsupported");

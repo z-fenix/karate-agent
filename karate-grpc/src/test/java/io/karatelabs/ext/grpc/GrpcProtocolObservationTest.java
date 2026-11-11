@@ -29,8 +29,10 @@ public class GrpcProtocolObservationTest {
    @Test public void finiteServerStreamingSavedSourceThroughTechnicalAndFormal() throws Exception { exercise("server-streaming"); }
    @Test public void finiteClientStreamingSavedSourceThroughTechnicalAndFormal() throws Exception { exercise("client-streaming"); }
    @Test public void finiteBidiSavedSourceThroughTechnicalAndFormal() throws Exception { exercise("bidi"); }
+   @Test public void generatedSilentRpcTimesOutAndClosesNativeChannel() throws Exception { exercise("unary", true); }
 
-   private void exercise(String kind) throws Exception {
+   private void exercise(String kind) throws Exception { exercise(kind, false); }
+   private void exercise(String kind, boolean silent) throws Exception {
       boolean clientStream = kind.equals("client-streaming") || kind.equals("bidi");
       boolean serverStream = kind.equals("server-streaming") || kind.equals("bidi");
       String proto = "syntax = \"proto3\"; package local; service Hello { rpc Greet (" + (clientStream ? "stream " : "")
@@ -45,7 +47,14 @@ public class GrpcProtocolObservationTest {
          .setResponseMarshaller(ProtoUtils.marshaller(DynamicMessage.getDefaultInstance(reply))).build();
       DynamicMessage response = DynamicMessage.newBuilder(reply).setField(reply.findFieldByName("message"), "hello").build();
       ServerCallHandler<DynamicMessage, DynamicMessage> handler;
-      if (!clientStream) {
+      var requested = new java.util.concurrent.CountDownLatch(1);
+      var cancelled = new java.util.concurrent.CountDownLatch(1);
+      if (silent) {
+         handler = ServerCalls.asyncUnaryCall((input, output) -> {
+            ((io.grpc.stub.ServerCallStreamObserver<DynamicMessage>) output).setOnCancelHandler(cancelled::countDown);
+            requested.countDown();
+         });
+      } else if (!clientStream) {
          if (serverStream) handler = ServerCalls.asyncServerStreamingCall((input, output) -> { output.onNext(response); output.onCompleted(); });
          else handler = ServerCalls.asyncUnaryCall((input, output) -> { output.onNext(response); output.onCompleted(); });
       } else {
@@ -84,6 +93,24 @@ public class GrpcProtocolObservationTest {
          Workspace workspace = (Workspace) fixture.getClass().getMethod("workspace").invoke(fixture);
          Files.writeString(root.resolve("karate-boot.js"), "boot.ext('grpc');\n");
          var service = new TestFlowService(root); service.authorConditional(workspace.flowId());
+         if (silent) {
+            var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+            var pending = pool.submit(() -> service.verifyConditional(workspace.flowId()).results().get(0));
+            try {
+               assertTrue("actual generated RPC did not reach local server", requested.await(3, TimeUnit.SECONDS));
+               ProtocolExecutionBridge.Verification result;
+               try { result = pending.get(8, TimeUnit.SECONDS); }
+               catch (java.util.concurrent.TimeoutException e) {
+                  throw new AssertionError("generated session.timeout did not bound the silent native RPC", e);
+               }
+               assertFalse(result.validation().formalEligible());
+               assertEquals("failed", result.record().terminalStatus());
+               var proof = (Map<?, ?>) io.karatelabs.common.Json.parseStrict(Files.readString(root.resolve("runs/" + result.record().runId() + "/testflow-native-protocol.json")));
+               assertEquals(Boolean.TRUE, ((Map<?, ?>) proof.get("facts")).get("closed"));
+               assertTrue("native managed-channel close did not cancel silent RPC", cancelled.await(2, TimeUnit.SECONDS));
+            } finally { pending.cancel(true); pool.shutdownNow(); }
+            return;
+         }
          var verified = service.verifyConditional(workspace.flowId()).results().get(0);
          String proof = Files.readString(root.resolve("runs/" + verified.record().runId() + "/testflow-native-protocol.json"));
          assertTrue(verified.validation().issues() + " " + proof, verified.validation().formalEligible());

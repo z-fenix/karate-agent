@@ -269,6 +269,54 @@ public class ConditionalObservationTest {
       } finally { server.stop(); }
    }
 
+   @Test public void nativeProofWriteFailureStillConsumesExecutedProductRedConfirmation() throws Exception {
+      var active = new java.util.concurrent.atomic.AtomicReference<Setup>();
+      var blockedProof = new java.util.concurrent.atomic.AtomicReference<Path>();
+      var faultError = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+      AtomicInteger frames = new AtomicInteger();
+      HttpServer server = HttpServer.builder().host("127.0.0.1").port(0).wsHandler((request, connection) -> connection.onMessage(frame -> {
+         if (frames.incrementAndGet() == 2) {
+            try (var directories = Files.list(active.get().root.resolve("runs"))) {
+               var running = directories.filter(Files::isDirectory).filter(directory -> {
+                  try {
+                     var meta = object(directory.resolve("meta.json"));
+                     return Boolean.TRUE.equals(meta.get("formal")) && !Boolean.TRUE.equals(meta.get("dryRun")) && "running".equals(meta.get("status"));
+                  } catch (Exception e) { throw new IllegalStateException(e); }
+               }).toList();
+               if (running.size() != 1) throw new AssertionError("expected one actual active formal run: " + running);
+               Path proof = running.get(0).resolve("testflow-native-protocol.json");
+               Files.createDirectory(proof); Files.writeString(proof.resolve("blocked"), "native sidecar write fault");
+               blockedProof.set(proof);
+            } catch (Throwable e) { faultError.set(e); }
+         }
+         connection.send(frame);
+      })).start();
+      try {
+         Setup setup = install(target(server), "different"); active.set(setup);
+         var authoring = setup.verify(); assertEquals("validated-product-red", authoring.validation().status());
+         var first = setup.execute(authoring.manifest());
+         assertNull("fault injection must reach the real formal sidecar path", faultError.get());
+         assertNotNull(blockedProof.get()); assertEquals(2, frames.get());
+         var key = FormalEligibilityKey.of(authoring.manifest());
+         assertTrue("auxiliary native-proof I/O must not release an executed terminal confirmation", new ConfirmationLedger(setup.workspace).consumed(key));
+         assertEquals(first.issues().toString(), 1, first.executed());
+         var run = first.runs().get(0);
+         assertEquals("failed", run.record().terminalStatus()); assertTrue(run.record().settled());
+         assertEquals(1, run.record().failed()); assertEquals("consumed", run.confirmationState());
+         assertTrue(run.incomplete()); assertFalse(run.observed()); assertFalse(run.evidence().realRun());
+         assertTrue(first.issues().toString(), first.issues().stream().anyMatch(issue -> issue.contains("evidence.persistence") && issue.contains("testflow-native-protocol.json")));
+         var ledger = object(setup.workspace.resolve(ConfirmationLedger.LEDGER));
+         var entry = ApprovedAuthoring.map(((List<?>) ledger.get("entries")).get(0));
+         assertEquals("CONSUMED", entry.get("state")); assertEquals("failed", entry.get("terminalStatus"));
+         assertEquals(Boolean.TRUE, entry.get("settled")); assertEquals(run.record().runId(), entry.get("runId"));
+         // Remove the write fault: only the consumed key, not a lingering I/O error, must prevent a second execution.
+         Files.delete(blockedProof.get().resolve("blocked")); Files.delete(blockedProof.get());
+         var retry = setup.execute(authoring.manifest());
+         assertEquals(0, retry.executed()); assertEquals(2, frames.get());
+         assertTrue(retry.issues().toString(), retry.issues().stream().anyMatch(issue -> issue.contains("confirmation.consumed")));
+      } finally { server.stop(); }
+   }
+
    @Test public void alteredNativeFrameProofCannotReuseTheGatewayReceipt() throws Exception {
       HttpServer server = echo(new AtomicInteger());
       try {

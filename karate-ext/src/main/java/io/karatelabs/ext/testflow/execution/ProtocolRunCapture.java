@@ -33,21 +33,25 @@ final class ProtocolRunCapture implements RunListener, NativeProtocolCapture.Sin
          if (suite != null) throw new SecurityException("capture cannot be reused");
          suite = e.source(); NativeProtocolCapture.register(suite, this);
       } else if (event instanceof HttpRunEvent e && testCase.metadataText("protocol").equals("kafka")) {
-         if (session == null || e.scenarioRuntime() != session.runtime) { invalid = true; return true; }
+         if (session == null || e.scenarioRuntime() != session.runtime) { invalid = true; return e.getType() != RunEventType.HTTP_ENTER; }
          var plan = ProtocolSource.evidence(testCase);
          var trigger = io.karatelabs.ext.testflow.automation.ApprovedAuthoring.map(plan.get("sutTrigger"));
          var correlation = ProtocolSource.correlation(plan);
          if (!trigger.get("url").equals(e.request().getUrlAndPath()) || !trigger.get("method").equals(e.request().getMethod())
             || !correlation.get("value").equals(e.request().getHeader(String.valueOf(correlation.get("triggerHeader"))))) {
-            invalid = true; return true;
+            invalid = true; return e.getType() != RunEventType.HTTP_ENTER;
          }
          if (e.getType() == RunEventType.HTTP_ENTER) {
-            if (!session.connected || session.triggerStarted != 0) invalid = true;
+            if (invalid || !session.connected || session.triggerStarted != 0 || e.scenarioRuntime().getConfig().isFollowRedirects()) {
+               invalid = true; return false;
+            }
             session.triggerStarted = System.nanoTime();
             session.facts.put("trigger", Map.of("url", e.request().getUrlAndPath(), "method", e.request().getMethod(), "correlation", correlation.get("value")));
          } else if (e.getType() == RunEventType.HTTP_EXIT) {
-            session.triggerCompleted = session.triggerStarted != 0 && e.response() != null && e.response().getStatus() >= 200 && e.response().getStatus() < 300;
+            session.triggerCompleted = !invalid && session.triggerStarted != 0 && e.response() != null && e.response().getStatus() >= 200 && e.response().getStatus() < 300;
+            if (!session.triggerCompleted) invalid = true;
             session.facts.put("triggerCompleted", session.triggerCompleted);
+            session.facts.put("triggerHttpStatus", e.response() == null ? 0 : e.response().getStatus());
          }
       } else if (event instanceof MatchRunEvent e) {
          if (session == null || e.scenarioRuntime() != session.runtime || e.getCurrentStep() == null
