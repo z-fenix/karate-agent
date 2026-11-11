@@ -2,24 +2,38 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.automation.AutomationManifest;
+import io.karatelabs.ext.testflow.core.ApprovalDigest;
+import io.karatelabs.ext.testflow.core.ApprovalService;
+import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.TestFlowMode;
+import io.karatelabs.ext.testflow.core.TestFlowSnapshot;
+import io.karatelabs.ext.testflow.core.TestFlowState;
+import io.karatelabs.ext.testflow.core.TestFlowStateMachine;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.execution.ExecutionEvidenceLinker;
+import io.karatelabs.ext.testflow.execution.RunEvidence;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * Deterministic fixtures for the analysis-only envelope and review tests.
  *
- * <p>Everything here is explicit test data. No fixture supplies a model, network, database or
- * tracker capability, and the "suspicious" raw log is inert text.</p>
+ * <p>The formal-failure fixtures build the real canonical chain: a post-formal main flow, exact
+ * requirement/case approval snapshots, persisted run evidence, the exact formal receipt and the
+ * canonical {@code FailureAnalysis} document. Everything is explicit test data; no fixture
+ * supplies a model, network, database or tracker capability.</p>
  */
 public final class AnalysisFixtures {
 
@@ -27,12 +41,34 @@ public final class AnalysisFixtures {
    public static final String MAIN_FLOW_ID = "flow-main";
    public static final String RUN_ID = "run-42";
    public static final String CASE_ID = "CASE-42";
+   public static final String REQUIREMENT_APPROVAL_ID = "req-1";
+   public static final String CASE_APPROVAL_ID = "case-1";
+   public static final String FAILURE_PATH = "failures/" + RUN_ID + ".json";
+   public static final String RUN_EVIDENCE_PATH =
+      "runs/" + RUN_ID + "/testflow-run-evidence.json";
+   public static final String RECEIPT_PATH = "execution/formal/" + RUN_ID + ".json";
+
+   public static final String SOURCE_DIGEST =
+      "5555555555555555555555555555555555555555555555555555555555555555";
    public static final String LOG_SHA =
       "1111111111111111111111111111111111111111111111111111111111111111";
    public static final String HISTORY_SHA =
       "2222222222222222222222222222222222222222222222222222222222222222";
    public static final String DERIVED_SHA =
       "3333333333333333333333333333333333333333333333333333333333333333";
+   public static final String REQ_DIGEST =
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+   public static final String CASE_DIGEST =
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+   private static final TestFlowStateMachine MACHINE = new TestFlowStateMachine();
+   private static final List<TestFlowState> MAIN_PATH = List.of(
+      TestFlowState.INTAKING, TestFlowState.CLARIFYING,
+      TestFlowState.AWAITING_REQUIREMENTS_APPROVAL, TestFlowState.DESIGNING,
+      TestFlowState.AUDITING, TestFlowState.AWAITING_CASE_REVIEW,
+      TestFlowState.AWAITING_CASE_APPROVAL, TestFlowState.AUTHORING,
+      TestFlowState.VALIDATING_AUTHORING, TestFlowState.STATIC_VERIFYING,
+      TestFlowState.EXECUTING, TestFlowState.DIAGNOSING);
 
    private static Path projectRoot;
    private static AuxiliaryAnalysisService analyses;
@@ -61,11 +97,25 @@ public final class AnalysisFixtures {
 
    /** Standalone log analysis: user-supplied evidence only, no run or approval references. */
    public static AnalysisRequest standaloneLogRequest() {
-      return new AnalysisRequest(ANALYSIS_FLOW_ID, AnalysisKind.LOG,
+      return standaloneLogRequest(ANALYSIS_FLOW_ID);
+   }
+
+   /** Standalone request with a caller-chosen flow id. */
+   public static AnalysisRequest standaloneLogRequest(String flowId) {
+      return new AnalysisRequest(flowId, AnalysisKind.LOG,
          commonInputs(
             List.of(evidence("log", "user_supplied", LOG_SHA, null, null, List.of())),
             List.of(libraryMatch("ORDER-RULES", "3.2.0", "log"))),
          "user_supplied", null);
+   }
+
+   /** Valid request shape that deterministically blocks on a missing environment. */
+   public static AnalysisRequest incompleteStandaloneRequest(String flowId) {
+      Map<String, Object> inputs = new LinkedHashMap<>(commonInputs(
+         List.of(evidence("log", "user_supplied", LOG_SHA, null, null, List.of())),
+         List.of(libraryMatch("ORDER-RULES", "3.2.0", "log"))));
+      inputs.remove("environment");
+      return new AnalysisRequest(flowId, AnalysisKind.LOG, inputs, "user_supplied", null);
    }
 
    /** Standalone request with inert but hostile-looking text: it must never be executed. */
@@ -79,9 +129,23 @@ public final class AnalysisFixtures {
       return new AnalysisRequest(null, AnalysisKind.LOG, inputs, "user_supplied", null);
    }
 
+   /** Adversarial caller-controlled values that must be redacted/escaped when persisted. */
+   public static AnalysisRequest adversarialStandaloneRequest() {
+      Map<String, Object> inputs = new LinkedHashMap<>();
+      inputs.put("workflowVersion", "1.0 password=hunter2");
+      inputs.put("environment", "staging api_key=SECRETVALUE12345");
+      inputs.put("version", "2.1.0 token=abc12345");
+      inputs.put("verificationStatus", "inferred");
+      inputs.put("evidenceRefs", List.of(evidence(
+         "<img src=x onerror=alert('x')>&", "user_supplied", LOG_SHA, null, null, List.of())));
+      inputs.put("libraryMatches", List.of(libraryMatch("<script>alert(1)</script>",
+         "3.2.0 token=abc12345", "<img src=x onerror=alert('x')>&")));
+      return new AnalysisRequest(null, AnalysisKind.LOG, inputs, "user_supplied", null);
+   }
+
    /** Formal-failure-triggered request bound to a real failed run in a main flow. */
    public static AnalysisRequest formalFailureRequest() {
-      return formalFailureRequest(MAIN_FLOW_ID + ":failures/" + RUN_ID + ".json");
+      return formalFailureRequest(MAIN_FLOW_ID + ":" + FAILURE_PATH);
    }
 
    public static AnalysisRequest formalFailureRequest(String formalFailureRef) {
@@ -105,21 +169,13 @@ public final class AnalysisFixtures {
          "user_supplied", null);
    }
 
-   /** Standalone request with a caller-chosen flow id. */
-   public static AnalysisRequest standaloneLogRequest(String flowId) {
-      return new AnalysisRequest(flowId, AnalysisKind.LOG,
-         commonInputs(
-            List.of(evidence("log", "user_supplied", LOG_SHA, null, null, List.of())),
-            List.of(libraryMatch("ORDER-RULES", "3.2.0", "log"))),
-         "user_supplied", null);
-   }
-
    /** The mixed-origin envelope required by the common-envelope contract. */
    public static AnalysisEnvelope formalFailureWithUserLogAndLibraryMatch() {
       return new AnalysisEnvelope(AnalysisKind.LOG, "1.0", null, null, RUN_ID,
          List.of(CASE_ID), "staging", "2.1.0", "formal_run",
          List.of(
-            ref("run", "formal_run", "4444444444444444444444444444444444444444444444444444444444444444",
+            ref("run", "formal_run",
+               "4444444444444444444444444444444444444444444444444444444444444444",
                RUN_ID, null, List.of()),
             ref("log", "user_supplied", LOG_SHA, null, null, List.of()),
             ref("history", "library", HISTORY_SHA, null, "history-1", List.of()),
@@ -141,30 +197,249 @@ public final class AnalysisFixtures {
          "reviewed", null);
    }
 
-   /** Creates a main flow with one persisted formal failure artifact. */
+   // ------------------------------------------------------------------
+   // Canonical main-flow fixture
+   // ------------------------------------------------------------------
+
+   public static CanonicalCase approvedCase() {
+      return new CanonicalCase(CASE_ID, "orders", "create order", "logged in",
+         "POST /orders", "201 CREATED", "P1", "not-run", "formal", null,
+         Map.of("automation", Map.of("candidate", "yes")));
+   }
+
+   public static String approvedCaseDigest() {
+      return AutomationManifest.caseDigest(approvedCase());
+   }
+
+   /** Main flow at DIAGNOSING with the full canonical failure/run/receipt/approval chain. */
    public static void installMainFlowWithFormalFailure() {
+      installMainFlowWithFormalFailureAt(TestFlowState.DIAGNOSING);
+   }
+
+   /** Main flow advanced only to the requested prefix state, then given the formal artifacts. */
+   public static void installMainFlowWithFormalFailureAt(TestFlowState target) {
       Workspace workspace = Workspace.create(projectRoot, MAIN_FLOW_ID);
       FlowStore store = new FlowStore(workspace);
       store.create(TestFlowMode.REQUIREMENT_TO_AUTOMATION);
-      Map<String, Object> failure = new LinkedHashMap<>();
-      failure.put("schema", "karate-test-flow-failure/v1");
-      failure.put("caseId", CASE_ID);
-      failure.put("runId", RUN_ID);
-      failure.put("classification", "product-defect-candidate");
-      failure.put("origin", "formal");
-      write(workspace.resolve("failures/" + RUN_ID + ".json"), pretty(failure));
+      if (target != TestFlowState.NEW) {
+         int index = MAIN_PATH.indexOf(target);
+         if (index < 0) {
+            throw new IllegalArgumentException("unsupported fixture state: " + target);
+         }
+         for (int i = 0; i <= index; i++) {
+            TestFlowState state = MAIN_PATH.get(i);
+            store.update(current -> MACHINE.transition(current, state));
+         }
+      }
+      installApprovals(workspace, store, approvedCase());
+      byte[] runEvidence = write(workspace, RUN_EVIDENCE_PATH, canonicalRunEvidence());
+      write(workspace, RECEIPT_PATH, canonicalReceipt(runEvidence));
+      write(workspace, FAILURE_PATH, canonicalFailure());
    }
 
-   public static byte[] mainFlowBytes() {
+   /** Analysis-only source flow with a lookalike failures artifact. */
+   public static void installAnalysisFlowWithLookalikeFailure() {
+      Workspace workspace = Workspace.create(projectRoot, "analysis-source");
+      new FlowStore(workspace).create(TestFlowMode.ANALYSIS);
+      write(workspace, FAILURE_PATH, canonicalFailure());
+   }
+
+   public static Map<String, Object> canonicalFailure() {
+      return map(
+         "schema", "karate-test-flow-failure-analysis/v1",
+         "caseId", CASE_ID,
+         "runId", RUN_ID,
+         "phase", "formal",
+         "classification", "product-defect-candidate",
+         "rationale", "real provider returned 500 for an approved business expectation",
+         "expected", "201 CREATED",
+         "actual", "500 INTERNAL_ERROR",
+         "failedAssertionId", "CASE-42-A1",
+         "approvedCaseDigest", approvedCaseDigest(),
+         "sourceDigest", SOURCE_DIGEST,
+         "origin", "formal",
+         "corroboratingEvidence", List.of("approved-expected-vs-real-actual",
+            "target-provider.provenance"),
+         "missingEvidence", List.of(),
+         "evidenceRefs", List.of(RUN_EVIDENCE_PATH));
+   }
+
+   public static Map<String, Object> canonicalRunEvidence() {
+      return map(
+         "schema", RunEvidence.SCHEMA,
+         "runId", RUN_ID,
+         "origin", "formal",
+         "mode", "formal",
+         "terminalStatus", "failed",
+         "settled", true,
+         "dryRun", false,
+         "modelInvoked", false,
+         "cleanReset", true,
+         "simulated", false,
+         "sourceDigest", SOURCE_DIGEST,
+         "approvedCaseDigest", approvedCaseDigest(),
+         "target", map(
+            "environment", "staging",
+            "url", "https://api.example.test/orders",
+            "provider", "real-http",
+            "navigationReached", true,
+            "reachedUrl", "https://api.example.test/orders",
+            "reachedTitle", "orders"),
+         "selectedUnits", List.of(),
+         "executedUnits", List.of(),
+         "assertions", List.of(),
+         "artifacts", List.of(),
+         "attributes", Map.of());
+   }
+
+   public static Map<String, Object> canonicalReceipt(byte[] runEvidenceBytes) {
+      return map(
+         "schema", ExecutionEvidenceLinker.SCHEMA,
+         "caseId", CASE_ID,
+         "runId", RUN_ID,
+         "runType", "suite",
+         "origin", "formal",
+         "observed", true,
+         "settled", true,
+         "terminalStatus", "failed",
+         "sourceDigest", SOURCE_DIGEST,
+         "approvedCaseDigest", approvedCaseDigest(),
+         "evidenceApprovedCaseDigest", approvedCaseDigest(),
+         "evidenceSourceDigest", SOURCE_DIGEST,
+         "expectedSourceDigest", SOURCE_DIGEST,
+         "dryRun", false,
+         "modelInvoked", false,
+         "simulated", false,
+         "target", map(
+            "environment", "staging",
+            "provider", "real-http",
+            "url", "https://api.example.test/orders",
+            "navigationReached", true,
+            "reachedUrl", "https://api.example.test/orders"),
+         "evidenceRef", RUN_EVIDENCE_PATH,
+         "artifacts", List.of(map(
+            "path", RUN_EVIDENCE_PATH,
+            "sha256", Sha256.a(runEvidenceBytes),
+            "size", (long) runEvidenceBytes.length)),
+         "issues", List.of());
+   }
+
+   public static void writeFailure(Map<String, Object> failure) {
+      write(Workspace.open(projectRoot, MAIN_FLOW_ID), FAILURE_PATH, failure);
+   }
+
+   public static void mutateFailure(Consumer<Map<String, Object>> mutation) {
+      Map<String, Object> failure = canonicalFailure();
+      mutation.accept(failure);
+      writeFailure(failure);
+   }
+
+   public static void writeRunEvidence(Map<String, Object> evidence) {
+      write(Workspace.open(projectRoot, MAIN_FLOW_ID), RUN_EVIDENCE_PATH, evidence);
+   }
+
+   public static void mutateRunEvidence(Consumer<Map<String, Object>> mutation) {
+      Map<String, Object> evidence = canonicalRunEvidence();
+      mutation.accept(evidence);
+      writeRunEvidence(evidence);
+   }
+
+   /** Mutates run evidence semantics and rewrites the receipt so only the semantics differ. */
+   public static void updateRunEvidenceAndReceipt(Consumer<Map<String, Object>> mutation) {
+      Workspace workspace = Workspace.open(projectRoot, MAIN_FLOW_ID);
+      Map<String, Object> evidence = canonicalRunEvidence();
+      mutation.accept(evidence);
+      byte[] bytes = write(workspace, RUN_EVIDENCE_PATH, evidence);
+      write(workspace, RECEIPT_PATH, canonicalReceipt(bytes));
+   }
+
+   /** Rewrites the run evidence without updating the receipt, creating a digest mismatch. */
+   public static void tamperRunEvidenceBytes() {
+      Workspace workspace = Workspace.open(projectRoot, MAIN_FLOW_ID);
+      Path path = workspace.resolve(RUN_EVIDENCE_PATH);
+      write(path, (new String(read(path), StandardCharsets.UTF_8) + " ")
+         .getBytes(StandardCharsets.UTF_8));
+   }
+
+   public static void deleteRunEvidence() {
+      delete(Workspace.open(projectRoot, MAIN_FLOW_ID).resolve(RUN_EVIDENCE_PATH));
+   }
+
+   public static void deleteReceipt() {
+      delete(Workspace.open(projectRoot, MAIN_FLOW_ID).resolve(RECEIPT_PATH));
+   }
+
+   /** Restores the canonical run evidence, receipt and failure documents. */
+   public static void restoreCanonicalArtifacts() {
+      Workspace workspace = Workspace.open(projectRoot, MAIN_FLOW_ID);
+      byte[] runEvidence = write(workspace, RUN_EVIDENCE_PATH, canonicalRunEvidence());
+      write(workspace, RECEIPT_PATH, canonicalReceipt(runEvidence));
+      write(workspace, FAILURE_PATH, canonicalFailure());
+   }
+
+   public static void rewriteReceipt(Consumer<Map<String, Object>> mutation) {
+      Workspace workspace = Workspace.open(projectRoot, MAIN_FLOW_ID);
+      byte[] runEvidence = read(workspace.resolve(RUN_EVIDENCE_PATH));
+      Map<String, Object> receipt = canonicalReceipt(runEvidence);
+      mutation.accept(receipt);
+      write(workspace, RECEIPT_PATH, receipt);
+   }
+
+   public static void symlinkFailureArtifact() {
+      Workspace workspace = Workspace.open(projectRoot, MAIN_FLOW_ID);
+      Path target = workspace.resolve(FAILURE_PATH);
+      Path outside = projectRoot.resolve("outside-failure.json");
+      write(outside, canonicalFailure());
+      delete(target);
       try {
-         return Files.readAllBytes(Workspace.open(projectRoot, MAIN_FLOW_ID)
-            .resolve(FlowStore.FLOW_FILE));
+         Files.createSymbolicLink(target, outside);
       } catch (IOException e) {
          throw new UncheckedIOException(e);
       }
    }
 
-   /** Mutates the persisted report content while keeping the path: review must become stale. */
+   /** Replaces the current case approval with a re-approved, changed case definition. */
+   public static void driftCurrentCaseApproval() {
+      Workspace workspace = Workspace.open(projectRoot, MAIN_FLOW_ID);
+      FlowStore store = new FlowStore(workspace);
+      CanonicalCase changed = new CanonicalCase(CASE_ID, "orders", "create order", "logged in",
+         "POST /orders", "200 OK", "P1", "not-run", "formal", null,
+         Map.of("automation", Map.of("candidate", "yes")));
+      installCaseApproval(workspace, store, changed, REQUIREMENT_APPROVAL_ID);
+   }
+
+   /** Replaces the current requirements approval so the T record's requirement identity drifts. */
+   public static void driftCurrentRequirementsApproval() {
+      Workspace workspace = Workspace.open(projectRoot, MAIN_FLOW_ID);
+      FlowStore store = new FlowStore(workspace);
+      byte[] snapshot = pretty(map(
+         "schema", ApprovalDigest.COMPLETED_SCHEMA,
+         "kind", ApprovalRecordConstants.KIND_REQUIREMENTS,
+         "digest", REQ_DIGEST,
+         "flowId", MAIN_FLOW_ID));
+      ArtifactRef ref = artifact(workspace, "approvals/requirements-req-2.snapshot.json", snapshot);
+      Map<String, Object> record = map(
+         "approvalId", "req-2",
+         "kind", ApprovalRecordConstants.KIND_REQUIREMENTS,
+         "actor", "tester",
+         "origin", "cli",
+         "approvedAt", "2026-02-02T00:00:00Z",
+         "digest", REQ_DIGEST,
+         "snapshot", artifactMap(ref));
+      write(workspace, "approvals/requirements-req-2.json", record);
+      store.update(current -> withData(current, Map.of("requirementsApproval",
+         map("approvalId", "req-2", "kind", ApprovalRecordConstants.KIND_REQUIREMENTS,
+            "digest", REQ_DIGEST, "snapshot", artifactMap(ref)))));
+   }
+
+   public static byte[] mainFlowBytes() {
+      return read(Workspace.open(projectRoot, MAIN_FLOW_ID).resolve(FlowStore.FLOW_FILE));
+   }
+
+   // ------------------------------------------------------------------
+   // Report / review mutation helpers
+   // ------------------------------------------------------------------
+
    public static void changeReportBody(String analysisId) {
       Path report = reportPath(analysisId);
       Map<String, Object> document = parse(report);
@@ -174,11 +449,60 @@ public final class AnalysisFixtures {
       write(report, pretty(document));
    }
 
+   public static void changeMarkdownBody(String analysisId) {
+      Path markdown = reportPath(analysisId).getParent().resolve("report.md");
+      write(markdown, "可以上线\n".getBytes(StandardCharsets.UTF_8));
+   }
+
+   public static void deleteMarkdown(String analysisId) {
+      delete(reportPath(analysisId).getParent().resolve("report.md"));
+   }
+
+   public static void tamperMarkdownSha(String analysisId) {
+      Path report = reportPath(analysisId);
+      Map<String, Object> document = parse(report);
+      document.put("markdownSha256",
+         "0000000000000000000000000000000000000000000000000000000000000000");
+      write(report, pretty(document));
+   }
+
+   public static void deleteReportJson(String analysisId) {
+      delete(reportPath(analysisId));
+   }
+
+   public static void removeFlowPointer(String analysisId) {
+      Workspace workspace = analysisWorkspace(analysisId);
+      FlowStore store = new FlowStore(workspace);
+      store.update(current -> {
+         Map<String, Object> data = new LinkedHashMap<>(current.data());
+         data.remove("analysis");
+         return current.withData(data);
+      });
+   }
+
+   public static Map<String, Object> reportDocument(String analysisId) {
+      return parse(reportPath(analysisId));
+   }
+
    public static Path reportPath(String analysisId) {
       return AnalysisReviewService.reportPath(projectRoot, analysisId);
    }
 
-   /** The single report path in the installed project (fixtures create exactly one). */
+   public static Path reviewPath(String analysisId) {
+      return reportPath(analysisId).getParent().resolve("review.json");
+   }
+
+   public static void mutateReviewRecord(String analysisId, Consumer<Map<String, Object>> mutation) {
+      Path path = reviewPath(analysisId);
+      Map<String, Object> record = parse(path);
+      mutation.accept(record);
+      write(path, pretty(record));
+   }
+
+   public static Workspace analysisWorkspace(String analysisId) {
+      return AnalysisReviewService.workspaceFor(projectRoot, analysisId);
+   }
+
    public static Path singleReportPath() {
       Path flows = projectRoot.resolve(Workspace.TEST_FLOWS_DIR);
       List<Path> reports = new ArrayList<>();
@@ -191,7 +515,7 @@ public final class AnalysisFixtures {
             try (var nested = Files.list(analysesDir)) {
                for (Path analysis : nested.filter(Files::isDirectory).toList()) {
                   Path report = analysis.resolve("report.json");
-                  if (Files.isRegularFile(report, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                  if (Files.isRegularFile(report, LinkOption.NOFOLLOW_LINKS)) {
                      reports.add(report);
                   }
                }
@@ -205,6 +529,10 @@ public final class AnalysisFixtures {
       }
       return reports.get(0);
    }
+
+   // ------------------------------------------------------------------
+   // Shared helpers
+   // ------------------------------------------------------------------
 
    public static EvidenceRef ref(String ref, String origin, String sha256, String runId,
                                  String analysisId, List<String> parents) {
@@ -246,6 +574,79 @@ public final class AnalysisFixtures {
       return value;
    }
 
+   public static Map<String, Object> map(Object... keyValues) {
+      if (keyValues.length % 2 != 0) {
+         throw new IllegalArgumentException("key/value pairs required");
+      }
+      Map<String, Object> map = new LinkedHashMap<>();
+      for (int i = 0; i < keyValues.length; i += 2) {
+         map.put(String.valueOf(keyValues[i]), keyValues[i + 1]);
+      }
+      return map;
+   }
+
+   private static void installApprovals(Workspace workspace, FlowStore store,
+                                        CanonicalCase testCase) {
+      byte[] requirementSnapshot = pretty(map(
+         "schema", ApprovalDigest.COMPLETED_SCHEMA,
+         "kind", ApprovalRecordConstants.KIND_REQUIREMENTS,
+         "digest", REQ_DIGEST,
+         "flowId", MAIN_FLOW_ID));      ArtifactRef requirementRef = artifact(workspace,
+         "approvals/requirements-" + REQUIREMENT_APPROVAL_ID + ".snapshot.json",
+         requirementSnapshot);
+      Map<String, Object> requirementRecord = map(
+         "approvalId", REQUIREMENT_APPROVAL_ID,
+         "kind", ApprovalRecordConstants.KIND_REQUIREMENTS,
+         "actor", "tester",
+         "origin", "cli",
+         "approvedAt", "2026-01-01T00:00:00Z",
+         "digest", REQ_DIGEST,
+         "snapshot", artifactMap(requirementRef));
+      write(workspace, "approvals/requirements-" + REQUIREMENT_APPROVAL_ID + ".json",
+         requirementRecord);
+      store.update(current -> withData(current, Map.of("requirementsApproval",
+         map("approvalId", REQUIREMENT_APPROVAL_ID,
+            "kind", ApprovalRecordConstants.KIND_REQUIREMENTS,
+            "digest", REQ_DIGEST, "snapshot", artifactMap(requirementRef)))));
+      installCaseApproval(workspace, store, testCase, REQUIREMENT_APPROVAL_ID);
+   }
+
+   private static void installCaseApproval(Workspace workspace, FlowStore store,
+                                           CanonicalCase testCase,
+                                           String requirementsApprovalId) {
+      installCaseApproval(workspace, store, testCase, requirementsApprovalId, CASE_DIGEST);
+   }
+
+   private static void installCaseApproval(Workspace workspace, FlowStore store,
+                                           CanonicalCase testCase,
+                                           String requirementsApprovalId, String digest) {
+      byte[] caseSnapshot = pretty(map(
+         "schema", ApprovalDigest.COMPLETED_SCHEMA,
+         "kind", ApprovalRecordConstants.KIND_CASES,
+         "flowId", MAIN_FLOW_ID,
+         "digest", digest,
+         "formalCases", List.of(ApprovalService.caseDefinition(testCase)),
+         "selectedCaseIds", List.of(CASE_ID),
+         "requirementsApprovalId", requirementsApprovalId));
+      ArtifactRef caseRef = artifact(workspace,
+         "approvals/cases-" + CASE_APPROVAL_ID + ".snapshot.json", caseSnapshot);
+      Map<String, Object> caseRecord = map(
+         "approvalId", CASE_APPROVAL_ID,
+         "kind", ApprovalRecordConstants.KIND_CASES,
+         "actor", "tester",
+         "origin", "cli",
+         "approvedAt", "2026-01-01T01:00:00Z",
+         "digest", digest,
+         "snapshot", artifactMap(caseRef),
+         "selectedCaseIds", List.of(CASE_ID),
+         "requirementsApprovalId", requirementsApprovalId);
+      write(workspace, "approvals/cases-" + CASE_APPROVAL_ID + ".json", caseRecord);
+      store.update(current -> withData(current, Map.of("casesApproval",
+         map("approvalId", CASE_APPROVAL_ID, "kind", ApprovalRecordConstants.KIND_CASES,
+            "digest", digest, "snapshot", artifactMap(caseRef),
+            "selectedCaseIds", List.of(CASE_ID)))));
+   }
+
    private static Map<String, Object> commonInputs(List<Map<String, Object>> evidence,
                                                     List<Map<String, Object>> libraryMatches) {
       Map<String, Object> inputs = new LinkedHashMap<>();
@@ -259,23 +660,29 @@ public final class AnalysisFixtures {
       return inputs;
    }
 
-   @SuppressWarnings("unchecked")
-   private static Map<String, Object> object(Object value) {
-      return new LinkedHashMap<>((Map<String, Object>) value);
+   private static TestFlowSnapshot withData(TestFlowSnapshot snapshot,
+                                            Map<String, Object> values) {
+      Map<String, Object> data = new LinkedHashMap<>(snapshot.data());
+      data.putAll(values);
+      return snapshot.withData(data);
    }
 
-   private static Map<String, Object> parse(Path path) {
-      try {
-         Object parsed = Json.parseStrict(Files.readString(path, StandardCharsets.UTF_8));
-         if (!(parsed instanceof Map<?, ?> map)) {
-            throw new IllegalStateException(path + " is not a JSON object");
-         }
-         Map<String, Object> values = new LinkedHashMap<>();
-         map.forEach((key, value) -> values.put(String.valueOf(key), value));
-         return values;
-      } catch (IOException e) {
-         throw new UncheckedIOException(e);
-      }
+   private static ArtifactRef artifact(Workspace workspace, String relative, byte[] bytes) {
+      return workspace.replaceAtomic(relative, bytes);
+   }
+
+   private static Map<String, Object> artifactMap(ArtifactRef ref) {
+      return map("path", ref.path(), "sha256", ref.sha256(), "size", ref.size());
+   }
+
+   private static byte[] write(Workspace workspace, String relative, Map<String, Object> value) {
+      return write(workspace.resolve(relative), value);
+   }
+
+   private static byte[] write(Path path, Map<String, Object> value) {
+      byte[] bytes = pretty(value);
+      write(path, bytes);
+      return bytes;
    }
 
    private static byte[] pretty(Map<String, Object> value) {
@@ -284,9 +691,47 @@ public final class AnalysisFixtures {
 
    private static void write(Path path, byte[] bytes) {
       try {
+         Files.createDirectories(path.getParent());
          Files.write(path, bytes);
       } catch (IOException e) {
          throw new UncheckedIOException(e);
       }
+   }
+
+   private static byte[] read(Path path) {
+      try {
+         return Files.readAllBytes(path);
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
+   }
+
+   private static void delete(Path path) {
+      try {
+         Files.deleteIfExists(path);
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
+   }
+
+   private static Map<String, Object> parse(Path path) {
+      Object parsed = Json.parseStrict(new String(read(path), StandardCharsets.UTF_8));
+      if (!(parsed instanceof Map<?, ?> map)) {
+         throw new IllegalStateException(path + " is not a JSON object");
+      }
+      Map<String, Object> values = new LinkedHashMap<>();
+      map.forEach((key, value) -> values.put(String.valueOf(key), value));
+      return values;
+   }
+
+   @SuppressWarnings("unchecked")
+   private static Map<String, Object> object(Object value) {
+      return new LinkedHashMap<>((Map<String, Object>) value);
+   }
+
+   /** Avoids importing ApprovalRecord only for two string constants. */
+   private static final class ApprovalRecordConstants {
+      static final String KIND_REQUIREMENTS = "requirements";
+      static final String KIND_CASES = "cases";
    }
 }

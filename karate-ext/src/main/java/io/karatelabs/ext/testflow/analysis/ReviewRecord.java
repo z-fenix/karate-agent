@@ -1,5 +1,7 @@
 package io.karatelabs.ext.testflow.analysis;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -8,9 +10,10 @@ import java.util.regex.Pattern;
 /**
  * Durable review status of one analysis report.
  *
- * <p>A reviewed record only means a human reviewed the local analysis at the bound digest. It
- * grants no execution, publish, tracker, database, SQL-apply or rule-library permission, and it
- * never becomes an approval or a business verdict.</p>
+ * <p>A reviewed record only means a human reviewed the local analysis at the bound digest, with
+ * explicit bounded comments and the external source that recorded them. It grants no execution,
+ * publish, tracker, database, SQL-apply or rule-library permission, and it never becomes an
+ * approval or a business verdict. A malformed/truncated stored record is never reviewed.</p>
  */
 public record ReviewRecord(
    String analysisId,
@@ -18,6 +21,8 @@ public record ReviewRecord(
    String reviewStatus,
    String reviewerRef,
    String reviewedAt,
+   String comments,
+   String source,
    Permissions permissions
 ) {
 
@@ -46,7 +51,7 @@ public record ReviewRecord(
 
    public static ReviewRecord unreviewed(String analysisId, String reportDigest) {
       return new ReviewRecord(analysisId, reportDigest, AnalysisEnvelope.REVIEW_UNREVIEWED,
-         null, null, Permissions.NONE);
+         null, null, null, null, Permissions.NONE);
    }
 
    public Map<String, Object> toMap() {
@@ -57,26 +62,58 @@ public record ReviewRecord(
       map.put("reviewStatus", reviewStatus);
       map.put("reviewerRef", reviewerRef);
       map.put("reviewedAt", reviewedAt);
+      map.put("comments", comments);
+      map.put("source", source);
       map.put("permissions", permissions.toMap());
       return map;
    }
 
+   /**
+    * Strict read path: a reviewed record must carry actor, a valid digest, a parseable review
+    * time, comments and an explicit external source. Anything less is malformed and must never be
+    * treated as reviewed.
+    */
    public static ReviewRecord fromMap(Map<String, Object> map) {
       if (!SCHEMA.equals(map.get("schema"))) {
          throw new IllegalStateException("unsupported analysis review schema: "
             + map.get("schema"));
       }
-      String status = string(map.get("reviewStatus"));
-      if (!AnalysisEnvelope.REVIEW_REVIEWED.equals(status)) {
-         return unreviewed(string(map.get("analysisId")), string(map.get("reportDigest")));
+      String analysisId = requiredString(map, "analysisId");
+      String digest = requiredString(map, "reportDigest");
+      if (!DIGEST.matcher(digest).matches()) {
+         throw new IllegalStateException("analysis review digest is malformed");
       }
-      return new ReviewRecord(string(map.get("analysisId")), string(map.get("reportDigest")),
-         status, string(map.get("reviewerRef")), string(map.get("reviewedAt")),
+      String status = requiredString(map, "reviewStatus");
+      if (AnalysisEnvelope.REVIEW_UNREVIEWED.equals(status)) {
+         return unreviewed(analysisId, digest);
+      }
+      if (!AnalysisEnvelope.REVIEW_REVIEWED.equals(status)) {
+         throw new IllegalStateException("unknown analysis review status: " + status);
+      }
+      String reviewer = requiredString(map, "reviewerRef");
+      String reviewedAt = requiredString(map, "reviewedAt");
+      try {
+         Instant.parse(reviewedAt);
+      } catch (DateTimeParseException e) {
+         throw new IllegalStateException("analysis review time is not a valid timestamp", e);
+      }
+      if (!map.containsKey("comments") || !(map.get("comments") instanceof String comments)) {
+         throw new IllegalStateException("analysis review is missing its comments field");
+      }
+      String source = requiredString(map, "source");
+      if (!ReviewRequest.SOURCES.contains(source)) {
+         throw new IllegalStateException("analysis review has an unknown source: " + source);
+      }
+      return new ReviewRecord(analysisId, digest, status, reviewer, reviewedAt, comments, source,
          Permissions.NONE);
    }
 
-   private static String string(Object value) {
-      return value instanceof String text ? text : null;
+   private static String requiredString(Map<String, Object> map, String key) {
+      Object value = map.get(key);
+      if (!(value instanceof String text) || text.isBlank()) {
+         throw new IllegalStateException("analysis review is missing required field: " + key);
+      }
+      return text;
    }
 
    /**

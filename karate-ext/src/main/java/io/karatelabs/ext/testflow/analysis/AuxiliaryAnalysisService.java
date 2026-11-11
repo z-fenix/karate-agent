@@ -2,6 +2,9 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.automation.AutomationManifest;
+import io.karatelabs.ext.testflow.bug.BugDraftService;
+import io.karatelabs.ext.testflow.core.ApprovalDigest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalService;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
@@ -12,6 +15,12 @@ import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.TestFlowStateMachine;
 import io.karatelabs.ext.testflow.core.ValidationIssue;
 import io.karatelabs.ext.testflow.core.Workspace;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.diagnosis.DiagnosisRequest;
+import io.karatelabs.ext.testflow.diagnosis.FailureAnalysis;
+import io.karatelabs.ext.testflow.diagnosis.FailureClassification;
+import io.karatelabs.ext.testflow.execution.ExecutionEvidenceLinker;
+import io.karatelabs.ext.testflow.execution.RunEvidence;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -19,37 +28,50 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Isolated orchestration for the auxiliary analysis-only toolbox workflows.
  *
  * <p>{@code analyze} creates or continues an {@link TestFlowMode#ANALYSIS} workspace under the
- * same in-process/cross-process lock as the rest of the flow. It validates the common envelope,
- * persists the JSON sidecar and Markdown atomically, and routes only
+ * same in-process/cross-process lock as the rest of the flow and materializes only the
+ * analysis-only layout. It validates the common envelope, persists the JSON sidecar and Markdown
+ * with atomic replacement (authoritative JSON last), and routes only
  * {@code ANALYZING_AUX → REPORTING}, or {@code BLOCKED}/{@code FAILED} on a blocked or unexpected
- * outcome. It never executes automation, SQL, a tracker action, a network call or an implicit
- * model request: the service has no model/network/database capability at all.</p>
+ * outcome. It has no model, network, database or tracker capability.</p>
  *
- * <p>A {@code formal_run} request must be bound to a real persisted formal-failure artifact in a
- * main flow. That binding is read-only and supplies the only {@code formal_run} evidence ref;
- * caller-supplied text can never claim formal provenance. A standalone request carries null
- * approval/run references, no case association and no business test verdict.</p>
+ * <p>A {@code formal_run} request is accepted only after the canonical failure analysis, the
+ * exact persisted run evidence and the exact formal receipt have been verified under the source
+ * main-flow lock. Approval refs are copied only when the current approval snapshots exactly bind
+ * the failed case digest; otherwise they are left null. Caller-supplied text can never claim
+ * formal provenance.</p>
  */
 public final class AuxiliaryAnalysisService {
 
    private static final TestFlowStateMachine STATE_MACHINE = new TestFlowStateMachine();
    private static final AnalysisEnvelopeValidator VALIDATOR = new AnalysisEnvelopeValidator();
+   private static final JsonMapper MAPPER = JsonMapper.builder().build();
    private static final Pattern FLOW_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
+   private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
    private static final String ZERO_DIGEST =
       "0000000000000000000000000000000000000000000000000000000000000000";
    private static final List<String> PROVENANCE_INPUT_KEYS =
       List.of("requirementApprovalRef", "testApprovalRef", "runId", "caseIds");
+   private static final Set<TestFlowState> PRE_FORMAL_STATES = EnumSet.of(
+      TestFlowState.NEW, TestFlowState.INTAKING, TestFlowState.CLARIFYING,
+      TestFlowState.AWAITING_REQUIREMENTS_APPROVAL, TestFlowState.DESIGNING,
+      TestFlowState.REGRESSION_SCOPING, TestFlowState.AUDITING,
+      TestFlowState.AWAITING_CASE_REVIEW, TestFlowState.AWAITING_CASE_APPROVAL,
+      TestFlowState.AUTHORING, TestFlowState.VALIDATING_AUTHORING,
+      TestFlowState.STATIC_VERIFYING, TestFlowState.PROMPT_TESTING);
 
    private final Path projectRoot;
 
@@ -66,7 +88,7 @@ public final class AuxiliaryAnalysisService {
       Objects.requireNonNull(request, "request");
       String flowId = request.flowId() == null
          ? "analysis-" + UUID.randomUUID() : request.flowId();
-      Workspace workspace = Workspace.create(projectRoot, flowId);
+      Workspace workspace = Workspace.createAnalysis(projectRoot, flowId);
       FlowStore store = new FlowStore(workspace);
       try {
          return store.withLock(() -> analyzeLocked(workspace, store, request, flowId));
@@ -86,6 +108,10 @@ public final class AuxiliaryAnalysisService {
             throw new IllegalArgumentException(
                "flow " + flowId + " is not an analysis-only flow");
          }
+         if (current.state() == TestFlowState.BLOCKED) {
+            throw new AnalysisBlockedException(flowId, storedBlockers(current),
+               "analysis flow is blocked: " + flowId);
+         }
          if (current.state() != TestFlowState.NEW) {
             throw new IllegalArgumentException(
                "analysis flow " + flowId + " is already " + current.state()
@@ -100,51 +126,57 @@ public final class AuxiliaryAnalysisService {
       try {
          AnalysisEnvelope envelope;
          try {
-            envelope = buildEnvelope(request);
-         } catch (IllegalArgumentException e) {
-            block(store, List.of(message(e)));
+            envelope = buildEnvelope(flowId, request);
+         } catch (AnalysisBlockedException e) {
+            block(store, e.blockers());
             throw e;
+         } catch (IllegalArgumentException e) {
+            List<String> blockers = List.of("analysis.request.invalid: " + redact(message(e)));
+            block(store, blockers);
+            throw new AnalysisBlockedException(flowId, blockers, "analysis request is invalid",
+               e);
          }
          List<ValidationIssue> issues = VALIDATOR.validate(envelope);
          if (!issues.isEmpty()) {
-            block(store, issueMessages(issues));
-            throw new IllegalArgumentException(
+            List<String> blockers = issueMessages(issues);
+            block(store, blockers);
+            throw new AnalysisBlockedException(flowId, blockers,
                "analysis envelope is invalid: " + summarize(issues));
          }
          AnalysisReport report = writeReport(workspace, flowId, analysisId, envelope);
          Map<String, Object> data = new LinkedHashMap<>();
          data.put("analysis", analysisPointer(report));
-         store.update(current -> withData(STATE_MACHINE.transition(current, TestFlowState.REPORTING),
-            data));
+         store.update(current -> withData(
+            STATE_MACHINE.transition(current, TestFlowState.REPORTING), data));
          return new AnalysisResult(flowId, report, null);
-      } catch (IllegalArgumentException e) {
+      } catch (AnalysisBlockedException e) {
          throw e;
       } catch (RuntimeException e) {
-         fail(store, message(e));
+         fail(store, redact(message(e)));
          throw e;
       }
    }
 
-   private AnalysisEnvelope buildEnvelope(AnalysisRequest request) {
+   private AnalysisEnvelope buildEnvelope(String flowId, AnalysisRequest request) {
       Map<String, Object> inputs = request.inputs();
       for (String key : PROVENANCE_INPUT_KEYS) {
          if (inputs.containsKey(key)) {
-            throw new IllegalArgumentException(
+            throw blocked(flowId, "analysis.inputs.provenance",
                "analysis inputs cannot supply " + key
                   + "; approvals, runs and case association are derived by the trusted adapter");
          }
       }
       String trigger = request.triggerOrigin();
       FormalBinding binding = AnalysisEnvelope.TRIGGER_FORMAL_RUN.equals(trigger)
-         ? bindFormalFailure(request.formalFailureRef()) : FormalBinding.NONE;
+         ? bindFormalFailure(flowId, request.formalFailureRef()) : FormalBinding.NONE;
 
       List<EvidenceRef> evidence = new ArrayList<>();
       if (binding.evidence() != null) {
          evidence.add(binding.evidence());
       }
-      for (EvidenceRef supplied : parseEvidence(inputs.get("evidenceRefs"))) {
+      for (EvidenceRef supplied : parseEvidence(flowId, inputs.get("evidenceRefs"))) {
          if (EvidenceRef.ORIGIN_FORMAL_RUN.equals(supplied.origin())) {
-            throw new IllegalArgumentException(
+            throw blocked(flowId, "analysis.evidence.formal",
                "caller-supplied text cannot claim formal_run evidence origin: " + supplied.ref());
          }
          evidence.add(supplied);
@@ -152,85 +184,384 @@ public final class AuxiliaryAnalysisService {
 
       return new AnalysisEnvelope(
          request.workflowKind(),
-         stringInput(inputs, "workflowVersion", "1.0"),
+         redact(stringInput(inputs, "workflowVersion", "1.0")),
          binding.requirementApprovalRef(),
          binding.testApprovalRef(),
          binding.runId(),
          binding.caseIds(),
-         stringInput(inputs, "environment", null),
-         stringInput(inputs, "version", null),
+         redact(stringInput(inputs, "environment", null)),
+         redact(stringInput(inputs, "version", null)),
          trigger,
          evidence,
-         stringInput(inputs, "verificationStatus",
-            AnalysisEnvelope.VERIFICATION_INSUFFICIENT),
-         parseLibraryMatches(inputs.get("libraryMatches")),
+         redact(stringInput(inputs, "verificationStatus",
+            AnalysisEnvelope.VERIFICATION_INSUFFICIENT)),
+         parseLibraryMatches(flowId, inputs.get("libraryMatches")),
          AnalysisEnvelope.REVIEW_UNREVIEWED,
          null);
    }
 
-   /**
-    * Reads the bound main-flow formal failure artifact without mutating the source flow. Only this
-    * trusted path creates a {@code formal_run} evidence ref.
-    */
-   private FormalBinding bindFormalFailure(String formalFailureRef) {
+   // ------------------------------------------------------------------
+   // Formal failure / exact run / exact approval binding
+   // ------------------------------------------------------------------
+
+   private FormalBinding bindFormalFailure(String flowId, String formalFailureRef) {
       int colon = formalFailureRef == null ? -1 : formalFailureRef.indexOf(':');
       if (colon <= 0 || colon == formalFailureRef.length() - 1) {
-         throw new IllegalArgumentException(
+         throw blocked(flowId, "formal.failure.source.reference",
             "formalFailureRef must be <sourceFlowId>:failures/<file>.json");
       }
       String sourceFlowId = formalFailureRef.substring(0, colon);
       String relative = formalFailureRef.substring(colon + 1);
       if (!FLOW_ID.matcher(sourceFlowId).matches()) {
-         throw new IllegalArgumentException("invalid source flow id: " + sourceFlowId);
+         throw blocked(flowId, "formal.failure.source.reference",
+            "invalid source flow id: " + sourceFlowId);
       }
       if (!relative.startsWith("failures/") || !relative.endsWith(".json")
          || relative.startsWith("/") || relative.contains("..") || relative.contains("\\")) {
-         throw new IllegalArgumentException(
+         throw blocked(flowId, "formal.failure.source.reference",
             "formalFailureRef must point at a persisted failures/*.json artifact");
       }
+      Workspace source;
       try {
-         Workspace source = Workspace.open(projectRoot, sourceFlowId);
-         TestFlowSnapshot sourceFlow = new FlowStore(source).load();
-         if (sourceFlow.mode() != TestFlowMode.REQUIREMENT_TO_AUTOMATION) {
-            throw new IllegalArgumentException(
-               "formalFailureRef source is not a main requirement-to-automation flow");
-         }
-         Path failurePath = source.resolve(relative);
-         if (Files.isSymbolicLink(failurePath)
-            || !Files.isRegularFile(failurePath, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IllegalArgumentException(
-               "bound formal failure artifact does not exist: " + formalFailureRef);
-         }
-         byte[] bytes = Files.readAllBytes(failurePath);
-         Map<String, Object> failure = parseObject(bytes, failurePath);
-         String runId = string(failure.get("runId"));
-         if (runId == null || runId.isBlank()) {
-            throw new IllegalArgumentException(
-               "bound formal failure artifact has no exact run id: " + formalFailureRef);
-         }
-         String origin = string(failure.get("origin"));
-         if (origin != null && !"formal".equals(origin)) {
-            throw new IllegalArgumentException(
-               "bound failure is not a formal run: origin=" + origin);
-         }
-         String caseId = string(failure.get("caseId"));
-         List<String> caseIds = caseId == null || caseId.isBlank()
-            ? List.of() : List.of(caseId);
-         ApprovalService approvals = new ApprovalService(projectRoot);
-         return new FormalBinding(runId, caseIds,
-            approvalId(approvals.requirementsApproval(sourceFlowId)),
-            approvalId(approvals.casesApproval(sourceFlowId)),
-            EvidenceRef.formalRun("run", Sha256.a(bytes), runId));
-      } catch (IllegalArgumentException e) {
+         source = Workspace.open(projectRoot, sourceFlowId);
+      } catch (RuntimeException e) {
+         throw blocked(flowId, "formal.failure.source",
+            "source main flow is missing or unreadable: " + sourceFlowId);
+      }
+      FlowStore sourceStore = new FlowStore(source);
+      try {
+         return sourceStore.withLock(() ->
+            bindFormalFailureLocked(flowId, source, relative));
+      } catch (AnalysisBlockedException e) {
          throw e;
       } catch (RuntimeException e) {
-         throw new IllegalArgumentException(
-            "formalFailureRef is not a readable persisted main-flow formal failure: "
-               + message(e), e);
-      } catch (IOException e) {
-         throw new UncheckedIOException("cannot read the bound formal failure artifact", e);
+         throw blocked(flowId, "formal.failure.source",
+            "cannot verify the source main flow: " + message(e));
+      } catch (Exception e) {
+         throw blocked(flowId, "formal.failure.source",
+            "cannot lock the source main flow: " + message(e));
       }
    }
+
+   private FormalBinding bindFormalFailureLocked(String flowId, Workspace source,
+                                                 String relative) {
+      TestFlowSnapshot sourceFlow = new FlowStore(source).load();
+      if (sourceFlow.mode() != TestFlowMode.REQUIREMENT_TO_AUTOMATION) {
+         throw blocked(flowId, "formal.failure.source.mode",
+            "formalFailureRef source is not a main requirement-to-automation flow");
+      }
+      if (PRE_FORMAL_STATES.contains(sourceFlow.state())) {
+         throw blocked(flowId, "formal.failure.state",
+            "source main flow is " + sourceFlow.state()
+               + " and cannot legitimately own a formal failure");
+      }
+      Path failurePath = source.resolve(relative);
+      if (Files.isSymbolicLink(failurePath)
+         || !Files.isRegularFile(failurePath, LinkOption.NOFOLLOW_LINKS)) {
+         throw blocked(flowId, "formal.failure.source.artifact",
+            "bound formal failure artifact does not exist: " + relative);
+      }
+      byte[] failureBytes;
+      try {
+         failureBytes = Files.readAllBytes(failurePath);
+      } catch (IOException e) {
+         throw blocked(flowId, "formal.failure.source.artifact",
+            "cannot read the bound formal failure artifact: " + relative);
+      }
+      FailureAnalysis failure = canonicalFailure(flowId, failureBytes, failurePath);
+      verifyRunEvidence(flowId, source, failure);
+      Map<String, Map<String, Object>> artifacts =
+         verifyReceipt(flowId, source, failure);
+      verifyFailureEvidence(flowId, source, failure, artifacts);
+      ApprovalBinding approvals = exactApprovals(flowId, source, failure);
+
+      List<String> caseIds = failure.caseId().isBlank()
+         ? List.of() : List.of(failure.caseId());
+      EvidenceRef evidence = EvidenceRef.formalRun("run", Sha256.a(failureBytes),
+         failure.runId());
+      return new FormalBinding(failure.runId(), caseIds, approvals.requirementsRef(),
+         approvals.casesRef(), evidence);
+   }
+
+   private FailureAnalysis canonicalFailure(String flowId, byte[] bytes, Path path) {
+      Map<String, Object> value;
+      try {
+         value = parseObject(bytes);
+      } catch (RuntimeException e) {
+         throw blocked(flowId, "formal.failure.schema",
+            "formal failure artifact is not a JSON object: " + path.getFileName());
+      }
+      if (!FailureAnalysis.SCHEMA.equals(string(value.get("schema")))) {
+         throw blocked(flowId, "formal.failure.schema",
+            "formal failure artifact does not use " + FailureAnalysis.SCHEMA);
+      }
+      if (!DiagnosisRequest.PHASE_FORMAL.equals(string(value.get("phase")))) {
+         throw blocked(flowId, "formal.failure.phase",
+            "formal failure artifact phase must be formal");
+      }
+      String caseId = string(value.get("caseId"));
+      if (caseId == null || caseId.isBlank()) {
+         throw blocked(flowId, "formal.failure.case",
+            "formal failure artifact has no exact case id");
+      }
+      String runId = string(value.get("runId"));
+      if (runId == null || runId.isBlank()) {
+         throw blocked(flowId, "formal.failure.run",
+            "formal failure artifact has no exact run id");
+      }
+      FailureClassification classification;
+      try {
+         classification = FailureClassification.fromWire(string(value.get("classification")));
+      } catch (IllegalArgumentException e) {
+         throw blocked(flowId, "formal.failure.classification",
+            "formal failure artifact has a non-canonical classification");
+      }
+      if (!"formal".equals(string(value.get("origin")))) {
+         throw blocked(flowId, "formal.failure.origin",
+            "formal failure artifact must declare origin=formal, not "
+               + value.get("origin"));
+      }
+      List<String> evidenceRefs = strings(value.get("evidenceRefs"));
+      if (evidenceRefs.isEmpty()) {
+         throw blocked(flowId, "formal.failure.evidence",
+            "formal failure artifact has no exact evidence refs");
+      }
+      String approvedCaseDigest = string(value.get("approvedCaseDigest"));
+      String sourceDigest = string(value.get("sourceDigest"));
+      if (approvedCaseDigest == null || !DIGEST.matcher(approvedCaseDigest).matches()
+         || sourceDigest == null || !DIGEST.matcher(sourceDigest).matches()) {
+         throw blocked(flowId, "formal.failure.identity",
+            "formal failure artifact must carry exact approved-case and source digests");
+      }
+      try {
+         return new FailureAnalysis(FailureAnalysis.SCHEMA, caseId, runId,
+            DiagnosisRequest.PHASE_FORMAL, classification, stringOrEmpty(value.get("rationale")),
+            stringOrEmpty(value.get("expected")), stringOrEmpty(value.get("actual")),
+            stringOrEmpty(value.get("failedAssertionId")), approvedCaseDigest, sourceDigest,
+            "formal", strings(value.get("corroboratingEvidence")),
+            strings(value.get("missingEvidence")), evidenceRefs);
+      } catch (IllegalArgumentException e) {
+         throw blocked(flowId, "formal.failure.canonical",
+            "formal failure artifact violates the canonical contract: " + message(e));
+      }
+   }
+
+   private void verifyRunEvidence(String flowId, Workspace source, FailureAnalysis failure) {
+      Path path = source.resolve(runEvidencePath(failure.runId()));
+      if (Files.isSymbolicLink(path)
+         || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+         throw blocked(flowId, "formal.failure.run",
+            "exact formal run evidence is missing: " + runEvidencePath(failure.runId()));
+      }
+      RunEvidence run;
+      try {
+         run = MAPPER.readValue(Files.readAllBytes(path), RunEvidence.class);
+      } catch (IOException | RuntimeException e) {
+         throw blocked(flowId, "formal.failure.run",
+            "exact formal run evidence is unreadable: " + message(e));
+      }
+      if (!failure.runId().equals(run.runId())
+         || !RunEvidence.ORIGIN_FORMAL.equals(run.origin())
+         || !run.settled()
+         || !RunEvidence.STATUS_FAILED.equals(run.terminalStatus())
+         || run.dryRun() || run.modelInvoked() || run.simulated() || !run.cleanReset()) {
+         throw blocked(flowId, "formal.failure.run",
+            "the bound run is not a settled real formal failure");
+      }
+      if (!failure.sourceDigest().equals(run.sourceDigest())
+         || !failure.approvedCaseDigest().equals(run.approvedCaseDigest())) {
+         throw blocked(flowId, "formal.failure.run",
+            "the bound run source/approved-case identity does not match the failure");
+      }
+      if (run.target() == null || run.target().environment().isBlank()
+         || run.target().provider().isBlank()
+         || isMockOrOracle(run.target().provider())) {
+         throw blocked(flowId, "formal.failure.run",
+            "the bound run has no real SUT/provider evidence");
+      }
+   }
+
+   private Map<String, Map<String, Object>> verifyReceipt(String flowId, Workspace source,
+                                                           FailureAnalysis failure) {
+      String relative = "execution/formal/" + failure.runId() + ".json";
+      Path path = source.resolve(relative);
+      if (Files.isSymbolicLink(path)
+         || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+         throw blocked(flowId, "formal.failure.receipt",
+            "exact formal receipt is missing: " + relative);
+      }
+      Map<String, Object> receipt;
+      try {
+         receipt = parseObject(Files.readAllBytes(path));
+      } catch (IOException | RuntimeException e) {
+         throw blocked(flowId, "formal.failure.receipt",
+            "exact formal receipt is unreadable: " + message(e));
+      }
+      if (!ExecutionEvidenceLinker.SCHEMA.equals(string(receipt.get("schema")))
+         || !"formal".equals(string(receipt.get("origin")))
+         || !Boolean.TRUE.equals(receipt.get("observed"))
+         || !Boolean.TRUE.equals(receipt.get("settled"))
+         || !"failed".equals(string(receipt.get("terminalStatus")))
+         || !Boolean.FALSE.equals(receipt.get("dryRun"))
+         || !Boolean.FALSE.equals(receipt.get("modelInvoked"))
+         || !Boolean.FALSE.equals(receipt.get("simulated"))
+         || !failure.caseId().equals(string(receipt.get("caseId")))
+         || !failure.runId().equals(string(receipt.get("runId")))
+         || !failure.sourceDigest().equals(string(receipt.get("sourceDigest")))
+         || !failure.approvedCaseDigest().equals(string(receipt.get("approvedCaseDigest")))) {
+         throw blocked(flowId, "formal.failure.receipt",
+            "the exact formal receipt does not bind this failed run/case/source");
+      }
+      Map<String, Object> target = map(receipt.get("target"));
+      String environment = string(target.get("environment"));
+      String provider = string(target.get("provider"));
+      if (environment == null || environment.isBlank()
+         || provider == null || provider.isBlank() || isMockOrOracle(provider)) {
+         throw blocked(flowId, "formal.failure.receipt",
+            "the exact formal receipt has no real SUT/provider evidence");
+      }
+      if (!runEvidencePath(failure.runId()).equals(string(receipt.get("evidenceRef")))) {
+         throw blocked(flowId, "formal.failure.receipt",
+            "the exact formal receipt does not reference the exact run evidence");
+      }
+      Map<String, Map<String, Object>> artifacts = new LinkedHashMap<>();
+      for (Map<String, Object> artifact : objects(receipt.get("artifacts"))) {
+         String artifactPath = string(artifact.get("path"));
+         if (artifactPath != null && !artifactPath.isBlank()) {
+            artifacts.put(artifactPath, artifact);
+         }
+      }
+      return artifacts;
+   }
+
+   private void verifyFailureEvidence(String flowId, Workspace source, FailureAnalysis failure,
+                                      Map<String, Map<String, Object>> artifacts) {
+      String expectedRunRef = runEvidencePath(failure.runId());
+      if (!failure.evidenceRefs().contains(expectedRunRef)) {
+         throw blocked(flowId, "formal.failure.evidence",
+            "the formal failure must reference its exact run evidence");
+      }
+      for (String reference : failure.evidenceRefs()) {
+         Map<String, Object> recorded = artifacts.get(reference);
+         if (recorded == null) {
+            throw blocked(flowId, "formal.failure.artifact",
+               "evidence ref is not recorded by the exact formal receipt: " + reference);
+         }
+         Path path;
+         try {
+            path = source.resolve(reference);
+         } catch (RuntimeException e) {
+            throw blocked(flowId, "formal.failure.artifact",
+               "evidence ref escapes the source workspace: " + reference);
+         }
+         if (Files.isSymbolicLink(path)
+            || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw blocked(flowId, "formal.failure.artifact",
+               "evidence ref is not a confined regular artifact: " + reference);
+         }
+         byte[] bytes;
+         try {
+            bytes = Files.readAllBytes(path);
+         } catch (IOException e) {
+            throw blocked(flowId, "formal.failure.artifact",
+               "evidence ref is unreadable: " + reference);
+         }
+         Object size = recorded.get("size");
+         if (!(recorded.get("sha256") instanceof String sha)
+            || !(size instanceof Number number)
+            || !sha.equals(Sha256.a(bytes)) || number.longValue() != bytes.length) {
+            throw blocked(flowId, "formal.failure.artifact",
+               "evidence bytes do not match their recorded digest/size: " + reference);
+         }
+      }
+   }
+
+   /**
+    * Copies approval refs only when the current snapshots exactly bind the failed case. Any
+    * unreadable or drifted approval is treated as no exact identity.
+    */
+   private ApprovalBinding exactApprovals(String flowId, Workspace source,
+                                          FailureAnalysis failure) {
+      try {
+         ApprovalService approvals = new ApprovalService(projectRoot);
+         ApprovalRecord cases = approvals.casesApproval(source.flowId());
+         ApprovalRecord requirements = approvals.requirementsApproval(source.flowId());
+         if (cases == null || requirements == null) {
+            return ApprovalBinding.NONE;
+         }
+         Map<String, Object> caseSnapshot = verifiedSnapshot(source, cases);
+         Map<String, Object> caseRecord = parseObject(Files.readAllBytes(source.resolve(
+            "approvals/cases-" + cases.approvalId() + ".json")));
+         if (!strings(caseRecord.get("selectedCaseIds")).contains(failure.caseId())) {
+            return ApprovalBinding.NONE;
+         }
+         if (!requirements.approvalId().equals(
+            string(caseRecord.get("requirementsApprovalId")))) {
+            return ApprovalBinding.NONE;
+         }
+         if (!strings(caseSnapshot.get("selectedCaseIds")).isEmpty()
+            && !strings(caseSnapshot.get("selectedCaseIds")).contains(failure.caseId())) {
+            return ApprovalBinding.NONE;
+         }
+         Map<String, Object> definition = null;
+         for (Map<String, Object> row : objects(caseSnapshot.get("formalCases"))) {
+            if (failure.caseId().equals(string(row.get("caseId")))) {
+               definition = row;
+               break;
+            }
+         }
+         if (definition == null) {
+            return ApprovalBinding.NONE;
+         }
+         CanonicalCase canonical = canonicalCase(definition);
+         if (!failure.approvedCaseDigest().equals(
+            AutomationManifest.caseDigest(canonical))) {
+            return ApprovalBinding.NONE;
+         }
+         verifiedSnapshot(source, requirements);
+         return new ApprovalBinding(requirements.approvalId(), cases.approvalId());
+      } catch (IOException | RuntimeException e) {
+         return ApprovalBinding.NONE;
+      }
+   }
+
+   private Map<String, Object> verifiedSnapshot(Workspace source, ApprovalRecord approval) {
+      Path path = source.resolve(approval.snapshot().path());
+      if (Files.isSymbolicLink(path)
+         || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+         throw new IllegalStateException("approval snapshot is missing");
+      }
+      byte[] bytes;
+      try {
+         bytes = Files.readAllBytes(path);
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
+      if (!approval.snapshot().sha256().equals(Sha256.a(bytes))
+         || approval.snapshot().size() != bytes.length) {
+         throw new IllegalStateException("approval snapshot bytes changed");
+      }
+      Map<String, Object> snapshot = parseObject(bytes);
+      if (!ApprovalDigest.COMPLETED_SCHEMA.equals(string(snapshot.get("schema")))
+         || !approval.kind().equals(string(snapshot.get("kind")))
+         || !approval.digest().equals(string(snapshot.get("digest")))) {
+         throw new IllegalStateException("approval snapshot identity is stale");
+      }
+      return snapshot;
+   }
+
+   private CanonicalCase canonicalCase(Map<String, Object> definition) {
+      return new CanonicalCase(string(definition.get("caseId")),
+         string(definition.get("module")), string(definition.get("title")),
+         string(definition.get("preconditions")), string(definition.get("steps")),
+         string(definition.get("expectedResult")), string(definition.get("priority")), "",
+         string(definition.get("caseSet")), string(definition.get("gap")),
+         map(definition.get("metadata")));
+   }
+
+   // ------------------------------------------------------------------
+   // Report persistence and rendering
+   // ------------------------------------------------------------------
 
    private AnalysisReport writeReport(Workspace workspace, String flowId, String analysisId,
                                       AnalysisEnvelope envelope) {
@@ -239,26 +570,23 @@ public final class AuxiliaryAnalysisService {
       String linkageStatus = envelope.workflow() == AnalysisKind.LINKAGE ? "incomplete" : null;
 
       byte[] markdown = renderMarkdown(analysisId, envelope).getBytes(StandardCharsets.UTF_8);
-      ArtifactRef markdownRef = workspace.writeNew(directory + "/report.md", markdown);
+      ArtifactRef markdownRef = workspace.replaceAtomic(directory + "/report.md", markdown);
 
       AnalysisReport placeholder = new AnalysisReport(analysisId, envelope, markdownRef.path(),
          jsonPath, ZERO_DIGEST, linkageStatus);
       Map<String, Object> document = placeholder.toDocument(flowId, markdownRef.sha256());
+      AnalysisReport.validateDocument(document);
       byte[] json = pretty(document);
       String digest = Sha256.a(json);
-      ArtifactRef jsonRef = workspace.writeNew(jsonPath, json);
+      ArtifactRef jsonRef = workspace.replaceAtomic(jsonPath, json);
       if (!jsonPath.equals(jsonRef.path())) {
          throw new IllegalStateException(
-            "analysis report path was unexpectedly deduplicated: " + jsonRef.path());
+            "analysis report path was unexpectedly replaced: " + jsonRef.path());
       }
       return new AnalysisReport(analysisId, envelope, markdownRef.path(), jsonRef.path(),
          digest, linkageStatus);
    }
 
-   /**
-    * Common envelope sections only. Workflow-specific sections are added by the typed projection
-    * in later tasks rather than filled with placeholder domain results.
-    */
    private String renderMarkdown(String analysisId, AnalysisEnvelope envelope) {
       StringBuilder out = new StringBuilder();
       out.append("# Auxiliary analysis report\n\n");
@@ -325,42 +653,71 @@ public final class AuxiliaryAnalysisService {
       if (value == null) {
          return "";
       }
-      return String.valueOf(value).replace("\r", " ").replace("\n", " ").replace("|", "\\|");
+      return String.valueOf(value)
+         .replace("&", "&amp;")
+         .replace("<", "&lt;")
+         .replace(">", "&gt;")
+         .replace("\r", " ")
+         .replace("\n", " ")
+         .replace("|", "\\|");
    }
 
-   private List<EvidenceRef> parseEvidence(Object raw) {
+   // ------------------------------------------------------------------
+   // Input parsing / redaction
+   // ------------------------------------------------------------------
+
+   private List<EvidenceRef> parseEvidence(String flowId, Object raw) {
       List<EvidenceRef> evidence = new ArrayList<>();
       if (raw == null) {
          return evidence;
       }
       if (!(raw instanceof List<?> list)) {
-         throw new IllegalArgumentException("analysis inputs.evidenceRefs must be an array");
+         throw blocked(flowId, "analysis.inputs.evidence",
+            "analysis inputs.evidenceRefs must be an array");
       }
       for (Object element : list) {
          if (!(element instanceof Map<?, ?> map)) {
-            throw new IllegalArgumentException(
+            throw blocked(flowId, "analysis.inputs.evidence",
                "analysis inputs.evidenceRefs must contain objects");
          }
          Map<String, Object> values = stringMap(map);
-         evidence.add(EvidenceRef.fromMap(values));
+         if (string(values.get("ref")) == null || string(values.get("ref")).isBlank()
+            || string(values.get("origin")) == null
+            || string(values.get("origin")).isBlank()) {
+            throw blocked(flowId, "analysis.inputs.evidence",
+               "each evidence ref requires a ref and origin");
+         }
+         List<String> parents = new ArrayList<>();
+         for (String parent : strings(values.get("parentEvidenceRefs"))) {
+            parents.add(redact(parent));
+         }
+         evidence.add(new EvidenceRef(redact(string(values.get("ref"))),
+            string(values.get("origin")), string(values.get("sha256")),
+            redactNullable(string(values.get("runId"))),
+            redactNullable(string(values.get("analysisId"))), parents));
       }
       return evidence;
    }
 
-   private List<AnalysisEnvelope.LibraryMatch> parseLibraryMatches(Object raw) {
+   private List<AnalysisEnvelope.LibraryMatch> parseLibraryMatches(String flowId, Object raw) {
       List<AnalysisEnvelope.LibraryMatch> matches = new ArrayList<>();
       if (raw == null) {
          return matches;
       }
       if (!(raw instanceof List<?> list)) {
-         throw new IllegalArgumentException("analysis inputs.libraryMatches must be an array");
+         throw blocked(flowId, "analysis.inputs.library",
+            "analysis inputs.libraryMatches must be an array");
       }
       for (Object element : list) {
          if (!(element instanceof Map<?, ?> map)) {
-            throw new IllegalArgumentException(
+            throw blocked(flowId, "analysis.inputs.library",
                "analysis inputs.libraryMatches must contain objects");
          }
-         matches.add(AnalysisEnvelope.LibraryMatch.fromMap(stringMap(map)));
+         Map<String, Object> values = stringMap(map);
+         matches.add(new AnalysisEnvelope.LibraryMatch(
+            redactNullable(string(values.get("libraryId"))),
+            redactNullable(string(values.get("libraryVersion"))),
+            redactNullable(string(values.get("matchedEvidenceRef")))));
       }
       return matches;
    }
@@ -376,6 +733,18 @@ public final class AuxiliaryAnalysisService {
       return text;
    }
 
+   private static String redact(String value) {
+      return BugDraftService.redact(value);
+   }
+
+   private static String redactNullable(String value) {
+      return value == null ? null : redact(value);
+   }
+
+   // ------------------------------------------------------------------
+   // Flow data / helpers
+   // ------------------------------------------------------------------
+
    private Map<String, Object> analysisPointer(AnalysisReport report) {
       Map<String, Object> pointer = new LinkedHashMap<>();
       pointer.put("analysisId", report.analysisId());
@@ -387,6 +756,22 @@ public final class AuxiliaryAnalysisService {
       pointer.put("linkageStatus", report.linkageStatus());
       pointer.put("reviewStatus", AnalysisEnvelope.REVIEW_UNREVIEWED);
       return pointer;
+   }
+
+   private static List<String> storedBlockers(TestFlowSnapshot flow) {
+      Object raw = flow.data().get("analysisBlockers");
+      if (raw instanceof List<?> list) {
+         List<String> blockers = new ArrayList<>();
+         for (Object element : list) {
+            if (element instanceof String text) {
+               blockers.add(text);
+            }
+         }
+         if (!blockers.isEmpty()) {
+            return blockers;
+         }
+      }
+      return List.of("analysis.blocked: the analysis flow is blocked");
    }
 
    private static void block(FlowStore store, List<String> blockers) {
@@ -434,16 +819,47 @@ public final class AuxiliaryAnalysisService {
       return String.join(", ", codes);
    }
 
-   private static String approvalId(ApprovalRecord approval) {
-      return approval == null ? null : approval.approvalId();
+   private static AnalysisBlockedException blocked(String flowId, String code, String message) {
+      String redacted = redact(message);
+      return new AnalysisBlockedException(flowId, List.of(code + ": " + redacted), redacted);
    }
 
-   private static Map<String, Object> parseObject(byte[] bytes, Path path) {
+   private static String runEvidencePath(String runId) {
+      return "runs/" + runId + "/testflow-run-evidence.json";
+   }
+
+   private static boolean isMockOrOracle(String provider) {
+      String value = provider == null ? "" : provider.toLowerCase(java.util.Locale.ROOT);
+      return value.contains("mock") || value.contains("model") || value.contains("oracle")
+         || value.contains("stub") || value.contains("fake");
+   }
+
+   private static Map<String, Object> parseObject(byte[] bytes) {
       Object parsed = Json.parseStrict(new String(bytes, StandardCharsets.UTF_8));
       if (!(parsed instanceof Map<?, ?> map)) {
-         throw new IllegalArgumentException(path + " must contain a JSON object");
+         throw new IllegalArgumentException("artifact must contain a JSON object");
       }
       return stringMap(map);
+   }
+
+   private static Map<String, Object> map(Object value) {
+      if (!(value instanceof Map<?, ?> map)) {
+         return Map.of();
+      }
+      return stringMap(map);
+   }
+
+   private static List<Map<String, Object>> objects(Object value) {
+      if (!(value instanceof List<?> list)) {
+         return List.of();
+      }
+      List<Map<String, Object>> values = new ArrayList<>();
+      for (Object element : list) {
+         if (element instanceof Map<?, ?> map) {
+            values.add(stringMap(map));
+         }
+      }
+      return values;
    }
 
    private static Map<String, Object> stringMap(Map<?, ?> map) {
@@ -452,8 +868,25 @@ public final class AuxiliaryAnalysisService {
       return values;
    }
 
+   private static List<String> strings(Object value) {
+      if (!(value instanceof List<?> list)) {
+         return List.of();
+      }
+      List<String> values = new ArrayList<>();
+      for (Object element : list) {
+         if (element instanceof String text && !text.isBlank()) {
+            values.add(text);
+         }
+      }
+      return values;
+   }
+
    private static String string(Object value) {
       return value instanceof String text ? text : null;
+   }
+
+   private static String stringOrEmpty(Object value) {
+      return value instanceof String text ? text : "";
    }
 
    private static byte[] pretty(Map<String, Object> value) {
@@ -471,5 +904,10 @@ public final class AuxiliaryAnalysisService {
                                 EvidenceRef evidence) {
 
       static final FormalBinding NONE = new FormalBinding(null, List.of(), null, null, null);
+   }
+
+   private record ApprovalBinding(String requirementsRef, String casesRef) {
+
+      static final ApprovalBinding NONE = new ApprovalBinding(null, null);
    }
 }

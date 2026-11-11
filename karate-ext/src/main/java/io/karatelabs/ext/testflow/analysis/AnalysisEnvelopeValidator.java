@@ -78,6 +78,12 @@ public final class AnalysisEnvelopeValidator {
             "verificationStatus must be one of "
                + AnalysisEnvelope.VERIFICATION_STATUSES + ", not " + envelope.verificationStatus()));
       }
+      if (AnalysisEnvelope.VERIFICATION_OBSERVED.equals(envelope.verificationStatus())
+         && envelope.evidenceRefs().isEmpty()) {
+         issues.add(ValidationIssue.of("verification.observed.evidence.missing",
+            "an observed claim requires at least one evidence ref; empty evidence may only be "
+               + "inferred, pending_verification or insufficient_evidence"));
+      }
    }
 
    private void validateEvidence(AnalysisEnvelope envelope, List<ValidationIssue> issues) {

@@ -1,5 +1,10 @@
 package io.karatelabs.ext.testflow.analysis;
 
+import io.karatelabs.common.Json;
+import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -61,12 +66,52 @@ public record AnalysisReport(
       return document;
    }
 
+   /**
+    * Applies the shipped report and envelope schemas to the actual persisted sidecar shape. This
+    * is the runtime enforcement point; the hand-written envelope validator adds semantic rules on
+    * top of it.
+    */
+   public static void validateDocument(Map<String, Object> document) {
+      Objects.requireNonNull(document, "document");
+      validateWith("analysis-report.schema.json", document, "analysis report");
+      validateWith("analysis-envelope.schema.json", document.get("envelope"),
+         "analysis envelope");
+   }
+
+   private static void validateWith(String resource, Object value, String label) {
+      Object schema = schema(resource);
+      var result = CompiledSchema.compile(schema).validate(value);
+      if (!result.valid) {
+         throw new IllegalStateException(
+            label + " violates " + resource + ": " + result.message());
+      }
+   }
+
+   private static Object schema(String name) {
+      String path = "META-INF/karate/test-flow/" + name;
+      try (InputStream stream = AnalysisReport.class.getClassLoader()
+         .getResourceAsStream(path)) {
+         if (stream == null) {
+            throw new IllegalStateException("missing schema resource: " + path);
+         }
+         Object parsed = Json.parseStrict(new String(stream.readAllBytes(),
+            java.nio.charset.StandardCharsets.UTF_8));
+         if (!(parsed instanceof Map<?, ?>)) {
+            throw new IllegalStateException("schema resource is not a JSON object: " + path);
+         }
+         return parsed;
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read schema resource: " + path, e);
+      }
+   }
+
    public static AnalysisReport fromDocument(Map<String, Object> document, String reportDigest) {
       Objects.requireNonNull(document, "document");
       if (!SCHEMA.equals(document.get("schema"))) {
          throw new IllegalStateException(
             "unsupported analysis report schema: " + document.get("schema"));
       }
+      validateDocument(document);
       return new AnalysisReport(string(document.get("analysisId")),
          AnalysisEnvelope.fromMap(object(document.get("envelope"))),
          string(document.get("markdownPath")), string(document.get("jsonPath")),

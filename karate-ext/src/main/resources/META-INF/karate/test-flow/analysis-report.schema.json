@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "karate-test-flow-analysis-report/v1",
+  "title": "Karate TestFlow auxiliary analysis report sidecar",
+  "description": "The persisted report.json sidecar. It is validated at write time and wraps the common analysis envelope. The envelope semantics (origins, parent links, review state) are additionally enforced by AnalysisEnvelopeValidator.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "karate-test-flow-analysis-report/v1" },
+    "analysisId": { "type": "string", "minLength": 1 },
+    "flowId": { "type": "string", "minLength": 1 },
+    "envelope": { "$ref": "#/$defs/envelope" },
+    "markdownPath": { "type": "string", "minLength": 1 },
+    "markdownSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "jsonPath": { "type": "string", "minLength": 1 },
+    "linkageStatus": { "type": ["string", "null"] },
+    "businessTestVerdict": { "type": "null" }
+  },
+  "required": [
+    "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
+    "jsonPath", "linkageStatus", "businessTestVerdict"
+  ],
+  "$defs": {
+    "envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workflow": {
+          "enum": ["regression", "log", "bug", "sql", "prompt", "linkage"]
+        },
+        "workflowVersion": { "type": "string", "minLength": 1 },
+        "requirementApprovalRef": { "type": ["string", "null"] },
+        "testApprovalRef": { "type": ["string", "null"] },
+        "runId": { "type": ["string", "null"] },
+        "caseIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "environment": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "triggerOrigin": { "enum": ["formal_run", "user_supplied"] },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ref", "origin"],
+            "properties": {
+              "ref": { "type": "string", "minLength": 1 },
+              "origin": {
+                "enum": ["formal_run", "user_supplied", "derived", "library"]
+              },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "runId": { "type": "string" },
+              "analysisId": { "type": "string" },
+              "parentEvidenceRefs": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "verificationStatus": {
+          "enum": ["observed", "inferred", "pending_verification", "insufficient_evidence"]
+        },
+        "libraryMatches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["libraryId", "libraryVersion", "matchedEvidenceRef"],
+            "properties": {
+              "libraryId": { "type": "string", "minLength": 1 },
+              "libraryVersion": { "type": "string", "minLength": 1 },
+              "matchedEvidenceRef": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "reviewStatus": { "enum": ["unreviewed", "reviewed"] },
+        "reviewerRef": { "type": ["string", "null"] }
+      },
+      "required": [
+        "workflow", "workflowVersion", "requirementApprovalRef", "testApprovalRef",
+        "runId", "caseIds", "environment", "version", "triggerOrigin", "evidenceRefs",
+        "verificationStatus", "libraryMatches", "reviewStatus", "reviewerRef"
+      ]
+    }
+  }
+}

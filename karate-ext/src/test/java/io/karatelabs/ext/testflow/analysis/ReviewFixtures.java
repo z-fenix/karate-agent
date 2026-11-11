@@ -10,6 +10,8 @@ import java.nio.file.Path;
 public final class ReviewFixtures {
 
    public static final String REVIEWER = "reviewer-1";
+   public static final String COMMENTS = "Reviewed the local evidence and hypotheses.";
+   public static final String SOURCE = "cli";
 
    private ReviewFixtures() {
    }
@@ -20,19 +22,24 @@ public final class ReviewFixtures {
       String analysisId = report.getParent().getFileName().toString();
       try {
          return new ReviewRequest(analysisId, REVIEWER,
-            Sha256.a(Files.readAllBytes(report)));
+            Sha256.a(Files.readAllBytes(report)), COMMENTS, SOURCE);
       } catch (IOException e) {
          throw new UncheckedIOException(e);
       }
    }
 
    public static ReviewRequest forAnalysis(String analysisId, String expectedDigest) {
-      return new ReviewRequest(analysisId, REVIEWER, expectedDigest);
+      return new ReviewRequest(analysisId, REVIEWER, expectedDigest, COMMENTS, SOURCE);
    }
 
    public static ReviewRequest withReviewer(String analysisId, String reviewer,
                                             String expectedDigest) {
-      return new ReviewRequest(analysisId, reviewer, expectedDigest);
+      return new ReviewRequest(analysisId, reviewer, expectedDigest, COMMENTS, SOURCE);
+   }
+
+   public static ReviewRequest withCommentsAndSource(String analysisId, String digest,
+                                                     String comments, String source) {
+      return new ReviewRequest(analysisId, REVIEWER, digest, comments, source);
    }
 
    public static String staleDigest() {

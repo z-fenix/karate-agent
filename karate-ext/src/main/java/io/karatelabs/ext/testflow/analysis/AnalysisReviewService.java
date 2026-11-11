@@ -2,6 +2,7 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.bug.BugDraftService;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.TestFlowMode;
 import io.karatelabs.ext.testflow.core.TestFlowSnapshot;
@@ -25,10 +26,12 @@ import java.util.regex.Pattern;
 /**
  * Digest-bound external review of a persisted analysis report.
  *
- * <p>Review is read/validate/write only: it never changes the flow state, never writes an
- * approval, a run, a Bug or a tracker key, and grants no execution, publish, database, SQL or
- * rule-library permission. A review record binds the exact report digest the human saw; if the
- * report content changes afterwards, {@link #status(String)} reports it as unreviewed again.</p>
+ * <p>The review binding covers both persisted artifacts: the exact {@code report.json} bytes and
+ * the exact {@code report.md} bytes, whose SHA-256 must match {@code report.json.markdownSha256}.
+ * The report must also carry the committed analysis pointer. A Markdown-only or JSON-only edit
+ * therefore invalidates the review. Review is read/validate/write only: it never changes the flow
+ * state, never writes an approval, run, Bug or tracker key, and grants no execution, publish,
+ * database, SQL or rule-library permission.</p>
  */
 public final class AnalysisReviewService {
 
@@ -74,15 +77,15 @@ public final class AnalysisReviewService {
    }
 
    private ReviewRecord reviewLocked(Workspace workspace, ReviewRequest request) {
-      Path report = reportPath(workspace, request.analysisId());
-      String digest = Sha256.a(read(report));
-      if (!digest.equals(request.expectedReportDigest())) {
-         throw new IllegalStateException(
+      Binding binding = currentBinding(workspace, request.analysisId());
+      if (!binding.reportDigest().equals(request.expectedReportDigest())) {
+         throw new AnalysisReviewStaleException(request.analysisId(),
             "stale analysis report digest: the report changed after the reviewer read it");
       }
       validateReviewer(request.reviewerRef());
-      ReviewRecord record = new ReviewRecord(request.analysisId(), digest,
-         AnalysisEnvelope.REVIEW_REVIEWED, request.reviewerRef(), Instant.now().toString(),
+      ReviewRecord record = new ReviewRecord(request.analysisId(), binding.reportDigest(),
+         AnalysisEnvelope.REVIEW_REVIEWED, redact(request.reviewerRef()),
+         Instant.now().toString(), redact(request.comments()), request.source(),
          ReviewRecord.Permissions.NONE);
       workspace.replaceAtomic(reviewPath(request.analysisId()), pretty(record.toMap()));
       return record;
@@ -90,6 +93,13 @@ public final class AnalysisReviewService {
 
    private ReviewRecord statusLocked(Workspace workspace, String analysisId) {
       String digest = Sha256.a(read(reportPath(workspace, analysisId)));
+      Binding binding;
+      try {
+         binding = currentBinding(workspace, analysisId);
+         digest = binding.reportDigest();
+      } catch (AnalysisReviewStaleException e) {
+         return ReviewRecord.unreviewed(analysisId, digest);
+      }
       Path record = workspace.resolve(reviewPath(analysisId));
       if (Files.isSymbolicLink(record)
          || !Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS)) {
@@ -98,13 +108,62 @@ public final class AnalysisReviewService {
       try {
          ReviewRecord stored = ReviewRecord.fromMap(parseObject(read(record)));
          if (stored.reviewed() && digest.equals(stored.reportDigest())
-            && !blank(stored.reviewerRef())) {
-            return stored;
+            && !blank(stored.reviewerRef()) && !blank(stored.reviewedAt())
+            && stored.comments() != null && !blank(stored.source())) {
+            return new ReviewRecord(stored.analysisId(), stored.reportDigest(),
+               stored.reviewStatus(), redact(stored.reviewerRef()), stored.reviewedAt(),
+               redact(stored.comments()), stored.source(), ReviewRecord.Permissions.NONE);
          }
       } catch (RuntimeException ignored) {
-         // A tampered or unreadable review never counts as reviewed.
+         // A tampered, truncated or malformed review never counts as reviewed.
       }
       return ReviewRecord.unreviewed(analysisId, digest);
+   }
+
+   /**
+    * Verifies the committed report binding: report JSON digest, exact Markdown path and digest,
+    * and the flow's committed analysis pointer identity.
+    */
+   private Binding currentBinding(Workspace workspace, String analysisId) {
+      Path report = reportPath(workspace, analysisId);
+      byte[] json = read(report);
+      String digest = Sha256.a(json);
+      Map<String, Object> document;
+      try {
+         document = parseObject(json);
+      } catch (RuntimeException e) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "analysis report is not a readable JSON object", e);
+      }
+      String expectedMarkdown = "analyses/" + analysisId + "/report.md";
+      if (!expectedMarkdown.equals(string(document.get("markdownPath")))) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "analysis report Markdown path is not the committed artifact");
+      }
+      Object recordedMarkdownDigest = document.get("markdownSha256");
+      if (!(recordedMarkdownDigest instanceof String expected)
+         || !expected.matches("[0-9a-f]{64}")) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "analysis report has no valid Markdown digest");
+      }
+      Path markdown = workspace.resolve(expectedMarkdown);
+      if (Files.isSymbolicLink(markdown)
+         || !Files.isRegularFile(markdown, LinkOption.NOFOLLOW_LINKS)) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "analysis report Markdown is missing or not a regular file");
+      }
+      if (!expected.equals(Sha256.a(read(markdown)))) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "analysis report Markdown bytes changed after the report was written");
+      }
+      TestFlowSnapshot flow = new FlowStore(workspace).load();
+      Object rawPointer = flow.data().get("analysis");
+      if (!(rawPointer instanceof Map<?, ?> pointer)
+         || !analysisId.equals(string(pointer.get("analysisId")))) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "analysis report is not committed by the flow pointer");
+      }
+      return new Binding(digest);
    }
 
    private static void validateReviewer(String reviewerRef) {
@@ -117,9 +176,12 @@ public final class AnalysisReviewService {
       }
    }
 
+   private static String redact(String value) {
+      return BugDraftService.redact(value);
+   }
+
    /**
-    * Locates the one analysis-only flow workspace that owns the persisted report. Scanning is
-    * read-only and each opened workspace is confined to the project root by {@link Workspace}.
+    * Locates the one analysis-only flow workspace that owns the persisted report.
     */
    static Workspace workspaceFor(Path projectRoot, String analysisId) {
       validateAnalysisId(analysisId);
@@ -204,7 +266,14 @@ public final class AnalysisReviewService {
       return (Json.of(value).toStringPretty() + "\n").getBytes(StandardCharsets.UTF_8);
    }
 
+   private static String string(Object value) {
+      return value instanceof String text ? text : null;
+   }
+
    private static boolean blank(String value) {
       return value == null || value.isBlank();
+   }
+
+   private record Binding(String reportDigest) {
    }
 }

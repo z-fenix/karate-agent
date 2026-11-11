@@ -12,6 +12,7 @@ import io.karatelabs.ext.agent.runtime.JavaScriptExecutor;
 import io.karatelabs.ext.agent.runtime.ToolExecutor;
 import io.karatelabs.ext.testflow.StartRequest;
 import io.karatelabs.ext.testflow.TestFlowService;
+import io.karatelabs.ext.testflow.analysis.AnalysisFixtures;
 import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
@@ -152,12 +153,117 @@ public class TestFlowTest {
       Map<String, Object> reviewed = asMap(review.call(null, Map.of(
          "analysisId", analysisId,
          "reviewerRef", "reviewer-1",
-         "expectedReportDigest", analyzed.get("reportDigest"))));
+         "expectedReportDigest", analyzed.get("reportDigest"),
+         "comments", "Reviewed from the JS control surface.")));
       assertEquals("reviewed", reviewed.get("reviewStatus"));
       assertEquals(analysisId, reviewed.get("analysisId"));
+      assertEquals("Reviewed from the JS control surface.", reviewed.get("comments"));
+      assertEquals("jsapi", reviewed.get("source"));
       Map<?, ?> permissions = (Map<?, ?>) reviewed.get("permissions");
       assertEquals(false, permissions.get("canExecute"));
       assertEquals(false, permissions.get("canPublish"));
+   }
+
+   @Test
+   public void analyzeBlockedReturns409WithExactFlowIdAndBlockers() throws Exception {
+      Path root = temp.newFolder("analysis-blocked").toPath();
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
+
+      Map<String, Object> blocked = asMap(analyze.call(null, Map.of(
+         "flowId", "blocked-api",
+         "workflowKind", "log",
+         "triggerOrigin", "user_supplied",
+         "inputs", Map.of(
+            "workflowVersion", "1.0",
+            "version", "2.1.0",
+            "verificationStatus", "insufficient_evidence",
+            "evidenceRefs", List.of(),
+            "libraryMatches", List.of()))));
+      assertEquals(409, ((Number) blocked.get("status")).intValue());
+      assertEquals("ANALYSIS_BLOCKED", blocked.get("code"));
+      assertEquals("blocked-api", blocked.get("flowId"));
+      assertTrue(blocked.get("blockers") instanceof List<?>);
+      assertTrue(blocked.get("blockers").toString().contains("analysis.environment.missing"));
+
+      Map<String, Object> retry = asMap(analyze.call(null, Map.of(
+         "flowId", "blocked-api",
+         "workflowKind", "log",
+         "triggerOrigin", "user_supplied",
+         "inputs", Map.of(
+            "workflowVersion", "1.0",
+            "version", "2.1.0",
+            "verificationStatus", "insufficient_evidence",
+            "evidenceRefs", List.of(),
+            "libraryMatches", List.of()))));
+      assertEquals("ANALYSIS_BLOCKED", retry.get("code"));
+      assertEquals("blocked-api", retry.get("flowId"));
+
+      Map<String, Object> generated = asMap(analyze.call(null, Map.of(
+         "workflowKind", "log",
+         "triggerOrigin", "user_supplied",
+         "inputs", Map.of(
+            "workflowVersion", "1.0",
+            "version", "2.1.0",
+            "verificationStatus", "insufficient_evidence",
+            "evidenceRefs", List.of(),
+            "libraryMatches", List.of()))));
+      assertEquals("ANALYSIS_BLOCKED", generated.get("code"));
+      assertTrue(String.valueOf(generated.get("flowId")),
+         String.valueOf(generated.get("flowId")).startsWith("analysis-"));
+   }
+
+   @Test
+   public void staleReviewReturns409StaleCode() throws Exception {
+      Path root = temp.newFolder("analysis-stale").toPath();
+      AnalysisFixtures.install(root);
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
+      Map<String, Object> analyzed = asMap(analyze.call(null, Map.of(
+         "flowId", "stale-api",
+         "workflowKind", "log",
+         "triggerOrigin", "user_supplied",
+         "inputs", Map.of(
+            "workflowVersion", "1.0",
+            "environment", "staging",
+            "version", "2.1.0",
+            "verificationStatus", "insufficient_evidence",
+            "evidenceRefs", List.of(),
+            "libraryMatches", List.of()))));
+      String analysisId = (String) analyzed.get("analysisId");
+      String digest = (String) analyzed.get("reportDigest");
+
+      JavaCallable review = (JavaCallable) api.jsGet("review");
+      asMap(review.call(null, Map.of("analysisId", analysisId, "reviewerRef", "reviewer-1",
+         "expectedReportDigest", digest, "comments", "first review")));
+      AnalysisFixtures.changeReportBody(analysisId);
+
+      Map<String, Object> stale = asMap(review.call(null, Map.of(
+         "analysisId", analysisId, "reviewerRef", "reviewer-1",
+         "expectedReportDigest", digest, "comments", "stale review")));
+      assertEquals(409, ((Number) stale.get("status")).intValue());
+      assertEquals("ANALYSIS_REVIEW_STALE", stale.get("code"));
+   }
+
+   @Test
+   public void analyzeSuccessOutputRedactsCallerValues() throws Exception {
+      Path root = temp.newFolder("analysis-redact").toPath();
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
+      Map<String, Object> result = asMap(analyze.call(null, Map.of(
+         "flowId", "redact-api",
+         "workflowKind", "log",
+         "triggerOrigin", "user_supplied",
+         "inputs", Map.of(
+            "workflowVersion", "1.0",
+            "environment", "staging api_key=SECRETVALUE12345",
+            "version", "2.1.0",
+            "verificationStatus", "inferred",
+            "evidenceRefs", List.of(),
+            "libraryMatches", List.of()))));
+      String output = String.valueOf(result);
+      assertFalse(output, output.contains("SECRETVALUE12345"));
+      assertTrue(output, output.contains("‹masked›"));
    }
 
    @Test

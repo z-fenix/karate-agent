@@ -1,11 +1,13 @@
 package io.karatelabs.ext.testflow.analysis;
 
+import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.TestFlowSnapshot;
 import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.Workspace;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -57,6 +59,118 @@ public class AnalysisReviewServiceTest {
    }
 
    @Test
+   public void markdownOnlyChangeInvalidatesTheReviewAndStaleReviewFailsClosed() {
+      ReviewRecord review = AnalysisFixtures.reviews().review(ReviewFixtures.valid());
+      assertEquals("reviewed", AnalysisFixtures.reviews().status(review.analysisId()).reviewStatus());
+
+      AnalysisFixtures.changeMarkdownBody(review.analysisId());
+
+      assertEquals("the reviewed Markdown changed, so the review is stale",
+         "unreviewed", AnalysisFixtures.reviews().status(review.analysisId()).reviewStatus());
+      assertThrows(AnalysisReviewStaleException.class,
+         () -> AnalysisFixtures.reviews().review(ReviewFixtures.valid()));
+   }
+
+   @Test
+   public void missingMarkdownInvalidatesTheReview() {
+      ReviewRecord review = AnalysisFixtures.reviews().review(ReviewFixtures.valid());
+      AnalysisFixtures.deleteMarkdown(review.analysisId());
+
+      assertEquals("unreviewed",
+         AnalysisFixtures.reviews().status(review.analysisId()).reviewStatus());
+      assertThrows(AnalysisReviewStaleException.class,
+         () -> AnalysisFixtures.reviews().review(ReviewFixtures.valid()));
+   }
+
+   @Test
+   public void tamperedMarkdownDigestInTheSidecarInvalidatesTheReview() {
+      ReviewRecord review = AnalysisFixtures.reviews().review(ReviewFixtures.valid());
+      AnalysisFixtures.tamperMarkdownSha(review.analysisId());
+
+      assertEquals("unreviewed",
+         AnalysisFixtures.reviews().status(review.analysisId()).reviewStatus());
+      assertThrows(AnalysisReviewStaleException.class,
+         () -> AnalysisFixtures.reviews().review(new ReviewRequest(review.analysisId(),
+            ReviewFixtures.REVIEWER, review.reportDigest(), ReviewFixtures.COMMENTS,
+            ReviewFixtures.SOURCE)));
+   }
+
+   @Test
+   public void missingCommittedReportPointerIsNotReviewable() {
+      AnalysisFixtures.removeFlowPointer(analysis.report().analysisId());
+      ReviewRecord status = AnalysisFixtures.reviews().status(analysis.report().analysisId());
+      assertEquals("unreviewed", status.reviewStatus());
+
+      assertThrows(AnalysisReviewStaleException.class,
+         () -> AnalysisFixtures.reviews().review(ReviewFixtures.valid()));
+   }
+
+   @Test
+   public void markdownOnlyCrashShapeIsNotDiscoverableAsAReport() {
+      String analysisId = analysis.report().analysisId();
+      AnalysisFixtures.deleteReportJson(analysisId);
+      assertThrows(IllegalArgumentException.class,
+         () -> AnalysisFixtures.reviews().status(analysisId));
+      assertThrows(IllegalArgumentException.class, () -> AnalysisFixtures.reviews().review(
+         new ReviewRequest(analysisId, ReviewFixtures.REVIEWER, analysis.report().reportDigest(),
+            ReviewFixtures.COMMENTS, ReviewFixtures.SOURCE)));
+   }
+
+   @Test
+   public void reviewStoresCommentsAndExplicitExternalSource() {
+      ReviewRequest request = ReviewFixtures.withCommentsAndSource(
+         analysis.report().analysisId(), analysis.report().reportDigest(),
+         "Accepted the log hypotheses; no product Bug.", "jsapi");
+
+      ReviewRecord review = AnalysisFixtures.reviews().review(request);
+      assertEquals("Accepted the log hypotheses; no product Bug.", review.comments());
+      assertEquals("jsapi", review.source());
+
+      ReviewRecord status = AnalysisFixtures.reviews().status(review.analysisId());
+      assertEquals(review.comments(), status.comments());
+      assertEquals(review.source(), status.source());
+      assertTrue(read(AnalysisFixtures.reviewPath(review.analysisId()))
+         .contains("Accepted the log hypotheses"));
+   }
+
+   @Test
+   public void reviewCommentsAreRedactedBeforePersistenceAndReturn() {
+      ReviewRequest request = ReviewFixtures.withCommentsAndSource(
+         analysis.report().analysisId(), analysis.report().reportDigest(),
+         "password=hunter2 token=abc12345", "cli");
+
+      ReviewRecord review = AnalysisFixtures.reviews().review(request);
+      assertFalse(review.comments(), review.comments().contains("hunter2"));
+      assertFalse(review.comments(), review.comments().contains("abc12345"));
+      assertTrue(review.comments(), review.comments().contains("‹masked›"));
+      String persisted = read(AnalysisFixtures.reviewPath(review.analysisId()));
+      assertFalse(persisted, persisted.contains("hunter2"));
+      assertFalse(persisted, persisted.contains("abc12345"));
+   }
+
+   @Test
+   public void malformedStoredReviewsAreUnreviewed() {
+      ReviewRecord review = AnalysisFixtures.reviews().review(ReviewFixtures.valid());
+      String analysisId = review.analysisId();
+
+      AnalysisFixtures.mutateReviewRecord(analysisId, value -> value.remove("reviewedAt"));
+      assertEquals("unreviewed", AnalysisFixtures.reviews().status(analysisId).reviewStatus());
+
+      AnalysisFixtures.mutateReviewRecord(analysisId, value -> value.put("reviewedAt",
+         "not-a-timestamp"));
+      assertEquals("unreviewed", AnalysisFixtures.reviews().status(analysisId).reviewStatus());
+
+      AnalysisFixtures.mutateReviewRecord(analysisId, value -> value.remove("source"));
+      assertEquals("unreviewed", AnalysisFixtures.reviews().status(analysisId).reviewStatus());
+
+      AnalysisFixtures.mutateReviewRecord(analysisId, value -> value.remove("comments"));
+      assertEquals("unreviewed", AnalysisFixtures.reviews().status(analysisId).reviewStatus());
+
+      AnalysisFixtures.mutateReviewRecord(analysisId, value -> value.put("reviewerRef", ""));
+      assertEquals("unreviewed", AnalysisFixtures.reviews().status(analysisId).reviewStatus());
+   }
+
+   @Test
    public void reviewNeverChangesFlowStateOrWritesApprovalsRunsOrBugs() throws Exception {
       Workspace workspace = Workspace.open(projectRoot, analysis.flowId());
       FlowStore store = new FlowStore(workspace);
@@ -73,22 +187,21 @@ public class AnalysisReviewServiceTest {
       List<String> added = new ArrayList<>(filesAfter);
       added.removeAll(filesBefore);
       assertEquals(List.of("analyses/" + analysis.report().analysisId() + "/review.json"), added);
-      assertEquals(0, Files.list(workspace.resolve("approvals")).count());
-      assertEquals(0, Files.list(workspace.resolve("runs")).count());
-      assertEquals(0, Files.list(workspace.resolve("bugs")).count());
+      assertEquals(0, fileCount(workspace.resolve("approvals")));
+      assertEquals(0, fileCount(workspace.resolve("runs")));
+      assertEquals(0, fileCount(workspace.resolve("bugs")));
    }
 
    @Test
    public void staleExpectedDigestIsRejectedWithoutRecordingAReview() {
       String analysisId = analysis.report().analysisId();
 
-      assertThrows(IllegalStateException.class, () -> AnalysisFixtures.reviews().review(
+      assertThrows(AnalysisReviewStaleException.class, () -> AnalysisFixtures.reviews().review(
          ReviewFixtures.forAnalysis(analysisId, ReviewFixtures.staleDigest())));
 
       assertEquals("unreviewed",
          AnalysisFixtures.reviews().status(analysisId).reviewStatus());
-      assertFalse(Files.exists(AnalysisFixtures.reportPath(analysisId).getParent()
-         .resolve("review.json")));
+      assertFalse(Files.exists(AnalysisFixtures.reviewPath(analysisId)));
    }
 
    @Test
@@ -129,7 +242,8 @@ public class AnalysisReviewServiceTest {
       assertThrows(IllegalArgumentException.class,
          () -> AnalysisFixtures.reviews().status("missing-analysis"));
       assertThrows(IllegalArgumentException.class, () -> AnalysisFixtures.reviews().review(
-         new ReviewRequest("missing-analysis", "reviewer-1", ReviewFixtures.staleDigest())));
+         new ReviewRequest("missing-analysis", "reviewer-1", ReviewFixtures.staleDigest(),
+            ReviewFixtures.COMMENTS, ReviewFixtures.SOURCE)));
    }
 
    @Test
@@ -138,9 +252,29 @@ public class AnalysisReviewServiceTest {
       assertEquals("unreviewed", status.reviewStatus());
       assertNull(status.reviewerRef());
       assertNull(status.reviewedAt());
+      assertNull(status.comments());
+      assertNull(status.source());
       assertTrue(status.reportDigest().matches("[0-9a-f]{64}"));
       assertFalse(status.permissions().canExecute());
       assertFalse(status.permissions().canPublish());
+   }
+
+   @Test
+   public void statusDigestEqualsThePersistedReportJsonDigest() {
+      ReviewRecord status = AnalysisFixtures.reviews().status(analysis.report().analysisId());
+      assertEquals(Sha256.a(readBytes(AnalysisFixtures.reportPath(
+         analysis.report().analysisId()))), status.reportDigest());
+   }
+
+   private static long fileCount(Path directory) {
+      if (!Files.isDirectory(directory)) {
+         return 0;
+      }
+      try (Stream<Path> stream = Files.list(directory)) {
+         return stream.filter(Files::isRegularFile).count();
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
    }
 
    private static List<String> regularFiles(Path root) {
@@ -152,5 +286,17 @@ public class AnalysisReviewServiceTest {
          throw new UncheckedIOException(e);
       }
       return files;
+   }
+
+   private static String read(Path path) {
+      return new String(readBytes(path), StandardCharsets.UTF_8);
+   }
+
+   private static byte[] readBytes(Path path) {
+      try {
+         return Files.readAllBytes(path);
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
    }
 }

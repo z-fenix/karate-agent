@@ -5,9 +5,11 @@ import io.karatelabs.ext.agent.llm.LlmProvider;
 import io.karatelabs.ext.max.jsapi.TestFlow;
 import io.karatelabs.ext.testflow.StartRequest;
 import io.karatelabs.ext.testflow.TestFlowService;
+import io.karatelabs.ext.testflow.analysis.AnalysisBlockedException;
 import io.karatelabs.ext.testflow.analysis.AnalysisKind;
 import io.karatelabs.ext.testflow.analysis.AnalysisRequest;
 import io.karatelabs.ext.testflow.analysis.AnalysisResult;
+import io.karatelabs.ext.testflow.analysis.AnalysisReviewStaleException;
 import io.karatelabs.ext.testflow.analysis.ReviewRecord;
 import io.karatelabs.ext.testflow.analysis.ReviewRequest;
 import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
@@ -262,6 +264,10 @@ public class TestFlowCommand implements Callable<Integer> {
          };
       } catch (ApprovalRequiredException e) {
          return failure(EXIT_APPROVAL_REQUIRED, 409, "APPROVAL_REQUIRED", e);
+      } catch (AnalysisBlockedException e) {
+         return blockedAnalysis(e);
+      } catch (AnalysisReviewStaleException e) {
+         return failure(EXIT_ERROR, 409, "ANALYSIS_REVIEW_STALE", e);
       } catch (IllegalArgumentException e) {
          return failure(EXIT_USAGE, 400, "BAD_REQUEST", e);
       } catch (SecurityException e) {
@@ -410,16 +416,34 @@ public class TestFlowCommand implements Callable<Integer> {
    private int review(TestFlowService service) {
       ReviewRecord record = service.review(new ReviewRequest(
          required("analysisId", analysisId), required("reviewer", reviewer),
-         required("expectedReportDigest", expectedReportDigest)));
+         required("expectedReportDigest", expectedReportDigest),
+         comments == null ? "" : comments, "cli"));
       Map<String, Object> value = new LinkedHashMap<>();
       value.put("analysisId", record.analysisId());
       value.put("reportDigest", record.reportDigest());
       value.put("reviewStatus", record.reviewStatus());
       value.put("reviewerRef", record.reviewerRef());
       value.put("reviewedAt", record.reviewedAt());
+      value.put("comments", record.comments());
+      value.put("source", record.source());
       value.put("permissions", record.permissions().toMap());
       print(value);
       return EXIT_OK;
+   }
+
+   private int blockedAnalysis(AnalysisBlockedException exception) {
+      Map<String, Object> value = new LinkedHashMap<>();
+      value.put("error", TestFlow.redact(message(exception)));
+      value.put("code", "ANALYSIS_BLOCKED");
+      value.put("status", 409);
+      value.put("flowId", exception.flowId());
+      List<String> blockers = new ArrayList<>();
+      for (String blocker : exception.blockers()) {
+         blockers.add(TestFlow.redact(blocker));
+      }
+      value.put("blockers", blockers);
+      print(value);
+      return EXIT_BLOCKED;
    }
 
    private Map<String, Object> analysisInputs() {

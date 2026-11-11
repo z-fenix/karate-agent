@@ -2,6 +2,7 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
 import io.karatelabs.ext.testflow.TestFlowService;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.IllegalTransitionException;
@@ -17,7 +18,9 @@ import java.lang.reflect.Constructor;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -37,8 +40,9 @@ import static org.junit.Assert.assertTrue;
 /**
  * Deterministic contract tests for the isolated analysis-only envelope and orchestration.
  *
- * <p>No test supplies a model, network, database or tracker capability. The raw inputs contain
- * hostile-looking text only to prove the service treats it as inert data.</p>
+ * <p>The formal-failure cases use the real canonical main-flow chain (approvals, run evidence,
+ * exact receipt, canonical failure analysis). No test supplies a model, network, database or
+ * tracker capability; hostile text is inert data.</p>
  */
 public class AnalysisFlowTest {
 
@@ -95,7 +99,6 @@ public class AnalysisFlowTest {
       assertEquals(List.of("run", "log"), envelope.evidence("derived").parentEvidenceRefs());
       assertEquals("derived", envelope.evidence("derived").origin());
 
-      // The same contract holds on the directly constructed fixture envelope.
       AnalysisEnvelope fixture = AnalysisFixtures.formalFailureWithUserLogAndLibraryMatch();
       assertEquals("formal_run", fixture.evidence("run").origin());
       assertEquals("user_supplied", fixture.evidence("log").origin());
@@ -148,7 +151,6 @@ public class AnalysisFlowTest {
       assertEquals(0, fileCount(workspace.resolve("approvals")));
       assertEquals(0, fileCount(workspace.resolve("bugs")));
       assertEquals(0, fileCount(workspace.resolve("reports")));
-      // The service has no injected model/network/database capability at all.
       Constructor<?>[] constructors = AuxiliaryAnalysisService.class.getConstructors();
       assertEquals(1, constructors.length);
       assertEquals(1, constructors[0].getParameterCount());
@@ -156,7 +158,7 @@ public class AnalysisFlowTest {
    }
 
    @Test
-   public void formalFailureAssociationIsBoundToTheSourceMainFlowAndIsReadOnly() {
+   public void exactFormalFailureBindsRealRunAndExactApprovalsReadOnly() {
       AnalysisFixtures.installMainFlowWithFormalFailure();
       byte[] before = AnalysisFixtures.mainFlowBytes();
 
@@ -169,24 +171,315 @@ public class AnalysisFlowTest {
       assertEquals(List.of(AnalysisFixtures.CASE_ID), envelope.caseIds());
       assertEquals("formal_run", envelope.evidence("run").origin());
       assertEquals(AnalysisFixtures.RUN_ID, envelope.evidence("run").runId());
+      assertEquals(AnalysisFixtures.REQUIREMENT_APPROVAL_ID,
+         envelope.requirementApprovalRef());
+      assertEquals(AnalysisFixtures.CASE_APPROVAL_ID, envelope.testApprovalRef());
       assertArrayEquals("the bound main flow must never be mutated", before,
          AnalysisFixtures.mainFlowBytes());
    }
 
    @Test
-   public void fabricatedOrCallerSuppliedFormalEvidenceIsRejected() {
+   public void canonicalSchemaPhaseOriginClassificationAndEvidenceAreRequired() {
       AnalysisFixtures.installMainFlowWithFormalFailure();
 
-      assertThrows(IllegalArgumentException.class, () -> AnalysisFixtures.analyses().analyze(
-         AnalysisFixtures.formalFailureRequest("missing-flow:failures/run-42.json")));
-      assertThrows(IllegalArgumentException.class, () -> AnalysisFixtures.analyses().analyze(
-         AnalysisFixtures.formalFailureRequest("flow-main:analyses/run-42.json")));
-      assertThrows(IllegalArgumentException.class, () -> AnalysisFixtures.analyses().analyze(
-         AnalysisFixtures.formalFailureRequest("flow-main:failures/../../flow.json")));
-      assertThrows(IllegalArgumentException.class, () -> AnalysisFixtures.analyses().analyze(
+      AnalysisFixtures.mutateFailure(value ->
+         value.put("schema", "karate-test-flow-failure/v1"));
+      assertBlocked("formal.failure.schema");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.mutateFailure(value -> value.put("phase", "authoring"));
+      assertBlocked("formal.failure.phase");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.mutateFailure(value -> value.remove("origin"));
+      assertBlocked("formal.failure.origin");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.mutateFailure(value -> value.put("classification", "totally-broken"));
+      assertBlocked("formal.failure.classification");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.mutateFailure(value -> value.put("evidenceRefs", List.of()));
+      assertBlocked("formal.failure.evidence");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.mutateFailure(value -> value.put("approvedCaseDigest", ""));
+      assertBlocked("formal.failure.identity");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.mutateFailure(value -> value.remove("caseId"));
+      assertBlocked("formal.failure.case");
+   }
+
+   @Test
+   public void runEvidenceMustBeTheExactSettledFailedRealFormalRun() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value ->
+         value.put("terminalStatus", "passed"));
+      assertBlocked("formal.failure.run");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value -> value.put("settled", false));
+      assertBlocked("formal.failure.run");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value -> value.put("origin", "authoring"));
+      assertBlocked("formal.failure.run");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value -> value.put("modelInvoked", true));
+      assertBlocked("formal.failure.run");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value -> value.put("dryRun", true));
+      assertBlocked("formal.failure.run");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value -> value.put("simulated", true));
+      assertBlocked("formal.failure.run");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value ->
+         ((Map<String, Object>) value.get("target")).put("provider", "mock"));
+      assertBlocked("formal.failure.run");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value -> value.put("runId", "other-run"));
+      assertBlocked("formal.failure.run");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.deleteRunEvidence();
+      assertBlocked("formal.failure.run");
+   }
+
+   @Test
+   public void receiptAndArtifactDigestsMustVerifyExactly() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+      AnalysisFixtures.deleteReceipt();
+      assertBlocked("formal.failure.receipt");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.rewriteReceipt(value -> value.put("observed", false));
+      assertBlocked("formal.failure.receipt");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.rewriteReceipt(value -> value.put("caseId", "OTHER-CASE"));
+      assertBlocked("formal.failure.receipt");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.rewriteReceipt(value -> value.put("approvedCaseDigest",
+         "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"));
+      assertBlocked("formal.failure.receipt");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.rewriteReceipt(value -> value.put("sourceDigest",
+         "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"));
+      assertBlocked("formal.failure.receipt");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.tamperRunEvidenceBytes();
+      assertBlocked("formal.failure.artifact");
+   }
+
+   @Test
+   public void sourceFlowMustBePostFormalMainAndArtifactsMustNotEscape() {
+      AnalysisFixtures.installMainFlowWithFormalFailureAt(TestFlowState.CLARIFYING);
+      assertBlocked("formal.failure.state");
+
+      AnalysisFixtures.installAnalysisFlowWithLookalikeFailure();
+      AnalysisBlockedException analysisSource = assertThrows(AnalysisBlockedException.class,
+         () -> AnalysisFixtures.analyses().analyze(AnalysisFixtures.formalFailureRequest(
+            "analysis-source:" + AnalysisFixtures.FAILURE_PATH)));
+      assertTrue(analysisSource.blockers().toString(),
+         analysisSource.blockers().stream().anyMatch(value ->
+            value.contains("formal.failure.source")));
+
+      installFreshCanonicalMainFlow();
+      AnalysisFixtures.symlinkFailureArtifact();
+      assertBlocked("formal.failure.source");
+   }
+
+   @Test
+   public void driftedCurrentApprovalsAreNotCopiedButRunAssociationRemains() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+      AnalysisFixtures.driftCurrentCaseApproval();
+
+      AnalysisResult result = AnalysisFixtures.analyses()
+         .analyze(AnalysisFixtures.formalFailureRequest());
+      AnalysisEnvelope envelope = result.report().envelope();
+      assertNull("a changed current T must not authorize the old run",
+         envelope.requirementApprovalRef());
+      assertNull(envelope.testApprovalRef());
+      assertEquals(AnalysisFixtures.RUN_ID, envelope.runId());
+      assertEquals(List.of(AnalysisFixtures.CASE_ID), envelope.caseIds());
+      assertEquals("formal_run", envelope.evidence("run").origin());
+   }
+
+   @Test
+   public void driftedRequirementApprovalIdentityIsNotCopied() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+      AnalysisFixtures.driftCurrentRequirementsApproval();
+
+      AnalysisResult result = AnalysisFixtures.analyses()
+         .analyze(AnalysisFixtures.formalFailureRequest());
+      assertNull(result.report().envelope().requirementApprovalRef());
+      assertNull(result.report().envelope().testApprovalRef());
+      assertEquals(AnalysisFixtures.RUN_ID, result.report().envelope().runId());
+   }
+
+   @Test
+   public void fabricatedOrCallerSuppliedFormalEvidenceAndPathsAreRejected() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+
+      assertBlockedForRef("missing-flow:failures/run-42.json", "formal.failure.source");
+      assertBlockedForRef("flow-main:analyses/run-42.json", "formal.failure.source.reference");
+      assertBlockedForRef("flow-main:failures/../../flow.json", "formal.failure.source.reference");
+      assertBlockedForRef("flow-main:failures/missing.json", "formal.failure.source.artifact");
+      assertThrows(AnalysisBlockedException.class, () -> AnalysisFixtures.analyses().analyze(
          AnalysisFixtures.requestWithCallerFormalEvidence()));
+   }
+
+   @Test
+   public void blockedRouteCarriesExactFlowIdBlockersAndRetryIsStable() {
+      AnalysisBlockedException blocked = assertThrows(AnalysisBlockedException.class,
+         () -> AnalysisFixtures.analyses().analyze(
+            AnalysisFixtures.incompleteStandaloneRequest("blocked-flow")));
+
+      assertEquals("blocked-flow", blocked.flowId());
+      assertTrue(blocked.blockers().toString(),
+         blocked.blockers().stream().anyMatch(value -> value.contains("analysis.environment.missing")));
+      Workspace workspace = Workspace.open(projectRoot, "blocked-flow");
+      FlowStore store = new FlowStore(workspace);
+      assertEquals(TestFlowState.BLOCKED, store.load().state());
+      Object stored = store.load().data().get("analysisBlockers");
+      assertTrue(stored instanceof List<?>);
+      assertFalse(((List<?>) stored).isEmpty());
+
+      AnalysisBlockedException retry = assertThrows(AnalysisBlockedException.class,
+         () -> AnalysisFixtures.analyses().analyze(
+            AnalysisFixtures.incompleteStandaloneRequest("blocked-flow")));
+      assertEquals("blocked-flow", retry.flowId());
+      assertEquals(blocked.blockers(), retry.blockers());
+   }
+
+   @Test
+   public void generatedBlockedFlowIdRemainsDiscoverable() {
+      AnalysisBlockedException blocked = assertThrows(AnalysisBlockedException.class,
+         () -> AnalysisFixtures.analyses().analyze(
+            AnalysisFixtures.incompleteStandaloneRequest(null)));
+
+      assertNotNull(blocked.flowId());
+      assertTrue(blocked.flowId(), blocked.flowId().startsWith("analysis-"));
+      Workspace workspace = Workspace.open(projectRoot, blocked.flowId());
+      assertEquals(TestFlowState.BLOCKED, new FlowStore(workspace).load().state());
+   }
+
+   @Test
+   public void existingMainFlowIdIsRejectedWithoutSideEffects() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+      byte[] before = AnalysisFixtures.mainFlowBytes();
+
       assertThrows(IllegalArgumentException.class, () -> AnalysisFixtures.analyses().analyze(
-         AnalysisFixtures.formalFailureRequest("flow-main:failures/missing.json")));
+         AnalysisFixtures.standaloneLogRequest(AnalysisFixtures.MAIN_FLOW_ID)));
+
+      assertArrayEquals(before, AnalysisFixtures.mainFlowBytes());
+   }
+
+   @Test
+   public void unexpectedWriteFailureRoutesToFailedWithTheCause() throws Exception {
+      Workspace workspace = Workspace.create(projectRoot, "failed-flow");
+      new FlowStore(workspace).create(TestFlowMode.ANALYSIS);
+      Path analyses = workspace.resolve("analyses");
+      var original = Files.getPosixFilePermissions(analyses);
+      Files.setPosixFilePermissions(analyses, PosixFilePermissions.fromString("r-xr-xr-x"));
+      try {
+         assertThrows(RuntimeException.class, () -> AnalysisFixtures.analyses().analyze(
+            AnalysisFixtures.standaloneLogRequest("failed-flow")));
+      } finally {
+         Files.setPosixFilePermissions(analyses, original);
+      }
+
+      TestFlowSnapshot flow = new FlowStore(workspace).load();
+      assertEquals(TestFlowState.FAILED, flow.state());
+      assertNotNull(flow.data().get("analysisError"));
+   }
+
+   @Test
+   public void analysisWorkspaceMaterializesOnlyTheAnalysisLayout() throws Exception {
+      AnalysisResult result = AnalysisFixtures.analyses()
+         .analyze(AnalysisFixtures.standaloneLogRequest());
+      Workspace workspace = Workspace.open(projectRoot, result.flowId());
+
+      List<String> directories = new ArrayList<>();
+      try (Stream<Path> stream = Files.list(workspace.root())) {
+         stream.filter(Files::isDirectory)
+            .forEach(path -> directories.add(path.getFileName().toString()));
+      }
+      assertTrue(directories.toString(), directories.containsAll(
+         List.of("source", "analyses", "reports", "journal")));
+      for (String absent : List.of("clarification", "requirements", "approvals", "design",
+         "automation", "runs", "failures", "bugs")) {
+         assertFalse("analysis-only workspace must not create " + absent,
+            directories.contains(absent));
+      }
+   }
+
+   @Test
+   public void observedVerificationRequiresEvidence() {
+      AnalysisEnvelopeValidator validator = new AnalysisEnvelopeValidator();
+      AnalysisEnvelope empty = new AnalysisEnvelope(AnalysisKind.LOG, "1.0", null, null, null,
+         List.of(), "staging", "2.1.0", "user_supplied", List.of(), "observed",
+         List.of(), "unreviewed", null);
+      List<String> codes = codes(validator.validate(empty));
+      assertTrue(codes.toString(), codes.contains("verification.observed.evidence.missing"));
+
+      AnalysisEnvelope withEvidence = new AnalysisEnvelope(AnalysisKind.LOG, "1.0", null, null,
+         null, List.of(), "staging", "2.1.0", "user_supplied",
+         List.of(AnalysisFixtures.ref("log", "user_supplied", AnalysisFixtures.LOG_SHA, null,
+            null, List.of())),
+         "observed", List.of(), "unreviewed", null);
+      assertFalse(codes(validator.validate(withEvidence)).contains(
+         "verification.observed.evidence.missing"));
+   }
+
+   @Test
+   public void callerControlledValuesAreRedactedAndMarkdownIsHtmlSafe() {
+      AnalysisResult result = AnalysisFixtures.analyses()
+         .analyze(AnalysisFixtures.adversarialStandaloneRequest());
+      Workspace workspace = Workspace.open(projectRoot, result.flowId());
+      String json = read(workspace.resolve(result.report().jsonPath()));
+      String markdown = read(workspace.resolve(result.report().markdownPath()));
+
+      assertFalse(json, json.contains("hunter2"));
+      assertFalse(json, json.contains("SECRETVALUE12345"));
+      assertFalse(json, json.contains("abc12345"));
+      assertTrue(json, json.contains("‹masked›"));
+      assertFalse(markdown, markdown.contains("hunter2"));
+      assertFalse(markdown, markdown.contains("<img"));
+      assertFalse(markdown, markdown.contains("<script"));
+      assertTrue(markdown, markdown.contains("&lt;img"));
+      assertTrue(markdown, markdown.contains("&amp;"));
+   }
+
+   @Test
+   public void persistedReportMatchesTheShippedEnvelopeAndReportSchemas() throws Exception {
+      AnalysisResult result = AnalysisFixtures.analyses()
+         .analyze(AnalysisFixtures.standaloneLogRequest());
+      Map<String, Object> document = AnalysisFixtures.reportDocument(result.report().analysisId());
+
+      Object reportSchema = Json.parseStrict(resource(
+         "META-INF/karate/test-flow/analysis-report.schema.json"));
+      assertTrue("report sidecar must satisfy the shipped report schema",
+         CompiledSchema.compile(reportSchema).validate(document).valid);
+      Object envelopeSchema = Json.parseStrict(resource(
+         "META-INF/karate/test-flow/analysis-envelope.schema.json"));
+      assertTrue("envelope must satisfy the shipped envelope schema",
+         CompiledSchema.compile(envelopeSchema).validate(document.get("envelope")).valid);
+
+      Map<String, Object> extra = new LinkedHashMap<>(document);
+      extra.put("unexpected", true);
+      assertFalse(CompiledSchema.compile(reportSchema).validate(extra).valid);
    }
 
    @Test
@@ -239,6 +532,47 @@ public class AnalysisFlowTest {
       assertEquals("reviewed", service.reviewStatus(result.report().analysisId()).reviewStatus());
    }
 
+   private void installFreshCanonicalMainFlow() {
+      Path flow = projectRoot.resolve(Workspace.TEST_FLOWS_DIR)
+         .resolve(AnalysisFixtures.MAIN_FLOW_ID);
+      if (Files.isDirectory(flow)) {
+         deleteRecursively(flow);
+      }
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+   }
+
+   private static void deleteRecursively(Path root) {
+      try (Stream<Path> stream = Files.walk(root)) {
+         stream.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+            try {
+               if (!Files.isSymbolicLink(path)) {
+                  Files.deleteIfExists(path);
+               } else {
+                  Files.deleteIfExists(path);
+               }
+            } catch (IOException e) {
+               throw new UncheckedIOException(e);
+            }
+         });
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
+   }
+
+   private void assertBlocked(String code) {
+      AnalysisBlockedException blocked = assertThrows(AnalysisBlockedException.class,
+         () -> AnalysisFixtures.analyses().analyze(AnalysisFixtures.formalFailureRequest()));
+      assertTrue("expected blocker " + code + " in " + blocked.blockers(),
+         blocked.blockers().stream().anyMatch(value -> value.contains(code)));
+   }
+
+   private void assertBlockedForRef(String ref, String code) {
+      AnalysisBlockedException blocked = assertThrows(AnalysisBlockedException.class,
+         () -> AnalysisFixtures.analyses().analyze(AnalysisFixtures.formalFailureRequest(ref)));
+      assertTrue("expected blocker " + code + " in " + blocked.blockers(),
+         blocked.blockers().stream().anyMatch(value -> value.contains(code)));
+   }
+
    private static List<String> codes(List<ValidationIssue> issues) {
       List<String> codes = new ArrayList<>();
       for (ValidationIssue issue : issues) {
@@ -248,6 +582,9 @@ public class AnalysisFlowTest {
    }
 
    private static long fileCount(Path directory) {
+      if (!Files.isDirectory(directory)) {
+         return 0;
+      }
       try (Stream<Path> stream = Files.list(directory)) {
          return stream.filter(Files::isRegularFile).count();
       } catch (IOException e) {
@@ -255,7 +592,8 @@ public class AnalysisFlowTest {
       }
    }
 
-   private static List<String> regularFiles(Path root) {      List<String> files = new ArrayList<>();
+   private static List<String> regularFiles(Path root) {
+      List<String> files = new ArrayList<>();
       try (Stream<Path> stream = Files.walk(root)) {
          stream.filter(Files::isRegularFile)
             .forEach(path -> files.add(root.relativize(path).toString().replace('\\', '/')));
@@ -270,14 +608,14 @@ public class AnalysisFlowTest {
       if (!(parsed instanceof Map<?, ?> map)) {
          throw new IllegalStateException(path + " is not a JSON object");
       }
-      Map<String, Object> values = new java.util.LinkedHashMap<>();
+      Map<String, Object> values = new LinkedHashMap<>();
       map.forEach((key, value) -> values.put(String.valueOf(key), value));
       return values;
    }
 
    @SuppressWarnings("unchecked")
    private static Map<String, Object> object(Object value) {
-      return new java.util.LinkedHashMap<>((Map<String, Object>) value);
+      return new LinkedHashMap<>((Map<String, Object>) value);
    }
 
    private static String read(Path path) {
@@ -289,6 +627,12 @@ public class AnalysisFlowTest {
          return Files.readAllBytes(path);
       } catch (IOException e) {
          throw new UncheckedIOException(e);
+      }
+   }
+
+   private static String resource(String path) throws Exception {
+      try (var stream = AnalysisFlowTest.class.getClassLoader().getResourceAsStream(path)) {
+         return stream == null ? null : new String(stream.readAllBytes(), StandardCharsets.UTF_8);
       }
    }
 }

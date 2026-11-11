@@ -8,9 +8,11 @@ import io.karatelabs.ext.common.jsapi.JsApi;
 import io.karatelabs.ext.common.jsapi.JsDispatch;
 import io.karatelabs.ext.testflow.StartRequest;
 import io.karatelabs.ext.testflow.TestFlowService;
+import io.karatelabs.ext.testflow.analysis.AnalysisBlockedException;
 import io.karatelabs.ext.testflow.analysis.AnalysisKind;
 import io.karatelabs.ext.testflow.analysis.AnalysisRequest;
 import io.karatelabs.ext.testflow.analysis.AnalysisResult;
+import io.karatelabs.ext.testflow.analysis.AnalysisReviewStaleException;
 import io.karatelabs.ext.testflow.analysis.ReviewRecord;
 import io.karatelabs.ext.testflow.analysis.ReviewRequest;
 import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
@@ -342,6 +344,8 @@ public final class TestFlow extends JsDispatch {
          value.put("envelope", result.report().envelope().toMap());
          value.put("businessTestVerdict", result.businessTestVerdict());
          return value;
+      } catch (AnalysisBlockedException e) {
+         return analysisBlocked(e);
       } catch (RuntimeException e) {
          return error(e);
       }
@@ -350,24 +354,43 @@ public final class TestFlow extends JsDispatch {
    private Map<String, Object> review(Object options) {
       Map<String, Object> values = map(options);
       if (values == null) {
-         return missing("TestFlow.review({analysisId, reviewerRef, expectedReportDigest}) needs an "
-            + "explicit digest-bound human review object");
+         return missing("TestFlow.review({analysisId, reviewerRef, expectedReportDigest, "
+            + "comments?}) needs an explicit digest-bound human review object");
       }
       try {
          ReviewRecord record = serviceInstance().review(new ReviewRequest(
             require(values, "analysisId"), require(values, "reviewerRef"),
-            require(values, "expectedReportDigest")));
+            require(values, "expectedReportDigest"), stringOrEmpty(values, "comments"),
+            "jsapi"));
          Map<String, Object> value = new LinkedHashMap<>();
          value.put("analysisId", record.analysisId());
          value.put("reportDigest", record.reportDigest());
          value.put("reviewStatus", record.reviewStatus());
          value.put("reviewerRef", record.reviewerRef());
          value.put("reviewedAt", record.reviewedAt());
+         value.put("comments", record.comments());
+         value.put("source", record.source());
          value.put("permissions", record.permissions().toMap());
          return value;
+      } catch (AnalysisReviewStaleException e) {
+         return error(409, "ANALYSIS_REVIEW_STALE", e);
       } catch (RuntimeException e) {
          return error(e);
       }
+   }
+
+   private static Map<String, Object> analysisBlocked(AnalysisBlockedException exception) {
+      Map<String, Object> error = new LinkedHashMap<>();
+      error.put("error", redact(message(exception)));
+      error.put("code", "ANALYSIS_BLOCKED");
+      error.put("status", 409);
+      error.put("flowId", exception.flowId());
+      List<String> blockers = new ArrayList<>();
+      for (String blocker : exception.blockers()) {
+         blockers.add(redact(blocker));
+      }
+      error.put("blockers", blockers);
+      return error;
    }
 
    private static ResolutionRequest resolution(Map<String, Object> values) {

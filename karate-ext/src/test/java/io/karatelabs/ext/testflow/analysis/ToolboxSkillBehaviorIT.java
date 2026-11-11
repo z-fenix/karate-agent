@@ -1,9 +1,12 @@
 package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
+import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
 import io.karatelabs.ext.testflow.core.ValidationIssue;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -11,6 +14,7 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.rules.TestName;
 
 import static org.junit.Assert.assertFalse;
@@ -33,8 +37,13 @@ public class ToolboxSkillBehaviorIT {
 
    private static final String SKILL =
       "META-INF/karate/skills/ai-test-workflow-toolbox-skill/skill.md";
-   private static final String SCHEMA =
+   private static final String ENVELOPE_SCHEMA =
       "META-INF/karate/test-flow/analysis-envelope.schema.json";
+   private static final String REPORT_SCHEMA =
+      "META-INF/karate/test-flow/analysis-report.schema.json";
+
+   @Rule
+   public TemporaryFolder temp = new TemporaryFolder();
 
    @Rule
    public TestName testName = new TestName();
@@ -92,30 +101,56 @@ public class ToolboxSkillBehaviorIT {
          "verificationStatus", "unreviewed", "reviewed", "canExecute", "canPublish",
          "tracker", "SQL", "network", "model", "untrusted", "approval", "evidenceRefs",
          "libraryMatches", "reviewStatus", "caseIds", "NOT_RUN", "EVALUATION_UNAVAILABLE",
-         "business verdict", "release")) {
+         "business verdict", "release", "comments", "source")) {
          assertTrue("the toolbox skill must contain " + token,
             skill.contains(token));
       }
       assertTrue(skill.contains("TestFlow.analyze") || skill.contains("test-flow analyze"));
       assertTrue(skill.contains("TestFlow.review") || skill.contains("test-flow review"));
       assertFalse("no shell escape is offered", skill.contains("Shell.exec"));
+      assertTrue(skill, skill.contains("analysis-report.schema.json"));
+      assertTrue(skill, skill.contains("write-time") || skill.contains("validated at write"));
 
-      String schemaText = resource(SCHEMA);
-      assertNotNull("application mode must ship the envelope schema", schemaText);
-      Object parsed = Json.parseStrict(schemaText);
-      assertTrue(parsed instanceof Map<?, ?>);
-      Map<?, ?> schema = (Map<?, ?>) parsed;
-      assertNotNull(schema.get("properties"));
-      Map<?, ?> properties = (Map<?, ?>) schema.get("properties");
+      Map<?, ?> envelopeSchema = schema(ENVELOPE_SCHEMA);
+      Map<?, ?> reportSchema = schema(REPORT_SCHEMA);
+      Map<?, ?> envelopeProperties = (Map<?, ?>) envelopeSchema.get("properties");
       for (String required : List.of("workflow", "workflowVersion", "triggerOrigin",
          "evidenceRefs", "verificationStatus", "reviewStatus", "libraryMatches", "caseIds")) {
-         assertTrue("schema must pin " + required, properties.containsKey(required));
+         assertTrue("envelope schema must pin " + required,
+            envelopeProperties.containsKey(required));
       }
+      Map<?, ?> reportProperties = (Map<?, ?>) reportSchema.get("properties");
+      for (String required : List.of("schema", "analysisId", "flowId", "envelope",
+         "markdownPath", "markdownSha256", "jsonPath", "linkageStatus",
+         "businessTestVerdict")) {
+         assertTrue("report schema must pin " + required,
+            reportProperties.containsKey(required));
+      }
+
+      Path root = temp.newFolder("toolbox-" + System.nanoTime()).toPath();
+      AnalysisFixtures.install(root);
+      AnalysisResult result = AnalysisFixtures.analyses()
+         .analyze(AnalysisFixtures.standaloneLogRequest());
+      Map<String, Object> document = AnalysisFixtures.reportDocument(result.report().analysisId());
+      assertTrue("the actual persisted sidecar must satisfy its shipped schema",
+         CompiledSchema.compile(reportSchema).validate(document).valid);
+      assertTrue("the actual envelope must satisfy its shipped schema",
+         CompiledSchema.compile(envelopeSchema).validate(document.get("envelope")).valid);
+      Map<String, Object> extra = new LinkedHashMap<>(document);
+      extra.put("unexpected", true);
+      assertFalse("additional sidecar properties must be rejected",
+         CompiledSchema.compile(reportSchema).validate(extra).valid);
 
       AnalysisEnvelopeValidator validator = new AnalysisEnvelopeValidator();
       assertTrue(validator.validate(
          AnalysisFixtures.formalFailureWithUserLogAndLibraryMatch()).isEmpty());
       assertFalse(validator.validate(AnalysisFixtures.naiveBaselineEnvelope()).isEmpty());
+   }
+
+   private Map<?, ?> schema(String path) throws Exception {
+      Object parsed = Json.parseStrict(resource(path));
+      assertTrue(parsed instanceof Map<?, ?>);
+      return (Map<?, ?>) parsed;
    }
 
    /** No controlled live-model harness exists; record the unavailable evaluation honestly. */

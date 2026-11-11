@@ -3,6 +3,7 @@ package io.karatelabs.ext.max;
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.TestFlowService;
+import io.karatelabs.ext.testflow.analysis.AnalysisFixtures;
 import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
@@ -421,19 +422,126 @@ public class TestFlowCommandTest {
       command.analysisId = analysisId;
       command.reviewer = "reviewer-1";
       command.expectedReportDigest = digest;
+      command.comments = "Reviewed from the CLI.";
 
       assertEquals(TestFlowCommand.EXIT_OK, command.run());
       Map<String, Object> review = json(out);
       assertEquals("reviewed", review.get("reviewStatus"));
       assertEquals(analysisId, review.get("analysisId"));
+      assertEquals("Reviewed from the CLI.", review.get("comments"));
+      assertEquals("cli", review.get("source"));
       assertEquals(false, ((Map<?, ?>) review.get("permissions")).get("canPublish"));
    }
 
+   @Test
+   public void analyzeBlockedUsesExitBlockedAndReportsExactFlowId() throws Exception {
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "analyze";
+      command.workflowKind = "log";
+      command.triggerOrigin = "user_supplied";
+      command.analysisInputFile = writeAnalysisInputWithoutEnvironment();
+
+      command.flowId = "blocked-cli";
+      assertEquals(TestFlowCommand.EXIT_BLOCKED, command.run());
+      Map<String, Object> blocked = json(out);
+      assertEquals(409, ((Number) blocked.get("status")).intValue());
+      assertEquals("ANALYSIS_BLOCKED", blocked.get("code"));
+      assertEquals("blocked-cli", blocked.get("flowId"));
+      assertTrue(blocked.get("blockers").toString()
+         .contains("analysis.environment.missing"));
+
+      clear();
+      assertEquals(TestFlowCommand.EXIT_BLOCKED, command.run());
+      Map<String, Object> retry = json(out);
+      assertEquals("ANALYSIS_BLOCKED", retry.get("code"));
+      assertEquals("blocked-cli", retry.get("flowId"));
+
+      clear();
+      command.flowId = null;
+      assertEquals(TestFlowCommand.EXIT_BLOCKED, command.run());
+      Map<String, Object> generated = json(out);
+      assertTrue(String.valueOf(generated.get("flowId")),
+         String.valueOf(generated.get("flowId")).startsWith("analysis-"));
+   }
+
+   @Test
+   public void existingMainFlowAnalysisIdIsRejectedWithoutSideEffects() throws Exception {
+      ApprovalFixtures.install(root);
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "analyze";
+      command.flowId = "flow-1";
+      command.workflowKind = "log";
+      command.triggerOrigin = "user_supplied";
+      command.analysisInputFile = writeAnalysisInput();
+
+      assertEquals(TestFlowCommand.EXIT_USAGE, command.run());
+      assertEquals("BAD_REQUEST", json(err).get("code"));
+   }
+
+   @Test
+   public void staleReviewUsesTheConflictCodeAndLeavesTheFlowUnchanged() throws Exception {
+      AnalysisFixtures.install(root);
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "analyze";
+      command.flowId = "stale-cli";
+      command.workflowKind = "log";
+      command.triggerOrigin = "user_supplied";
+      command.analysisInputFile = writeAnalysisInput();
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      Map<String, Object> analyzed = json(out);
+      String analysisId = (String) analyzed.get("analysisId");
+      String digest = (String) analyzed.get("reportDigest");
+
+      clear();
+      command.operation = "review";
+      command.analysisId = analysisId;
+      command.reviewer = "reviewer-1";
+      command.expectedReportDigest = digest;
+      command.comments = "first review";
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+
+      AnalysisFixtures.changeReportBody(analysisId);
+      clear();
+      assertEquals(TestFlowCommand.EXIT_ERROR, command.run());
+      assertEquals(409, ((Number) json(err).get("status")).intValue());
+      assertEquals("ANALYSIS_REVIEW_STALE", json(err).get("code"));
+   }
+
+   @Test
+   public void analyzeSuccessOutputRedactsCallerValues() throws Exception {
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "analyze";
+      command.flowId = "redact-cli";
+      command.workflowKind = "log";
+      command.triggerOrigin = "user_supplied";
+      command.analysisInputFile = writeAnalysisInput("staging api_key=SECRETVALUE12345");
+
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      String printed = out.toString(StandardCharsets.UTF_8);
+      assertFalse(printed, printed.contains("SECRETVALUE12345"));
+      assertTrue(printed, printed.contains("‹masked›"));
+   }
+
    private String writeAnalysisInput() throws Exception {
+      return writeAnalysisInput("staging");
+   }
+
+   private String writeAnalysisInput(String environment) throws Exception {
       Path input = root.resolve("analysis-input.json");
       Files.writeString(input, Json.of(Map.of(
          "workflowVersion", "1.0",
-         "environment", "staging",
+         "environment", environment,
+         "version", "2.1.0",
+         "verificationStatus", "insufficient_evidence",
+         "evidenceRefs", List.of(),
+         "libraryMatches", List.of())).toStringPretty(), StandardCharsets.UTF_8);
+      return input.toString();
+   }
+
+   private String writeAnalysisInputWithoutEnvironment() throws Exception {
+      Path input = root.resolve("analysis-input-missing-env.json");
+      Files.writeString(input, Json.of(Map.of(
+         "workflowVersion", "1.0",
          "version", "2.1.0",
          "verificationStatus", "insufficient_evidence",
          "evidenceRefs", List.of(),

@@ -46,6 +46,17 @@ public final class Workspace {
       "journal"
    );
 
+   /**
+    * The minimal analysis-only layout. Analysis-only flows must not materialize main-flow
+    * requirements/approval/design/automation/run/failure/Bug skeletons.
+    */
+   private static final List<String> ANALYSIS_DIRECTORIES = List.of(
+      "source",
+      "analyses",
+      "reports",
+      "journal"
+   );
+
    private final Path projectRoot;
    private final Path root;
    private final String flowId;
@@ -61,6 +72,18 @@ public final class Workspace {
     * {@link FlowStore#create(TestFlowMode)} owns that.
     */
    public static Workspace create(Path projectRoot, String flowId) {
+      return create(projectRoot, flowId, DEFAULT_DIRECTORIES);
+   }
+
+   /**
+    * Creates (or re-opens) only the isolated analysis-only layout for an auxiliary workflow.
+    */
+   public static Workspace createAnalysis(Path projectRoot, String flowId) {
+      return create(projectRoot, flowId, ANALYSIS_DIRECTORIES);
+   }
+
+   private static Workspace create(Path projectRoot, String flowId,
+                                   List<String> directories) {
       Path rootReal = realProjectRoot(projectRoot);
       String id = validateFlowId(flowId);
       Path testFlows = rootReal.resolve(TEST_FLOWS_DIR);
@@ -68,7 +91,7 @@ public final class Workspace {
       Path flowDir = realPath(testFlows).resolve(id);
       createConfinedDirectory(rootReal, flowDir, "flow workspace");
       Workspace workspace = new Workspace(rootReal, realPath(flowDir), id);
-      for (String directory : DEFAULT_DIRECTORIES) {
+      for (String directory : directories) {
          workspace.createDirectory(directory);
       }
       return workspace;

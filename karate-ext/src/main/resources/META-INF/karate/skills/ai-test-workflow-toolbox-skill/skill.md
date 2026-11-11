@@ -29,32 +29,60 @@ with this common envelope:
 
 Facts, inferences, library matches and hypotheses are separate. Historical Bugs, log patterns,
 call chains, SQL risks and Prompt case libraries only produce hypotheses or suggestions; they are
-never current-defect evidence.
+never current-defect evidence. `verificationStatus=observed` requires at least one evidence ref;
+empty evidence may only stay inferred, pending_verification or insufficient_evidence.
+
+The persisted `report.json` sidecar is validated at write-time against
+`META-INF/karate/test-flow/analysis-report.schema.json`, and its envelope object against
+`analysis-envelope.schema.json` plus the semantic `AnalysisEnvelopeValidator`. These schemas are
+applied at runtime, not documentation-only claims.
 
 ### Standalone versus formal-failure analysis
 
 A standalone analysis has `triggerOrigin=user_supplied` and must carry null approval/run
 references, an empty `caseIds` and no fabricated association. A formal-failure-triggered analysis
 has `triggerOrigin=formal_run` and must be bound to a real persisted main-flow failure artifact
-(`<sourceFlowId>:failures/<file>.json`). Only that trusted binding may create a `formal_run`
-evidence origin; caller-supplied text, documents, copied reports and model output can never claim
-`formal_run`. Each supplementary item keeps its own `user_supplied`, `derived` or `library` origin.
+(`<sourceFlowId>:failures/<file>.json`).
+
+The formal binding is verified under the source main-flow lock and is not based on the file name
+alone: the artifact must use the canonical `karate-test-flow-failure-analysis/v1` schema, formal
+phase, canonical classification, `origin=formal`, nonempty evidence refs, and exact approved-case
+and source digests. The exact persisted run evidence and formal receipt must show the same settled,
+terminal failed real-SUT run (not authoring, dry-run, mock, model or oracle), and every referenced
+artifact must match its recorded digest/size. Pre-formal source states, analysis-only sources,
+missing/tampered/unreadable/symlinked artifacts are rejected. Only that trusted binding may create
+a `formal_run` evidence origin; caller-supplied text, documents, copied reports and model output
+can never claim `formal_run`.
+
+Requirement/test approval refs are copied only when the current approval snapshots exactly bind
+the failed case id, approved-case digest and the requirement approval identity used by the case
+approval. If the source flow was re-approved or the snapshots drifted, the approval refs stay null;
+the run/case association remains only because the exact failure/run evidence itself verifies.
 
 A derived item must list its `parentEvidenceRefs`. Being referenced by another report never
-upgrades its origin. The trusted adapter may copy the main flow's approval/run/case association
-read-only; it never mutates that main flow.
+upgrades its origin. The trusted adapter never mutates the source main flow.
 
 ## Review is digest-bound and grants nothing
 
 Every report starts with `reviewStatus=unreviewed` and unselected review boxes. A human review
-records the exact `reportDigest` the reviewer read. If the report content changes afterwards, the
-review is stale and the status returns to `unreviewed`.
+records the exact `reportDigest` the reviewer read, bounded `comments` and the explicit external
+`source` (`cli` or `jsapi`; `mcp` is reserved). The digest binds both the persisted `report.json`
+and the exact persisted `report.md`: `review` and `status` re-read the regular non-symlink Markdown
+and verify its SHA-256 against `report.json.markdownSha256`. Editing either file makes the review
+stale; reviewing with a stale binding fails closed with `ANALYSIS_REVIEW_STALE` (HTTP 409). All
+caller values and comments are redacted before persistence; Markdown cells HTML-escape `&`, `<`,
+`>` in addition to breaking newlines and table separators.
 
 `reviewed` only means a human reviewed the local analysis. It grants no side-effect permission:
 `canExecute=false`, `canPublish=false`, tracker writes are forbidden, database access and SQL
 application are forbidden, and the rule library is never updated. A review is not an approval and
 never produces a business verdict or a release decision. The model must never generate "可以上线"
-or "可以发布".
+or "可以发布". A malformed or truncated stored review (missing actor, digest, review time,
+comments or source) is treated as unreviewed.
+
+A blocked analysis returns `ANALYSIS_BLOCKED` (HTTP 409, CLI exit 3) with the exact created or
+explicit `flowId` and inspectable blocker codes/messages; retrying the same blocked flow is stable.
+An invalid request never loses the generated flow id.
 
 ## No hidden automation
 
