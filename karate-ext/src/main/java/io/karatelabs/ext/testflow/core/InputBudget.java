@@ -4,6 +4,8 @@ import java.util.*;
 
 /** Pre-materialization budget for inert JSON-shaped data, including cyclic/deep container rejection. */
 public final class InputBudget {
+   private static final Set<Class<?>> NUMBERS = Set.of(Byte.class, Short.class, Integer.class, Long.class,
+      Float.class, Double.class, java.math.BigInteger.class, java.math.BigDecimal.class);
    private InputBudget() { }
    public static void check(Object value, ArtifactLimits limits) {
       new Counter(limits).visit(value, 0);
@@ -32,6 +34,8 @@ public final class InputBudget {
       void visit(Object value, int depth) {
          if (depth > 64 || ++nodes > (long) limits.maxFiles() * 32)
             throw new IllegalArgumentException("input exceeds structural depth/count limit");
+         if (value instanceof Number && !NUMBERS.contains(value.getClass()))
+            throw new IllegalArgumentException("input numeric values must have exact trusted immutable classes");
          if (value instanceof String text) {
             add(2);
             for (int index=0;index<text.length();) {

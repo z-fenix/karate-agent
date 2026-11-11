@@ -274,6 +274,21 @@ public class ExecutionReportServiceTest {
    }
 
    @Test
+   public void configuredCatalogRefusesOrdinaryNativeSecretWithoutRewritingOriginals() throws Exception {
+      Workspace workspace=Workspace.create(temp.newFolder("configured-native").toPath(),"configured-native");
+      String generated=java.util.UUID.randomUUID().toString();
+      var catalog=new io.karatelabs.ext.agent.llm.SecretRedactor(()->Map.of("LOCAL_TEST_CREDENTIAL",generated));
+      byte[] original=("<html><body>ordinary value "+generated+"</body></html>").getBytes(StandardCharsets.UTF_8);
+      var exported=new ExecutionReportService(io.karatelabs.ext.testflow.core.ArtifactLimits.defaults(),catalog)
+         .exportWithReport(ReportFixtures.exportable(workspace,original));
+      assertEquals("INCOMPLETE",exported.report().testVerdict());
+      assertTrue(exported.report().integrityIssues().toString().contains("native.karate.artifact.secret"));
+      assertFalse(Files.exists(workspace.resolve("reports/karate/native/run-green-1/karate-summary.html")));
+      org.junit.Assert.assertArrayEquals(original,Files.readAllBytes(workspace.resolve("runs/run-green-1/karate-summary.html")));
+      for(ArtifactRef ref:exported.artifacts()) assertFalse("configured value leaked in report",new String(Files.readAllBytes(workspace.resolve(ref.path())),StandardCharsets.UTF_8).contains(generated));
+   }
+
+   @Test
    public void secretBearingNativeBytesAreNotMirroredOrRewritten() throws Exception {
       Workspace workspace = Workspace.create(temp.newFolder("project-native-secret").toPath(), "flow-native-secret");
       byte[] original = "<html><body>password=RAW_NATIVE_VALUE</body></html>".getBytes(StandardCharsets.UTF_8);

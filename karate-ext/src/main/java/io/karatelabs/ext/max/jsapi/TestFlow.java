@@ -70,8 +70,10 @@ public final class TestFlow extends JsDispatch {
    private final TestFlowService fixedService;
    private final java.util.function.Supplier<TestFlowService> serviceSupplier;
    private volatile TestFlowService lazyService;
+   private final io.karatelabs.ext.testflow.export.ExportRedactor redaction;
 
    public TestFlow(TestFlowService service) {
+      this.redaction = new io.karatelabs.ext.testflow.export.ExportRedactor(java.util.function.UnaryOperator.identity());
       this.fixedService = Objects.requireNonNull(service, "service");
       this.serviceSupplier = null;
       fn("start", (JavaInvokable) args -> start(JsApi.arg(args, 0)));
@@ -97,9 +99,14 @@ public final class TestFlow extends JsDispatch {
     * namespace never requires an existing flow workspace or an API key.
     */
    public TestFlow(Path projectRoot) {
+      this(projectRoot, java.util.function.UnaryOperator.identity());
+   }
+
+   public TestFlow(Path projectRoot, java.util.function.UnaryOperator<String> redactor) {
+      this.redaction = new io.karatelabs.ext.testflow.export.ExportRedactor(redactor);
       this.fixedService = null;
       Path root = Objects.requireNonNull(projectRoot, "projectRoot");
-      this.serviceSupplier = () -> service(root);
+      this.serviceSupplier = () -> service(root, null, null, System::getenv, redactor);
       fn("start", (JavaInvokable) args -> start(JsApi.arg(args, 0)));
       fn("status", (JavaInvokable) args -> status(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("resolve", (JavaInvokable) args -> resolve(JsApi.str(args, 0), JsApi.arg(args, 1)));
@@ -146,7 +153,12 @@ public final class TestFlow extends JsDispatch {
 
    public static TestFlowService service(Path projectRoot, String model, LlmProvider provider,
                                          Function<String, String> env) {
-      return new TestFlowService(projectRoot,
+      return service(projectRoot, model, provider, env, java.util.function.UnaryOperator.identity());
+   }
+
+   public static TestFlowService service(Path projectRoot, String model, LlmProvider provider,
+         Function<String, String> env, java.util.function.UnaryOperator<String> redactor) {
+      return new TestFlowService(projectRoot, redactor,
          new TestFlowStageRunner(productionClient(model, provider, env)));
    }
 
@@ -634,15 +646,15 @@ public final class TestFlow extends JsDispatch {
       }
    }
 
-   private static Map<String, Object> analysisBlocked(AnalysisBlockedException exception) {
+   private Map<String, Object> analysisBlocked(AnalysisBlockedException exception) {
       Map<String, Object> error = new LinkedHashMap<>();
-      error.put("error", redact(message(exception)));
+      error.put("error", redaction.text(message(exception)));
       error.put("code", "ANALYSIS_BLOCKED");
       error.put("status", 409);
       error.put("flowId", exception.flowId());
       List<String> blockers = new ArrayList<>();
       for (String blocker : exception.blockers()) {
-         blockers.add(redact(blocker));
+         blockers.add(redaction.text(blocker));
       }
       error.put("blockers", blockers);
       return error;
@@ -706,7 +718,7 @@ public final class TestFlow extends JsDispatch {
       return error;
    }
 
-   private static Map<String, Object> error(RuntimeException exception) {
+   private Map<String, Object> error(RuntimeException exception) {
       if (exception instanceof IllegalArgumentException) {
          return error(400, "BAD_REQUEST", exception);
       }
@@ -716,9 +728,9 @@ public final class TestFlow extends JsDispatch {
       return error(500, "ERROR", exception);
    }
 
-   private static Map<String, Object> error(int httpStatus, String code, Throwable throwable) {
+   private Map<String, Object> error(int httpStatus, String code, Throwable throwable) {
       Map<String, Object> error = new LinkedHashMap<>();
-      error.put("error", redact(message(throwable)));
+      error.put("error", redaction.text(message(throwable)));
       error.put("code", code);
       error.put("status", httpStatus);
       return error;

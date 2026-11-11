@@ -11,6 +11,26 @@ import static org.junit.Assert.*;
 public class SecureArchiveReaderTest {
    @org.junit.Rule public org.junit.rules.TemporaryFolder temp = new org.junit.rules.TemporaryFolder();
 
+   @Test public void forgedCentralCompressedSizeCannotHidePerEntryExpansion() throws Exception {
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      try (var zip = new java.util.zip.ZipOutputStream(out)) {
+         zip.putNextEntry(new java.util.zip.ZipEntry("first.txt"));
+         zip.write("x".repeat(4000).getBytes(StandardCharsets.UTF_8)); zip.closeEntry();
+         zip.putNextEntry(new java.util.zip.ZipEntry("padding.bin"));
+         byte[] padding = new byte[8000]; new java.util.Random(47).nextBytes(padding);
+         zip.write(padding); zip.closeEntry();
+      }
+      byte[] forged = out.toByteArray();
+      var limits = new ArtifactLimits(10,100,100,20000,5,20000,5);
+      assertThrows(IllegalArgumentException.class, () -> new SecureArchiveReader().readBytes(forged, limits));
+      int central = -1;
+      for (int i=0;i<forged.length-4;i++) if ((forged[i]&255)==0x50 && forged[i+1]==0x4b && forged[i+2]==1 && forged[i+3]==2) { central=i; break; }
+      assertTrue(central > 0);
+      java.nio.ByteBuffer.wrap(forged).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(central+20, 1000);
+      assertThrows("forged central size cannot authorize a high-ratio first deflate stream", IllegalArgumentException.class,
+         () -> new SecureArchiveReader().readBytes(forged, limits));
+   }
+
    @Test public void archiveEndRecordCannotAdvertiseADifferentEntryCount() throws Exception {
       byte[] bytes = zip("content.json",0100644,"{}");
       int end=bytes.length-22;

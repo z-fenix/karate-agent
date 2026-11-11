@@ -80,6 +80,33 @@ public class AutomationEvidenceIT {
    }
 
    @Test
+   public void configuredJsHostMasksCatalogAcrossExecutionViewsAndErrors() throws Exception {
+      String generated=java.util.UUID.randomUUID().toString();
+      var catalog=new io.karatelabs.ext.agent.llm.SecretRedactor(()->Map.of("LOCAL_TEST_CREDENTIAL",generated));
+      DesignFixtures.withTitle("ordinary value "+generated+" secret://vault/key");
+      var selected=approveSelectedFormalCases();installGreenFormalEvidence(selected);
+      byte[] canonical=Files.readAllBytes(workspace.resolve("design/canonical-cases.json"));
+      var api=new io.karatelabs.ext.max.jsapi.TestFlow(projectRoot,catalog);
+      var call=(io.karatelabs.js.JavaCallable)api.jsGet("export");
+      var result=(Map<?,?>)call.call(null,FLOW_ID,Map.of("outputDir","reports-configured"));
+      assertEquals("PASS",result.get("testVerdict"));
+      for(Object raw:(List<?>)result.get("artifacts")) {
+         String path=String.valueOf(((Map<?,?>)raw).get("path"));
+         byte[] bytes=Files.readAllBytes(workspace.resolve(path));
+         if(path.endsWith(".xlsx")||path.endsWith(".xmind")) {
+            try(var zip=new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(bytes))) {
+               while(zip.getNextEntry()!=null) assertFalse("configured value leaked in archive",new String(zip.readAllBytes(),StandardCharsets.UTF_8).contains(generated));
+            }
+         } else assertFalse("configured value leaked in view",new String(bytes,StandardCharsets.UTF_8).contains(generated));
+      }
+      assertTrue(Files.readString(workspace.resolve("reports-configured/test-report.json")).contains("secret://vault/key"));
+      org.junit.Assert.assertArrayEquals(canonical,Files.readAllBytes(workspace.resolve("design/canonical-cases.json")));
+      var failure=(Map<?,?>)call.call(null,FLOW_ID,Map.of("outputDir","../"+generated));
+      assertTrue(failure.containsKey("error"));
+      assertFalse("configured host error leaked a catalog value",failure.toString().contains(generated));
+   }
+
+   @Test
    public void savedFormalEvidenceExportsWithoutRerunningTestsOrAddingAnApproval() throws Exception {
       List<String> selected = approveSelectedFormalCases();
       installGreenFormalEvidence(selected);

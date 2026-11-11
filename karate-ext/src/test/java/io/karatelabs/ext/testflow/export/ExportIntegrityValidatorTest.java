@@ -14,6 +14,27 @@ public class ExportIntegrityValidatorTest {
    @Rule public TemporaryFolder temp = new TemporaryFolder();
    private final ArtifactLimits limits = ArtifactLimits.defaults();
 
+   @Test public void rejectedArchivePathsAreNeverOpenedOutsideTheirOwner() throws Exception {
+      Path parent = temp.newFolder().toPath(), root = Files.createDirectory(parent.resolve("owned"));
+      byte[] bytes = SecureArchiveReaderTest.zip("content.json",0100644,"{}");
+      Path outside = parent.resolve("outside.zip"); Files.write(outside,bytes);
+      var ancient = java.nio.file.attribute.FileTime.fromMillis(1000);
+      var attributes = Files.getFileAttributeView(outside, java.nio.file.attribute.BasicFileAttributeView.class);
+      attributes.setTimes(null,ancient,null);
+      new SecureArchiveReader().read(outside,limits);
+      assertNotEquals("positive read control must update access time on this filesystem", ancient,
+         Files.readAttributes(outside,java.nio.file.attribute.BasicFileAttributes.class).lastAccessTime());
+      Files.createSymbolicLink(root.resolve("alias.zip"),outside);
+      for (String path : List.of("../outside.zip",outside.toString(),"alias.zip")) {
+         attributes.setTimes(null,ancient,null);
+         ArtifactRef artifact = new ArtifactRef(path,Sha256.a(bytes),bytes.length);
+         var invalid = manifest(root,root,root,List.of(),List.of(artifact),List.of(),List.of());
+         assertTrue(codes(invalid).contains("export.artifact.path"));
+         assertEquals("path rejection must precede any archive read",ancient,
+            Files.readAttributes(outside,java.nio.file.attribute.BasicFileAttributes.class).lastAccessTime());
+      }
+   }
+
    @Test public void sourceMutationBetweenRenderAndCommitDoesNotTouchPreviousExports() throws Exception {
       Path project = temp.newFolder().toPath();
       Files.writeString(project.resolve("source.md"), "approved original");

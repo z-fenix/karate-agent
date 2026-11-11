@@ -44,13 +44,19 @@ public final class MindMapExporter {
    private static final String CREATOR_VERSION = "1.0";
 
    private final ArtifactLimits limits;
+   private final ExportRedactor redaction;
 
    public MindMapExporter() {
       this(ArtifactLimits.defaults());
    }
 
    public MindMapExporter(ArtifactLimits limits) {
+      this(limits, java.util.function.UnaryOperator.identity());
+   }
+
+   public MindMapExporter(ArtifactLimits limits, java.util.function.UnaryOperator<String> redactor) {
       this.limits = Objects.requireNonNull(limits, "limits");
+      this.redaction = new ExportRedactor(redactor);
    }
 
    /** Write all three views to a directory, or only an explicitly named .xmind/.mm/.html file. */
@@ -75,6 +81,7 @@ public final class MindMapExporter {
       Objects.requireNonNull(target, "target");
       XmindOutlineExporter.Outline outline = withOverlays(
          XmindOutlineExporter.outlineOf(groupedCases), overlays == null ? Map.of() : overlays);
+      outline = redaction.presentation(outline, XmindOutlineExporter.Outline.class);
 
       if (XmindOutlineExporter.isDirectoryTarget(target)) {
          byte[] xmind = xmind(outline, attachments);
@@ -198,7 +205,7 @@ public final class MindMapExporter {
          if (bytes.length != source.artifact().size() || !Sha256.a(bytes).equals(source.artifact().sha256()))
             throw new IllegalStateException("mind-map source attachment changed");
          String text = new String(bytes, StandardCharsets.UTF_8);
-         if (!io.karatelabs.ext.testflow.bug.BugDraftService.redact(text).equals(text))
+         if (!redaction.text(text).equals(text))
             throw new IllegalArgumentException("source attachment contains secret material; supply a redacted source snapshot");
          String name = attachmentName(index, source);
          entries.put(name, bytes); fileEntries.put(name, Map.of());

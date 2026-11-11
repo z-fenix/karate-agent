@@ -68,13 +68,19 @@ public final class DesignExportService {
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
    private final ArtifactLimits limits;
+   private final ExportRedactor redaction;
 
    public DesignExportService() {
       this(ArtifactLimits.defaults());
    }
 
    DesignExportService(ArtifactLimits limits) {
-      this.limits = Objects.requireNonNull(limits, "limits");
+      this(limits,java.util.function.UnaryOperator.identity());
+   }
+
+   public DesignExportService(ArtifactLimits limits, java.util.function.UnaryOperator<String> redactor) {
+      this.limits = Objects.requireNonNull(limits,"limits");
+      this.redaction = new ExportRedactor(redactor);
    }
 
    public List<ArtifactRef> export(DesignExportRequest request) {
@@ -610,7 +616,7 @@ public final class DesignExportService {
             }
          }
          if (request.includes(DesignExportRequest.Format.MINDMAP)) {
-            new MindMapExporter(limits).write(grouped, staging, Map.of(),
+            new MindMapExporter(limits, redaction::text).write(grouped, staging, Map.of(),
                sources.stream().filter(source -> source.root().equals(workspace.projectRoot())).toList());
             planned.put(XMIND_FILE, read(staging.resolve(XMIND_FILE)));
             planned.put(FREEMIND_FILE, read(staging.resolve(FREEMIND_FILE)));
@@ -993,15 +999,8 @@ public final class DesignExportService {
       return href.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
    }
 
-   private static Object redactValue(Object value) {
-      if (value instanceof String text) return io.karatelabs.ext.testflow.bug.BugDraftService.redact(text);
-      if (value instanceof Map<?, ?> map) {
-         Map<String, Object> copy = new LinkedHashMap<>();
-         map.forEach((key, item) -> copy.put(String.valueOf(key), redactValue(item)));
-         return copy;
-      }
-      if (value instanceof List<?> list) return list.stream().map(DesignExportService::redactValue).toList();
-      return value;
+   private Object redactValue(Object value) {
+      return redaction.value(value);
    }
 
    // ---- helpers ----

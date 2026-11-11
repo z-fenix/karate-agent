@@ -73,7 +73,33 @@ public class DesignExportServiceTest {
    }
 
    @Test
-   public void configuredSecretsAreRedactedInEveryDesignFormatWithoutChangingCanonicalBytes() throws Exception {
+   public void configuredCatalogMasksOrdinaryTextInActualDesignExports() throws Exception {
+      install();
+      String generated=java.util.UUID.randomUUID().toString();
+      var catalog=new io.karatelabs.ext.agent.llm.SecretRedactor(()->Map.of("LOCAL_TEST_CREDENTIAL",generated));
+      var request=DesignFixtures.withTitle("ordinary quoted value " + generated + " secret://vault/key");
+      byte[] original=Files.readAllBytes(workspace.resolve("design/canonical-cases.json"));
+      var configured=new DesignExportService(ArtifactLimits.defaults(),catalog);
+      for(ArtifactRef artifact:configured.export(request)) {
+         byte[] bytes=Files.readAllBytes(workspace.resolve(artifact.path()));
+         if(artifact.path().endsWith(".xlsx")||artifact.path().endsWith(".xmind")) {
+            try(var zip=new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(bytes))) {
+               while(zip.getNextEntry()!=null) assertFalse("configured value leaked in archive",new String(zip.readAllBytes(),StandardCharsets.UTF_8).contains(generated));
+            }
+         } else assertFalse("configured value leaked in presentation",new String(bytes,StandardCharsets.UTF_8).contains(generated));
+      }
+      assertTrue(Files.readString(workspace.resolve(OUTPUT+"/design-report.json")).contains("secret://vault/key"));
+      org.junit.Assert.assertArrayEquals(original,Files.readAllBytes(workspace.resolve("design/canonical-cases.json")));
+      Path source=workspace.projectRoot().resolve("ordinary.md");Files.writeString(source,"ordinary value "+generated);
+      var snapshot=ExportPublisher.snapshot(workspace.projectRoot(),"ordinary.md",ArtifactLimits.defaults());
+      var failure=assertThrows(IllegalArgumentException.class,()->new MindMapExporter(ArtifactLimits.defaults(),catalog)
+         .write(DesignFixtures.groupedOneCase(),workspace.resolve("reports/rejected"),Map.of(),List.of(snapshot)));
+      assertFalse("refusal error must not reveal configured values",failure.toString().contains(generated));
+      assertTrue("original attachment must remain unchanged", ("ordinary value "+generated).equals(Files.readString(source)));
+   }
+
+   @Test
+   public void genericAssignmentsAreRedactedInEveryDesignFormatWithoutChangingCanonicalBytes() throws Exception {
       install();
       DesignExportRequest request = DesignFixtures.withTitle("=1+1 <script>bad</script> password=SHOULD_NOT_LEAK secret://vault/key");
       byte[] canonical = Files.readAllBytes(workspace.resolve("design/canonical-cases.json"));

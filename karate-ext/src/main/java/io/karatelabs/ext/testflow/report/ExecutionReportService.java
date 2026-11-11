@@ -90,13 +90,19 @@ public final class ExecutionReportService {
    private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
 
    private final ArtifactLimits limits;
+   private final io.karatelabs.ext.testflow.export.ExportRedactor redaction;
 
    public ExecutionReportService() {
       this(LIMITS);
    }
 
    ExecutionReportService(ArtifactLimits limits) {
+      this(limits, java.util.function.UnaryOperator.identity());
+   }
+
+   public ExecutionReportService(ArtifactLimits limits, java.util.function.UnaryOperator<String> redactor) {
       this.limits = Objects.requireNonNull(limits, "limits");
+      this.redaction = new io.karatelabs.ext.testflow.export.ExportRedactor(redactor);
    }
 
    // ---- pure aggregation ----
@@ -2278,7 +2284,7 @@ public final class ExecutionReportService {
       }
       List<NativeArtifact> nativeArtifacts = nativeScan.artifacts();
       ReportRequest verified = withIssues(request, issues);
-      TestReport report = build(verified);
+      TestReport report = redaction.presentation(build(verified), TestReport.class);
 
       Map<String, byte[]> planned = new LinkedHashMap<>();
       planned.put(base + JSON_FILE, bytes(report.toMap()));
@@ -2405,7 +2411,7 @@ public final class ExecutionReportService {
       return List.copyOf(issues);
    }
 
-   private static NativeScan nativeArtifacts(Workspace workspace,
+   private NativeScan nativeArtifacts(Workspace workspace,
                                              ReportRequest request,
                                              List<String> issues) {
       List<NativeArtifact> artifacts = new ArrayList<>();
@@ -2452,7 +2458,7 @@ public final class ExecutionReportService {
                      continue;
                   }
                   String nativeText = new String(bytes, StandardCharsets.UTF_8);
-                  if (!BugDraftService.redact(nativeText).equals(nativeText)) {
+                  if (!redaction.text(nativeText).equals(nativeText)) {
                      // Original native evidence remains byte-identical and independently owned.
                      // Do not leak a secret or manufacture a redacted native receipt as proof.
                      issues.add("native.karate.artifact.secret:" + BugDraftService.redact(entry.getKey()));
@@ -2652,7 +2658,7 @@ public final class ExecutionReportService {
       try {
          for (String file : List.of(MINDMAP_XMIND_FILE, MINDMAP_FREEMIND_FILE, MINDMAP_HTML_FILE)) {
             Path target = workspace.resolve(stage + file);
-            new MindMapExporter(limits).write(grouped, target, overlays);
+            new MindMapExporter(limits, redaction::text).write(grouped, target, overlays);
             rendered.put(base + file, ArtifactIO.read(workspace.root(), target, limits.maxStageOutputBytes()));
          }
          return rendered;

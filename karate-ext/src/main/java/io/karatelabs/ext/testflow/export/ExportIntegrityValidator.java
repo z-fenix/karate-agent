@@ -22,12 +22,14 @@ public final class ExportIntegrityValidator {
          total += artifact.size();
       }
       Set<String> names = new HashSet<>();
+      Map<String,Path> validatedPaths = new HashMap<>();
       for (ArtifactRef artifact : manifest.artifacts()) {
          if (!names.add(artifact.path())) issues.add(ValidationIssue.of("export.duplicate", "export contains a duplicate path"));
-         verify(manifest.artifactRoot(), artifact, limits, "artifact", issues);
+         Path path = verify(manifest.artifactRoot(), artifact, limits, "artifact", issues);
+         if (path == null) continue;
+         validatedPaths.put(artifact.path(),path);
          if (artifact.path().endsWith(".zip") || artifact.path().endsWith(".xmind") || artifact.path().endsWith(".xlsx")) {
             try {
-               Path path = manifest.artifactRoot().resolve(artifact.path());
                if (artifact.path().endsWith(".xlsx")) XlsxSupport.readValidated(path, limits);
                else new SecureArchiveReader().read(path, limits);
             } catch (RuntimeException e) { issues.add(ValidationIssue.of("export.archive.invalid", "export contains an invalid archive")); }
@@ -39,9 +41,9 @@ public final class ExportIntegrityValidator {
       Map<String,ArchiveContents> archives = new HashMap<>();
       for (var attachment : manifest.archiveAttachments()) {
          try {
-            if (!names.contains(attachment.archive())) throw new IllegalArgumentException();
+            if (!validatedPaths.containsKey(attachment.archive())) throw new IllegalArgumentException();
             ArchiveContents archive = archives.computeIfAbsent(attachment.archive(), name -> new SecureArchiveReader()
-               .read(ArtifactIO.confined(manifest.artifactRoot(), Path.of(name)), limits));
+               .read(validatedPaths.get(name), limits));
             byte[] bytes = archive.entry(attachment.entry());
             ArtifactRef expected = attachment.source().artifact();
             if (bytes == null || bytes.length != expected.size() || !Sha256.a(bytes).equals(expected.sha256()))
@@ -55,16 +57,19 @@ public final class ExportIntegrityValidator {
       for (ArtifactRef link : manifest.evidenceLinks()) issues.addAll(links.validate(link, manifest));
       return List.copyOf(issues);
    }
-   private static void verify(Path root, ArtifactRef ref, ArtifactLimits limits, String role, List<ValidationIssue> issues) {
+   private static Path verify(Path root, ArtifactRef ref, ArtifactLimits limits, String role, List<ValidationIssue> issues) {
       try {
          Path relative = Path.of(ref.path());
          if (relative.isAbsolute() || ref.path().isBlank() || ref.path().contains("\\") || ref.path().contains(":")) throw new IllegalArgumentException();
          if (!relative.normalize().toString().replace('\\', '/').equals(ref.path())) throw new IllegalArgumentException();
-         byte[] bytes = ArtifactIO.read(root, Path.of(ref.path()), limits.maxStageOutputBytes());
+         Path path = ArtifactIO.confined(root,relative);
+         byte[] bytes = ArtifactIO.read(root, path, limits.maxStageOutputBytes());
          if (bytes.length != ref.size() || !Sha256.a(bytes).equals(ref.sha256()))
             issues.add(ValidationIssue.of("export." + role + ".digest", role + " bytes differ from their snapshot"));
+         return path;
       } catch (RuntimeException e) {
          issues.add(ValidationIssue.of("export." + role + ".path", role + " is missing, unconfined or unsafe"));
+         return null;
       }
    }
    public static void requireValid(ExportManifest manifest) {

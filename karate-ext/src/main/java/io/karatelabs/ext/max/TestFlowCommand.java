@@ -295,6 +295,16 @@ public class TestFlowCommand implements Callable<Integer> {
    @Option(names = {"--priority"}, description = {"Follow-up priority: P0, P1 or P2"})
    String priority;
 
+   private final io.karatelabs.ext.testflow.export.ExportRedactor redaction;
+
+   public TestFlowCommand() {
+      this(java.util.function.UnaryOperator.identity());
+   }
+
+   public TestFlowCommand(java.util.function.UnaryOperator<String> redactor) {
+      this.redaction = new io.karatelabs.ext.testflow.export.ExportRedactor(redactor);
+   }
+
    PrintStream out = System.out;
    PrintStream err = System.err;
    Function<String, String> env = System::getenv;
@@ -685,13 +695,13 @@ public class TestFlowCommand implements Callable<Integer> {
 
    private int blockedAnalysis(AnalysisBlockedException exception) {
       Map<String, Object> value = new LinkedHashMap<>();
-      value.put("error", TestFlow.redact(message(exception)));
+      value.put("error", redaction.text(message(exception)));
       value.put("code", "ANALYSIS_BLOCKED");
       value.put("status", 409);
       value.put("flowId", exception.flowId());
       List<String> blockers = new ArrayList<>();
       for (String blocker : exception.blockers()) {
-         blockers.add(TestFlow.redact(blocker));
+         blockers.add(redaction.text(blocker));
       }
       value.put("blockers", blockers);
       print(value);
@@ -722,7 +732,7 @@ public class TestFlowCommand implements Callable<Integer> {
       if (serviceFactory != null) {
          return serviceFactory.apply(projectRoot);
       }
-      return TestFlow.service(projectRoot, model, provider(), env);
+      return TestFlow.service(projectRoot, model, provider(), env, redaction::text);
    }
 
    private LlmProvider provider() {
@@ -895,7 +905,7 @@ public class TestFlowCommand implements Callable<Integer> {
 
    private int failure(int exitCode, int httpStatus, String code, Throwable throwable) {
       Map<String, Object> error = new LinkedHashMap<>();
-      error.put("error", TestFlow.redact(message(throwable)));
+      error.put("error", redaction.text(message(throwable)));
       error.put("code", code);
       error.put("status", httpStatus);
       err.println(Json.of(error).toStringPretty());

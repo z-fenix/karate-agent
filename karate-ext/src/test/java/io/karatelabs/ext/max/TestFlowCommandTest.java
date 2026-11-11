@@ -66,6 +66,20 @@ public class TestFlowCommandTest {
    }
 
    @Test
+   public void configuredCatalogMasksOrdinaryCliErrors() throws Exception {
+      String generated = java.util.UUID.randomUUID().toString();
+      var catalog = new io.karatelabs.ext.agent.llm.SecretRedactor(() -> Map.of("LOCAL_TEST_CREDENTIAL", generated));
+      TestFlowCommand command = new TestFlowCommand(catalog);
+      command.root = root.toString();
+      command.out = new PrintStream(out, true, StandardCharsets.UTF_8);
+      command.err = new PrintStream(err, true, StandardCharsets.UTF_8);
+      command.env = name -> null;
+      command.operation = "ordinary-" + generated;
+      assertEquals(TestFlowCommand.EXIT_USAGE, command.run());
+      assertFalse("configured value leaked in CLI error", err.toString(StandardCharsets.UTF_8).contains(generated));
+   }
+
+   @Test
    public void statusUsesTheDefaultProductionWiringWithoutRequiringAnApiKey() throws Exception {
       ApprovalFixtures.install(root);
       TestFlowCommand command = new TestFlowCommand();

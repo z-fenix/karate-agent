@@ -107,6 +107,7 @@ public final class TestFlowService {
       tools.jackson.databind.json.JsonMapper.builder().build();
 
    private final Path projectRoot;
+   private final java.util.function.UnaryOperator<String> exportRedactor;
    private final TestFlowStageExecutor stageExecutor;
    private final ApprovalService approvals;
    private final AuxiliaryAnalysisService analysisService;
@@ -145,6 +146,18 @@ public final class TestFlowService {
    TestFlowService(Path projectRoot, TestFlowStageExecutor stageExecutor,
                    io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider sessions,
                    FreshContextRunner promptRunner) {
+      this(projectRoot, stageExecutor, sessions, promptRunner, java.util.function.UnaryOperator.identity());
+   }
+
+   public TestFlowService(Path projectRoot, java.util.function.UnaryOperator<String> redactor,
+                          TestFlowStageExecutor stageExecutor) {
+      this(projectRoot, stageExecutor, null, null, redactor);
+   }
+
+   private TestFlowService(Path projectRoot, TestFlowStageExecutor stageExecutor,
+                   io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider sessions,
+                   FreshContextRunner promptRunner, java.util.function.UnaryOperator<String> redactor) {
+      this.exportRedactor = Objects.requireNonNull(redactor, "configured redactor");
       Objects.requireNonNull(projectRoot, "projectRoot");
       Path absolute = projectRoot.toAbsolutePath().normalize();
       if (!Files.isDirectory(absolute)) {
@@ -183,7 +196,7 @@ public final class TestFlowService {
    public ExportResult export(String flowId, String outputDir) throws ApprovalRequiredException {
       validateFlowId(flowId);
       Workspace workspace = Workspace.open(projectRoot, flowId);
-      ExecutionReportService reportService = new ExecutionReportService();
+      ExecutionReportService reportService = new ExecutionReportService(io.karatelabs.ext.testflow.core.ArtifactLimits.defaults(), exportRedactor);
       try {
          return new FlowStore(workspace).withLock(() -> {
             ReportRequest request = reportService.load(workspace, outputDir);
@@ -735,7 +748,7 @@ public final class TestFlowService {
       List<ArtifactRef> exported;
       DesignExportRequest exportRequest = DesignExportRequest.all(workspace, approval);
       try {
-         exported = new DesignExportService().export(exportRequest);
+         exported = new DesignExportService(io.karatelabs.ext.testflow.core.ArtifactLimits.defaults(), exportRedactor).export(exportRequest);
       } catch (RuntimeException e) {
          throw new IllegalStateException(
             "the complete design export set could not be published: " + message(e), e);

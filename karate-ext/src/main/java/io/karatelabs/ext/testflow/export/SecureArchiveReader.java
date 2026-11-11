@@ -53,17 +53,22 @@ public final class SecureArchiveReader {
             ByteArrayOutputStream content = new ByteArrayOutputStream();
             CRC32 crc = new CRC32();
             long actual = 0;
-            try (var stream = zip.getInputStream(entry)) {
+            try (var raw = zip.getRawInputStream(entry);
+                 InputStream stream = entry.getMethod() == ZipEntry.DEFLATED ? new ActualInflaterStream(raw) : raw) {
                byte[] buffer = new byte[8192]; int n;
                while ((n = stream.read(buffer)) != -1) {
                   actual += n; total += n;
-                  if (actual > ceiling || total > totalCeiling) throw invalid("streaming expansion limit");
+                  long consumed = stream instanceof ActualInflaterStream inflater ? inflater.consumed() : actual;
+                  if (actual > ceiling || total > totalCeiling
+                     || actual > Math.max(1, consumed) * limits.maxArchiveExpansionRatio()) throw invalid("streaming expansion ratio/byte limit");
                   crc.update(buffer, 0, n); content.write(buffer, 0, n);
                }
+               long consumed = stream instanceof ActualInflaterStream inflater ? inflater.consumed() : actual;
+               if (consumed != compressed) throw invalid("local/central compressed size mismatch");
             }
             if (actual != entry.getSize() || crc.getValue() != entry.getCrc()) throw invalid("size/CRC mismatch");
             if (entry.isDirectory() && actual != 0) throw invalid("nonempty directory entry");
-            entries.add(new CentralEntry(name, actual, crc.getValue()));
+            entries.add(new CentralEntry(name, actual, crc.getValue(), compressed));
             contents.put(name, content.toByteArray());
          }
          if (entries.isEmpty()) throw invalid("no entries");
@@ -91,6 +96,7 @@ public final class SecureArchiveReader {
                crc.update(buffer, 0, n);
             }
             if (size != expected.size() || crc.getValue() != expected.crc()) throw invalid("local size/CRC mismatch");
+            if (local.getCompressedSize() != expected.compressed()) throw invalid("local/central compressed size mismatch");
             zip.closeEntry();
          }
       }
@@ -128,5 +134,13 @@ public final class SecureArchiveReader {
       long value = 0; for (int i=0;i<count;i++) value |= (long)(bytes[offset+i]&255) << (8*i); return value;
    }
    private static IllegalArgumentException invalid(String reason) { return new IllegalArgumentException("archive rejected: " + reason); }
-   private record CentralEntry(String name, long size, long crc) { }
+   private record CentralEntry(String name, long size, long crc, long compressed) { }
+   /** Inflater consumption excludes read-ahead and trailing bytes in a forged advertised extent. */
+   private static final class ActualInflaterStream extends InflaterInputStream {
+      ActualInflaterStream(InputStream raw) { super(raw, new Inflater(true)); }
+      long consumed() { return inf.getBytesRead(); }
+      @Override public void close() throws IOException {
+         try { super.close(); } finally { inf.end(); }
+      }
+   }
 }
