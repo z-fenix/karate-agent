@@ -4,6 +4,7 @@ import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisWorkflow;
 import io.karatelabs.ext.testflow.analysis.bug.BugInputException;
+import io.karatelabs.ext.testflow.analysis.linkage.LinkageWorkflow;
 import io.karatelabs.ext.testflow.analysis.log.LogAnalysisWorkflow;
 import io.karatelabs.ext.testflow.analysis.log.LogInputException;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
@@ -118,7 +119,7 @@ public final class AuxiliaryAnalysisService {
    private static final List<String> PROVENANCE_INPUT_KEYS =
       List.of("requirementApprovalRef", "testApprovalRef", "runId", "caseIds");
    private static final Set<String> ALLOWED_PROJECTION_FIELDS =
-      Set.of("regression", "log", "bug", "sql", "prompt");
+      Set.of("regression", "log", "bug", "sql", "prompt", "linkage");
    private static final Set<String> PROTECTED_REPORT_FIELDS = Set.of(
       "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
       "jsonPath", "linkageStatus", "businessTestVerdict", "reportDigest");
@@ -174,6 +175,14 @@ public final class AuxiliaryAnalysisService {
          return analyzeInternal(request,
             io.karatelabs.ext.testflow.analysis.prompt.PromptTestService.standalonePlan(request),
             null);
+      }
+      if (request.workflowKind() == AnalysisKind.LINKAGE) {
+         // Linkage is the only composition workflow. Its preparation runs the four mandatory
+         // child workflows in fixed order under their own gates, then builds a separate index.
+         return analyzeInternal(request, null, current -> {
+            LinkageWorkflow.Prepared prepared = LinkageWorkflow.prepare(projectRoot, current);
+            return new Prepared(prepared.request(), prepared.projection());
+         });
       }
       return analyzeInternal(request, null, null);
    }
@@ -938,17 +947,22 @@ public final class AuxiliaryAnalysisService {
                                       AnalysisEnvelope envelope, Projection projection) {
       String directory = "analyses/" + analysisId;
       String jsonPath = directory + "/report.json";
-      String linkageStatus = envelope.workflow() == AnalysisKind.LINKAGE ? "incomplete" : null;
       Map<String, Object> extra = projection == null
          ? Map.of() : projection.documentFields();
       validateProjectionFields(extra);
+      Map<String, Object> linkage = extra.get("linkage") instanceof Map<?, ?> raw
+         ? stringMap(raw) : null;
+      String linkageStatus = envelope.workflow() == AnalysisKind.LINKAGE
+         ? linkage != null && linkage.get("linkageStatus") instanceof String status
+            ? status : "incomplete"
+         : null;
 
       String markdownText = renderMarkdown(analysisId, envelope, projection);
       byte[] markdown = markdownText.getBytes(StandardCharsets.UTF_8);
       ArtifactRef markdownRef = workspace.replaceAtomic(directory + "/report.md", markdown);
 
       AnalysisReport placeholder = new AnalysisReport(analysisId, envelope, markdownRef.path(),
-         jsonPath, ZERO_DIGEST, linkageStatus, null, null, null, null, null, null);
+         jsonPath, ZERO_DIGEST, linkageStatus, null, null, null, null, null, null, null);
       Map<String, Object> document = placeholder.toDocument(flowId, markdownRef.sha256());
       Map<String, Object> regression = null;
       Map<String, Object> log = null;
@@ -982,7 +996,7 @@ public final class AuxiliaryAnalysisService {
             "analysis report path was unexpectedly replaced: " + jsonRef.path());
       }
       return new AnalysisReport(analysisId, envelope, markdownRef.path(), jsonRef.path(),
-         digest, linkageStatus, regression, log, bug, sql, prompt, markdownText);
+         digest, linkageStatus, regression, log, bug, sql, prompt, linkage, markdownText);
    }
 
    private static void validateProjectionFields(Map<String, Object> extra) {

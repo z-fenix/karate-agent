@@ -96,6 +96,36 @@ public final class AnalysisReviewService {
       }
    }
 
+   /**
+    * Strict committed read keyed by the analysis flow's own pointer digest. It verifies that the
+    * pointer digest equals the exact persisted JSON bytes and that the Markdown binding is intact;
+    * callers that carry a child report reference (linkage) can then verify that child independently
+    * with {@link #committed(String, String)}.
+    */
+   public CommittedAnalysis committed(String analysisId) {
+      Workspace workspace = workspaceFor(projectRoot, analysisId);
+      FlowStore store = new FlowStore(workspace);
+      try {
+         return store.withLock(() -> committedPointerLocked(workspace, analysisId));
+      } catch (RuntimeException e) {
+         throw e;
+      } catch (Exception e) {
+         throw new IllegalStateException("analysis committed-report read failed", e);
+      }
+   }
+
+   private CommittedAnalysis committedPointerLocked(Workspace workspace, String analysisId) {
+      TestFlowSnapshot flow = new FlowStore(workspace).load();
+      Object rawPointer = flow.data().get("analysis");
+      if (!(rawPointer instanceof Map<?, ?> pointer)
+         || !analysisId.equals(string(pointer.get("analysisId")))
+         || !(pointer.get("reportDigest") instanceof String digest)) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "the analysis flow pointer does not commit an exact report");
+      }
+      return committedLocked(workspace, analysisId, digest);
+   }
+
    private CommittedAnalysis committedLocked(Workspace workspace, String analysisId,
                                              String expectedReportDigest) {
       TestFlowSnapshot flow = new FlowStore(workspace).load();

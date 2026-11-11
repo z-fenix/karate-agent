@@ -13,13 +13,19 @@
     "markdownPath": { "type": "string", "minLength": 1 },
     "markdownSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "jsonPath": { "type": "string", "minLength": 1 },
-    "linkageStatus": { "type": ["string", "null"] },
+    "linkageStatus": {
+      "anyOf": [
+        { "enum": ["complete", "incomplete"] },
+        { "type": "null" }
+      ]
+    },
     "businessTestVerdict": { "type": "null" },
     "regression": { "$ref": "#/$defs/regression" },
     "log": { "$ref": "#/$defs/log" },
     "bug": { "$ref": "#/$defs/bug" },
     "sql": { "$ref": "#/$defs/sql" },
-    "prompt": { "$ref": "#/$defs/prompt" }
+    "prompt": { "$ref": "#/$defs/prompt" },
+    "linkage": { "$ref": "#/$defs/linkage" }
   },
   "required": [
     "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
@@ -73,6 +79,18 @@
         "required": ["envelope"]
       },
       "then": { "required": ["prompt"] }
+    },
+    {
+      "if": {
+        "properties": {
+          "envelope": {
+            "properties": { "workflow": { "const": "linkage" } },
+            "required": ["workflow"]
+          }
+        },
+        "required": ["envelope"]
+      },
+      "then": { "required": ["linkage"] }
     },
     {
       "if": {
@@ -778,6 +796,139 @@
           }
         }
       ]
+    },
+    "linkage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "karate-test-flow-analysis-linkage/v1" },
+        "childWorkflowOrder": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": { "enum": ["bug", "log", "sql", "regression"] }
+        },
+        "childReports": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": { "$ref": "#/$defs/linkageChild" }
+        },
+        "optionalPrompt": {
+          "anyOf": [
+            { "$ref": "#/$defs/linkagePrompt" },
+            { "type": "null" }
+          ]
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "consistencyFindings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/linkageFinding" }
+        },
+        "linkageStatus": { "enum": ["complete", "incomplete"] },
+        "missingChildren": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["bug", "log", "sql", "regression"] }
+        },
+        "regressionAnalysisId": { "type": ["string", "null"], "minLength": 1 },
+        "regressionDigest": {
+          "anyOf": [
+            { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            { "type": "null" }
+          ]
+        },
+        "releaseDecision": { "type": "null" },
+        "executionResult": { "type": "null" }
+      },
+      "required": [
+        "schema", "childWorkflowOrder", "childReports", "optionalPrompt", "evidenceRefs",
+        "consistencyFindings", "linkageStatus", "missingChildren", "regressionAnalysisId",
+        "regressionDigest", "releaseDecision", "executionResult"
+      ]
+    },
+    "linkageChild": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workflow": { "enum": ["bug", "log", "sql", "regression"] },
+        "status": { "enum": ["COMPLETE", "INCOMPLETE", "BLOCKED", "FAILED"] },
+        "childFlowId": { "type": ["string", "null"] },
+        "analysisId": { "type": ["string", "null"] },
+        "reportDigest": {
+          "anyOf": [
+            { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            { "type": "null" }
+          ]
+        },
+        "jsonPath": { "type": ["string", "null"] },
+        "markdownPath": { "type": ["string", "null"] },
+        "derivedReference": { "const": true },
+        "evidenceRef": { "type": ["string", "null"] },
+        "riskLevel": {
+          "anyOf": [
+            { "enum": ["P0", "P1", "P2", "P3"] },
+            { "type": "null" }
+          ]
+        },
+        "modules": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "blockers": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "detail": { "type": ["string", "null"] }
+      },
+      "required": [
+        "workflow", "status", "childFlowId", "analysisId", "reportDigest", "jsonPath",
+        "markdownPath", "derivedReference", "evidenceRef", "riskLevel", "modules",
+        "blockers", "detail"
+      ]
+    },
+    "linkagePrompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "analysisId": { "type": ["string", "null"] },
+        "reportDigest": {
+          "anyOf": [
+            { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            { "type": "null" }
+          ]
+        },
+        "status": { "enum": ["BLOCKED", "NOT_RUN", "INCOMPLETE", "COMPLETE", "REJECTED"] },
+        "mandatory": { "const": false },
+        "purpose": { "const": "bug-analysis-prompt" },
+        "detail": { "type": ["string", "null"] }
+      },
+      "required": ["analysisId", "reportDigest", "status", "mandatory", "purpose", "detail"]
+    },
+    "linkageFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "detail": { "type": "string", "minLength": 1 },
+        "modules": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "riskLevels": {
+          "type": "array",
+          "items": { "enum": ["P0", "P1", "P2", "P3"] }
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "required": ["code", "detail", "modules", "riskLevels", "evidenceRefs"]
     },
     "promptRun": {
       "type": "object",

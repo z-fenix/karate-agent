@@ -426,6 +426,19 @@ public final class TestFlow extends JsDispatch {
          value.put("regression", result.report().regressionDocument());
          value.put("log", result.report().logDocument());
          value.put("bug", result.report().bugDocument());
+         value.put("sql", result.report().sqlDocument());
+         if (result.report().linkageDocument() != null) {
+            value.put("linkage", result.report().linkageDocument());
+            value.put("childWorkflowOrder", result.report().childWorkflowOrder());
+            value.put("childReports", result.report().linkage().childReports().stream()
+               .map(io.karatelabs.ext.testflow.analysis.linkage.LinkageProjection
+                  .ChildReport::toMap).toList());
+            value.put("consistencyFindings", result.report().consistencyFindings().stream()
+               .map(io.karatelabs.ext.testflow.analysis.linkage.LinkageProjection
+                  .ConsistencyFinding::toMap).toList());
+            value.put("regressionAnalysisId", result.report().regressionAnalysisId());
+            value.put("regressionDigest", result.report().regressionDigest());
+         }
          if (result.report().promptDocument() != null) {
             value.put("prompt", result.report().promptDocument());
             value.put("status", result.report().status());

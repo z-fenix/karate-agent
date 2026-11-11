@@ -985,7 +985,7 @@ public final class PromptTestService {
       }
       AnalysisReport placeholder = new AnalysisReport(analysisId, envelope,
          markdownRef.path(), jsonPath, ZERO_DIGEST, null, null, null, null, null,
-         projection.toMap(), markdown);
+         projection.toMap(), null, markdown);
       Map<String, Object> document = placeholder.toDocument(request.flowId(),
          markdownRef.sha256());
       AnalysisReport.validateDocument(document);
@@ -997,7 +997,7 @@ public final class PromptTestService {
          throw new IllegalStateException("Prompt report path was unexpectedly replaced");
       }
       return new AnalysisReport(analysisId, envelope, markdownRef.path(), jsonRef.path(), digest,
-         null, null, null, null, null, projection.toMap(), markdown);
+         null, null, null, null, null, projection.toMap(), null, markdown);
    }
 
    /** Content-bound v1 archive; same slug with different bytes gets a deterministic hash name. */

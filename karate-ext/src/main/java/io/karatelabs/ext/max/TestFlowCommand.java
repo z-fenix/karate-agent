@@ -13,6 +13,7 @@ import io.karatelabs.ext.testflow.analysis.AnalysisResult;
 import io.karatelabs.ext.testflow.analysis.AnalysisReviewStaleException;
 import io.karatelabs.ext.testflow.analysis.ReviewRecord;
 import io.karatelabs.ext.testflow.analysis.ReviewRequest;
+import io.karatelabs.ext.testflow.analysis.linkage.LinkageProjection;
 import io.karatelabs.ext.testflow.analysis.prompt.PromptScopeParser;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionImport;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionLink;
@@ -542,6 +543,17 @@ public class TestFlowCommand implements Callable<Integer> {
       value.put("regression", result.report().regressionDocument());
       value.put("log", result.report().logDocument());
       value.put("bug", result.report().bugDocument());
+      value.put("sql", result.report().sqlDocument());
+      if (result.report().linkageDocument() != null) {
+         value.put("linkage", result.report().linkageDocument());
+         value.put("childWorkflowOrder", result.report().childWorkflowOrder());
+         value.put("childReports", result.report().linkage().childReports().stream()
+            .map(LinkageProjection.ChildReport::toMap).toList());
+         value.put("consistencyFindings", result.report().consistencyFindings().stream()
+            .map(LinkageProjection.ConsistencyFinding::toMap).toList());
+         value.put("regressionAnalysisId", result.report().regressionAnalysisId());
+         value.put("regressionDigest", result.report().regressionDigest());
+      }
       if (result.report().promptDocument() != null) {
          value.put("prompt", result.report().promptDocument());
          value.put("status", result.report().status());

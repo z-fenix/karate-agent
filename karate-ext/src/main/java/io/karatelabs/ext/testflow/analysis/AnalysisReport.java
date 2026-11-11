@@ -3,6 +3,7 @@ package io.karatelabs.ext.testflow.analysis;
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
 import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisProjection;
+import io.karatelabs.ext.testflow.analysis.linkage.LinkageProjection;
 import io.karatelabs.ext.testflow.analysis.log.LogProjection;
 import io.karatelabs.ext.testflow.analysis.prompt.PromptProjection;
 import io.karatelabs.ext.testflow.analysis.regression.HistoricalSearchResult;
@@ -40,6 +41,7 @@ public record AnalysisReport(
    Map<String, Object> bugProjection,
    Map<String, Object> sqlProjection,
    Map<String, Object> promptProjection,
+   Map<String, Object> linkageProjection,
    String markdown
 ) {
 
@@ -75,6 +77,9 @@ public record AnalysisReport(
       promptProjection = promptProjection == null
          ? null : java.util.Collections.unmodifiableMap(
             new LinkedHashMap<>(promptProjection));
+      linkageProjection = linkageProjection == null
+         ? null : java.util.Collections.unmodifiableMap(
+            new LinkedHashMap<>(linkageProjection));
    }
 
    /**
@@ -105,6 +110,9 @@ public record AnalysisReport(
       }
       if (promptProjection != null) {
          document.put("prompt", promptProjection);
+      }
+      if (linkageProjection != null) {
+         document.put("linkage", linkageProjection);
       }
       // Analysis-only reports never carry a business verdict or a release decision.
       document.put("businessTestVerdict", null);
@@ -189,6 +197,64 @@ public record AnalysisReport(
                "a workflow=prompt report violates the typed Prompt contract: " + violations);
          }
       }
+      validateLinkage(document, envelope);
+   }
+
+   /**
+    * Validates the typed linkage index and its relationship to the common envelope. The index is
+    * an index only: every mandatory child reference must be a derived evidence ref in this exact
+    * envelope, no child report may be replaced by an aggregate projection, and the optional Prompt
+    * branch can never be mandatory or supply the mandatory regression reference.
+    */
+   private static void validateLinkage(Map<String, Object> document,
+                                       Map<String, Object> envelope) {
+      Object raw = document.get("linkage");
+      boolean linkage = "linkage".equals(envelope.get("workflow"));
+      if (raw != null && !linkage) {
+         throw new IllegalStateException(
+            "a typed linkage projection is only valid for workflow=linkage, not "
+               + envelope.get("workflow"));
+      }
+      if (!linkage) {
+         if (document.get("linkageStatus") != null) {
+            throw new IllegalStateException(
+               "linkageStatus is only valid for workflow=linkage");
+         }
+         return;
+      }
+      Map<String, Object> typed = optionalObject(raw);
+      if (typed == null) {
+         throw new IllegalStateException(
+            "a workflow=linkage report requires the typed linkage projection");
+      }
+      LinkageProjection projection = LinkageProjection.fromMap(typed);
+      List<String> violations = projection.contractViolations();
+      if (!violations.isEmpty()) {
+         throw new IllegalStateException(
+            "a workflow=linkage report violates the linkage contract: " + violations);
+      }
+      if (!projection.linkageStatus().equals(string(document.get("linkageStatus")))) {
+         throw new IllegalStateException(
+            "the top-level linkageStatus must match the typed linkage projection");
+      }
+      List<String> derived = new java.util.ArrayList<>();
+      Object evidence = envelope.get("evidenceRefs");
+      if (evidence instanceof List<?> list) {
+         for (Object element : list) {
+            if (element instanceof Map<?, ?> row
+               && EvidenceRef.ORIGIN_DERIVED.equals(string(row.get("origin")))
+               && row.get("ref") instanceof String ref) {
+               derived.add(ref);
+            }
+         }
+      }
+      for (LinkageProjection.ChildReport child : projection.childReports()) {
+         if (child.evidenceRef() != null && !derived.contains(child.evidenceRef())) {
+            throw new IllegalStateException(
+               "a linkage child reference must be a derived evidence ref in its envelope: "
+                  + child.evidenceRef());
+         }
+      }
    }
 
    private static void validateWith(String resource, Object value, String label) {
@@ -233,7 +299,8 @@ public record AnalysisReport(
          optionalObject(document.get("log")),
          optionalObject(document.get("bug")),
          optionalObject(document.get("sql")),
-         optionalObject(document.get("prompt")), null);
+         optionalObject(document.get("prompt")),
+         optionalObject(document.get("linkage")), null);
    }
 
    /** The typed log projection, or {@code null} for another workflow. */
@@ -407,6 +474,55 @@ public record AnalysisReport(
    public boolean hasNineRequiredSections() {
       PromptProjection projection = prompt();
       return projection != null && projection.hasNineSections();
+   }
+
+   /** The typed linkage index, or {@code null} for another workflow. */
+   public LinkageProjection linkage() {
+      return linkageProjection == null ? null : LinkageProjection.fromMap(linkageProjection);
+   }
+
+   public Map<String, Object> linkageDocument() {
+      return linkageProjection;
+   }
+
+   /** The fixed mandatory child order carried by a linkage index, or an empty list. */
+   public List<String> childWorkflowOrder() {
+      LinkageProjection projection = linkage();
+      return projection == null ? List.of() : projection.childWorkflowOrder();
+   }
+
+   /** The independently readable child report references of a linkage index. */
+   public List<LinkageProjection.ChildReport> childReports() {
+      LinkageProjection projection = linkage();
+      return projection == null ? List.of() : projection.childReports();
+   }
+
+   /** The module/risk consistency findings of a linkage index. */
+   public List<LinkageProjection.ConsistencyFinding> consistencyFindings() {
+      LinkageProjection projection = linkage();
+      return projection == null ? List.of() : projection.consistencyFindings();
+   }
+
+   /** The independently readable regression child analysis id carried by linkage. */
+   public String regressionAnalysisId() {
+      LinkageProjection projection = linkage();
+      if (projection != null) {
+         return projection.regressionAnalysisId();
+      }
+      return envelope.workflow() == AnalysisKind.REGRESSION ? analysisId : null;
+   }
+
+   /**
+    * The digest that identifies the regression scope carried by this report. For a standalone
+    * regression report this is its own digest; for a linkage index it is the exact committed
+    * regression child report digest.
+    */
+   public String regressionDigest() {
+      LinkageProjection projection = linkage();
+      if (projection != null) {
+         return projection.regressionDigest();
+      }
+      return envelope.workflow() == AnalysisKind.REGRESSION ? reportDigest : null;
    }
 
    private static void validateTarget(Map<String, Object> envelope, String name,

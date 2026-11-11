@@ -122,6 +122,10 @@ and no-execution/no-index-application contract are detailed in `topics/sql-analy
 The Prompt workflow's exact R/T-approved scope, genuinely independent fresh-context runs, nine
 fixed sections and human-confirmed P0–P2 conclusion are detailed in `topics/prompt-testing.md`.
 
+The linkage workflow's fixed Bug → Log → SQL → Regression composition, independent child
+reports, module/risk consistency findings and incomplete-linkage status are detailed in
+`topics/linkage.md`.
+
 ## Honest evaluation
 
 Template values (trace IDs, table volumes, DDL, API responses, sample severity) must never be

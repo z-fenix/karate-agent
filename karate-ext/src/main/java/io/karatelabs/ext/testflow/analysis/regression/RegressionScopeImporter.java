@@ -6,6 +6,7 @@ import io.karatelabs.ext.testflow.analysis.AnalysisKind;
 import io.karatelabs.ext.testflow.analysis.AnalysisReport;
 import io.karatelabs.ext.testflow.analysis.AnalysisReviewService;
 import io.karatelabs.ext.testflow.analysis.AnalysisReviewStaleException;
+import io.karatelabs.ext.testflow.analysis.linkage.LinkageProjection;
 import io.karatelabs.ext.testflow.core.ApprovalDigest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalRequiredException;
@@ -170,14 +171,8 @@ public final class RegressionScopeImporter {
          throw new ApprovalRequiredException(e.getMessage(), e);
       }
       requireSettledAnalysisFlow(analysisId);
-      AnalysisReviewService.CommittedAnalysis committed = committed(analysisId, reportDigest);
-      AnalysisReport report = committed.report();
-      if (report.envelope().workflow() != AnalysisKind.REGRESSION) {
-         throw new IllegalStateException(
-            "only a regression analysis report can be linked, not "
-               + report.envelope().workflow().wireName());
-      }
-      RegressionProjection projection = report.regression();
+      ScopeSource source = scopeSource(analysisId, reportDigest);
+      RegressionProjection projection = source.projection();
       if (projection == null || projection.rows().isEmpty()) {
          throw new IllegalStateException(
             "an insufficient regression analysis cannot be linked as main-flow scope");
@@ -187,14 +182,16 @@ public final class RegressionScopeImporter {
       association.put("schema", ASSOCIATION_SCHEMA);
       association.put(ASSOCIATION_KEY, true);
       association.put("analysisId", analysisId);
-      association.put("reportDigest", reportDigest);
+      association.put("reportDigest", source.carrier().reportDigest());
+      association.put("regressionAnalysisId", source.regressionAnalysisId());
+      association.put("regressionDigest", source.regressionDigest());
       association.put("changeDigest", projection.changeDigest());
       association.put("requirementsApprovalId", requirements.approvalId());
       association.put("requirementsDigest", requirements.digest());
-      association.put("analysisJsonPath", committed.jsonPath());
-      association.put("analysisMarkdownPath", committed.markdownPath());
-      association.put("analysisMarkdownSha256", committed.markdownSha256());
-      association.put("reviewStatus", committed.review().reviewStatus());
+      association.put("analysisJsonPath", source.carrier().jsonPath());
+      association.put("analysisMarkdownPath", source.carrier().markdownPath());
+      association.put("analysisMarkdownSha256", source.carrier().markdownSha256());
+      association.put("reviewStatus", source.carrier().review().reviewStatus());
       association.put("linkedAt", linkedAt);
       Map<String, Object> linkedBy = new LinkedHashMap<>();
       linkedBy.put("actor", actor);
@@ -206,10 +203,71 @@ public final class RegressionScopeImporter {
          data.put(ASSOCIATION_KEY, association);
          return current.withData(data);
       });
-      return new RegressionLink(flowId, analysisId, reportDigest,
+      return new RegressionLink(flowId, analysisId, source.carrier().reportDigest(),
          projection.changeDigest(), requirements.approvalId(), requirements.digest(),
-         committed.jsonPath(), committed.markdownPath(), committed.markdownSha256(),
-         committed.review().reviewStatus(), linkedAt, actor, origin);
+         source.carrier().jsonPath(), source.carrier().markdownPath(),
+         source.carrier().markdownSha256(),
+         source.carrier().review().reviewStatus(), linkedAt, actor, origin);
+   }
+
+   /**
+    * Resolves the exact regression report to import. A standalone regression analysis is used
+    * directly. A linkage index is only a reference: the independently committed regression child
+    * report named by the index is verified and used, so the index can never upgrade evidence or
+    * substitute an aggregate narrative. The caller may bind either the linkage carrier digest or
+    * the exact child digest; the actual imported scope is always the child.
+    */
+   private ScopeSource scopeSource(String analysisId, String reportDigest) {
+      requireSettledAnalysisFlow(analysisId);
+      AnalysisReviewService.CommittedAnalysis carrier = reviews.committed(analysisId);
+      AnalysisReport report = carrier.report();
+      if (report.envelope().workflow() == AnalysisKind.REGRESSION) {
+         if (!reportDigest.equals(carrier.reportDigest())) {
+            throw new AnalysisReviewStaleException(analysisId,
+               "the expected report digest does not match the committed regression report");
+         }
+         return new ScopeSource(carrier, carrier, analysisId, carrier.reportDigest(),
+            requireProjection(report));
+      }
+      if (report.envelope().workflow() == AnalysisKind.LINKAGE) {
+         LinkageProjection linkage = report.linkage();
+         if (linkage == null) {
+            throw new IllegalStateException(
+               "the linkage analysis has no typed linkage index");
+         }
+         if (!reportDigest.equals(carrier.reportDigest())
+            && !reportDigest.equals(linkage.regressionDigest())) {
+            throw new AnalysisReviewStaleException(analysisId,
+               "the expected digest does not match the linkage index or its regression child");
+         }
+         String childId = linkage.regressionAnalysisId();
+         String childDigest = linkage.regressionDigest();
+         if (childId == null || childDigest == null) {
+            throw new IllegalStateException(
+               "the linkage index does not carry a committed regression child report");
+         }
+         requireSettledAnalysisFlow(childId);
+         AnalysisReviewService.CommittedAnalysis child =
+            committed(childId, childDigest);
+         if (child.report().envelope().workflow() != AnalysisKind.REGRESSION) {
+            throw new IllegalStateException(
+               "the linkage regression reference is not a standalone regression report");
+         }
+         return new ScopeSource(carrier, child, childId, childDigest,
+            requireProjection(child.report()));
+      }
+      throw new IllegalStateException(
+         "only a standalone regression analysis or a linkage index carrying one can be linked or "
+            + "imported, not " + report.envelope().workflow().wireName());
+   }
+
+   private static RegressionProjection requireProjection(AnalysisReport report) {
+      RegressionProjection projection = report.regression();
+      if (projection == null) {
+         throw new IllegalStateException(
+            "the regression analysis report has no typed regression projection");
+      }
+      return projection;
    }
 
    private AnalysisReviewService.CommittedAnalysis committed(String analysisId,
@@ -252,13 +310,8 @@ public final class RegressionScopeImporter {
          throw new IllegalStateException(
             "a " + flow.state().name() + " flow cannot receive a regression scope");
       }
-      AnalysisReport report = verifiedReport(analysisId, reportDigest);
-      if (report.envelope().workflow() != AnalysisKind.REGRESSION) {
-         throw new IllegalStateException(
-            "only a regression analysis report can be imported, not "
-               + report.envelope().workflow().wireName());
-      }
-      RegressionProjection projection = report.regression();
+      ScopeSource source = scopeSource(analysisId, reportDigest);
+      RegressionProjection projection = source.projection();
       if (projection == null) {
          throw new IllegalStateException(
             "the analysis report has no typed regression projection");
@@ -269,7 +322,7 @@ public final class RegressionScopeImporter {
                + "imported as scope");
       }
       ApprovalRecord requirements = currentRequirements(workspace);
-      verifyAssociation(flow, analysisId, reportDigest, projection, requirements);
+      verifyAssociation(flow, analysisId, reportDigest, projection, requirements, source);
       DesignCheck design = verifyInitialDesign(workspace, flow, requirements, analysisId,
          reportDigest);
       DesignBinding currentBinding = design.binding();
@@ -302,10 +355,10 @@ public final class RegressionScopeImporter {
       if (canonicalWrite) {
          binding.write(workspace);
       }
-      Map<String, Object> scopeData = scopeData(flowId, report, requirements, rescope);
+      Map<String, Object> scopeData = scopeData(flowId, source, requirements, rescope);
       workspace.replaceAtomic(SCOPE_JSON, pretty(scopeData));
       workspace.replaceAtomic(SCOPE_MARKDOWN,
-         scopeMarkdown(report, projection, rescope).getBytes(StandardCharsets.UTF_8));
+         scopeMarkdown(source, projection, rescope).getBytes(StandardCharsets.UTF_8));
 
       boolean hadCaseApproval = flow.data().containsKey("casesApproval");
       boolean invalidateCaseApproval = hadCaseApproval
@@ -372,19 +425,6 @@ public final class RegressionScopeImporter {
       return analysis;
    }
 
-   private AnalysisReport verifiedReport(String analysisId, String reportDigest) {
-      requireSettledAnalysisFlow(analysisId);
-      try {
-         return reviews.committed(analysisId, reportDigest).report();
-      } catch (AnalysisReviewStaleException e) {
-         throw new IllegalStateException(e.getMessage(), e);
-      } catch (RuntimeException e) {
-         throw new IllegalStateException(
-            "the analysis report is not a committed analysis-only report: "
-               + e.getMessage(), e);
-      }
-   }
-
    private ApprovalRecord currentRequirements(Workspace workspace) {
       ApprovalRecord approval = approvals.requirementsApproval(workspace.flowId());
       if (approval == null) {
@@ -430,7 +470,7 @@ public final class RegressionScopeImporter {
 
    private void verifyAssociation(TestFlowSnapshot flow, String analysisId,
                                   String reportDigest, RegressionProjection projection,
-                                  ApprovalRecord requirements) {
+                                  ApprovalRecord requirements, ScopeSource source) {
       Map<String, Object> association = map(flow.data().get(ASSOCIATION_KEY));
       if (association.isEmpty()) {
          throw new IllegalStateException(
@@ -440,9 +480,25 @@ public final class RegressionScopeImporter {
          throw new IllegalStateException(
             "the analysis id does not match the main-flow regression association");
       }
-      if (!reportDigest.equals(string(association.get("reportDigest")))) {
+      boolean digestMatch = reportDigest.equals(string(association.get("reportDigest")))
+         || reportDigest.equals(string(association.get("regressionDigest")));
+      if (!digestMatch) {
          throw new IllegalStateException(
             "the report digest does not match the main-flow regression association");
+      }
+      String linkedChildId = string(association.get("regressionAnalysisId"));
+      if (linkedChildId == null) {
+         linkedChildId = analysisId;
+      }
+      String linkedChildDigest = string(association.get("regressionDigest"));
+      if (linkedChildDigest == null) {
+         linkedChildDigest = string(association.get("reportDigest"));
+      }
+      if (!source.regressionAnalysisId().equals(linkedChildId)
+         || !source.regressionDigest().equals(linkedChildDigest)) {
+         throw new IllegalStateException(
+            "the independently committed regression child does not match the main-flow "
+               + "association");
       }
       if (!projection.changeDigest().equals(string(association.get("changeDigest")))) {
          throw new IllegalStateException(
@@ -454,6 +510,17 @@ public final class RegressionScopeImporter {
          throw new IllegalStateException(
             "the regression analysis is not confirmed by the current R approval");
       }
+   }
+
+   /**
+    * The exact regression source. For linkage the carrier index only references the independently
+    * committed regression child, which is the report the scope is actually derived from.
+    */
+   private record ScopeSource(AnalysisReviewService.CommittedAnalysis carrier,
+                              AnalysisReviewService.CommittedAnalysis regression,
+                              String regressionAnalysisId,
+                              String regressionDigest,
+                              RegressionProjection projection) {
    }
 
    private DesignCheck verifyInitialDesign(Workspace workspace, TestFlowSnapshot flow,
@@ -812,14 +879,18 @@ public final class RegressionScopeImporter {
    // Scope artifacts
    // ------------------------------------------------------------------
 
-   private Map<String, Object> scopeData(String flowId, AnalysisReport report,
+   private Map<String, Object> scopeData(String flowId, ScopeSource source,
                                          ApprovalRecord requirements, Rescope rescope) {
-      RegressionProjection projection = report.regression();
+      RegressionProjection projection = source.projection();
       Map<String, Object> scope = new LinkedHashMap<>();
       scope.put("schema", SCOPE_STATE_SCHEMA);
       scope.put("flowId", flowId);
-      scope.put("analysisId", report.analysisId());
-      scope.put("reportDigest", report.reportDigest());
+      scope.put("analysisId", source.regressionAnalysisId());
+      scope.put("reportDigest", source.regressionDigest());
+      if (!source.carrier().analysisId().equals(source.regressionAnalysisId())) {
+         scope.put("carrierAnalysisId", source.carrier().analysisId());
+         scope.put("carrierReportDigest", source.carrier().reportDigest());
+      }
       scope.put("scopeDigest", rescope.scopeDigest());
       scope.put("analysisScopeDigest", rescope.analysisScopeDigest());
       scope.put("changeDigest", projection.changeDigest());
@@ -871,7 +942,7 @@ public final class RegressionScopeImporter {
       return new ArrayList<>(coverage);
    }
 
-   private String scopeMarkdown(AnalysisReport report, RegressionProjection projection,
+   private String scopeMarkdown(ScopeSource source, RegressionProjection projection,
                                 Rescope rescope) {
       StringBuilder out = new StringBuilder();
       out.append("# 回归范围导入\n\n");
@@ -879,8 +950,14 @@ public final class RegressionScopeImporter {
          .append("批准后才能进入 authoring/执行；本文件不产生发布决定或业务测试判定。\n\n");
       out.append("## 导入身份\n\n");
       out.append("| Field | Value |\n|---|---|\n");
-      out.append("| analysisId | ").append(cell(report.analysisId())).append(" |\n");
-      out.append("| reportDigest | ").append(cell(report.reportDigest())).append(" |\n");
+      out.append("| analysisId | ").append(cell(source.regressionAnalysisId())).append(" |\n");
+      out.append("| reportDigest | ").append(cell(source.regressionDigest())).append(" |\n");
+      if (!source.carrier().analysisId().equals(source.regressionAnalysisId())) {
+         out.append("| carrierAnalysisId | ").append(cell(source.carrier().analysisId()))
+            .append(" |\n");
+         out.append("| carrierReportDigest | ").append(cell(source.carrier().reportDigest()))
+            .append(" |\n");
+      }
       out.append("| scopeDigest | ").append(cell(rescope.scopeDigest())).append(" |\n");
       out.append("| changeDigest | ")
          .append(cell(projection.changeDigest())).append(" |\n\n");

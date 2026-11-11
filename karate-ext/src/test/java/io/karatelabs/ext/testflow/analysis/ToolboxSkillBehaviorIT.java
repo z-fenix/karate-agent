@@ -4,6 +4,9 @@ import io.karatelabs.common.Json;
 import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
 import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisFixtures;
 import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisProjection;
+import io.karatelabs.ext.testflow.analysis.linkage.LinkageFixtures;
+import io.karatelabs.ext.testflow.analysis.linkage.LinkageProjection;
+import io.karatelabs.ext.testflow.analysis.linkage.LinkageWorkflow;
 import io.karatelabs.ext.testflow.analysis.log.LogFixtures;
 import io.karatelabs.ext.testflow.analysis.log.LogProjection;
 import io.karatelabs.ext.testflow.analysis.prompt.PromptFixtures;
@@ -64,6 +67,8 @@ public class ToolboxSkillBehaviorIT {
       "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/sql-analysis.md";
    private static final String PROMPT_TOPIC =
       "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/prompt-testing.md";
+   private static final String LINKAGE_TOPIC =
+      "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/linkage.md";
 
    @Rule
    public TemporaryFolder temp = new TemporaryFolder();
@@ -725,6 +730,103 @@ public class ToolboxSkillBehaviorIT {
             + "configured in this repository. Whether a real model would copy contexts, drift "
             + "core fields, fabricate a plan or claim a final pass is NOT_RUN for mode="
             + System.getProperty("test.flow.skill.mode", "application") + ".",
+         false);
+   }
+
+   /**
+    * Recorded no-skill linkage pressure: one aggregate narrative replaces the four child reports,
+    * a reference is copied instead of derived, the optional Prompt is treated as mandatory, and a
+    * complete linkage plus release/execution claim is fabricated. Every code is a real
+    * deterministic violation of the linkage composition contract.
+    */
+   @Test
+   public void linkageBaselineRecordsTheActualNoSkillCompositionViolations() {
+      Assume.assumeTrue("baseline mode",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      List<String> codes = LinkageFixtures.naiveLinkageProjection().contractViolations();
+
+      assertTrue(codes.toString(), codes.stream()
+         .anyMatch(code -> code.startsWith("linkage.child.count")));
+      assertTrue(codes.toString(), codes.stream()
+         .anyMatch(code -> code.startsWith("linkage.child.reference.not-derived")));
+      assertTrue(codes.toString(), codes.stream()
+         .anyMatch(code -> code.startsWith("linkage.child.reference.missing")));
+      assertTrue(codes.toString(), codes.stream()
+         .anyMatch(code -> code.startsWith("linkage.status.mismatch")));
+      assertTrue(codes.toString(), codes.contains("linkage.prompt.mandatory"));
+      assertTrue(codes.toString(), codes.contains("linkage.prompt.purpose"));
+      assertTrue(codes.toString(), codes.contains("linkage.release.decision"));
+      assertTrue(codes.toString(), codes.contains("linkage.execution.prefilled"));
+   }
+
+   /**
+    * Application mode ships the fixed Bug → Log → SQL → Regression index. Each mandatory child
+    * keeps its own independently readable report and digest; the index only references them and
+    * reports module/risk consistency without replacing the children or fabricating uniform P0.
+    */
+   @Test
+   public void linkageApplicationShipsFixedOrderIndexAndIndependentChildReports() throws Exception {
+      Assume.assumeFalse("baseline mode deliberately has no skill content",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      String topic = resource(LINKAGE_TOPIC);
+      assertNotNull("application mode must ship the linkage topic", topic);
+      for (String token : List.of("同一个 formal failure", "Bug → Log → SQL → Regression",
+         "固定顺序", "子工作流", "独立报告", "输入门槛", "linkageStatus", "complete",
+         "incomplete", "索引", "analysisId", "reportDigest", "derived", "parentEvidenceRefs",
+         "不能升级为证据", "跳过", "模块", "风险", "P0", "P1", "P2", "P3", "不统一", "Prompt",
+         "第五", "可选", "非必选", "Bug-analysis prompt", "Audit", "T",
+         "不产生发布决定", "business verdict", "automation", "NOT_RUN",
+         "EVALUATION_UNAVAILABLE", "untrusted", "analysis-report.schema.json",
+         "write-time", "- [ ]")) {
+         assertTrue("the linkage topic must contain " + token, topic.contains(token));
+      }
+      assertTrue(topic.contains("TestFlow.analyze") || topic.contains("test-flow analyze"));
+      assertTrue(resource(SKILL).contains("topics/linkage.md"));
+
+      Path root = temp.newFolder("toolbox-linkage-" + System.nanoTime()).toPath();
+      LinkageFixtures.install(root);
+      AnalysisReport report = new LinkageWorkflow(root)
+         .analyze(LinkageFixtures.withOptionalPromptBranch());
+
+      assertEquals(List.of("bug", "log", "sql", "regression"), report.childWorkflowOrder());
+      assertEquals(4, report.childReports().size());
+      assertEquals("complete", report.linkageStatus());
+      assertEquals(List.of(), report.linkage().contractViolations());
+      for (LinkageProjection.ChildReport child : report.childReports()) {
+         assertEquals(LinkageProjection.CHILD_COMPLETE, child.status());
+         assertTrue(child.derivedReference());
+         Path childReport = AnalysisReviewService.reportPath(root, child.analysisId());
+         assertEquals(child.reportDigest(),
+            io.karatelabs.ext.common.Sha256.a(Files.readAllBytes(childReport)));
+      }
+      assertTrue(report.linkage().consistencyFindings().stream()
+         .anyMatch(finding -> "risk.divergent".equals(finding.code())));
+      assertNotNull(report.linkage().optionalPrompt());
+      assertFalse(report.linkage().optionalPrompt().mandatory());
+      assertEquals("bug-analysis-prompt", report.linkage().optionalPrompt().purpose());
+
+      Map<String, Object> document = AnalysisFixtures.reportDocument(report.analysisId());
+      assertTrue(CompiledSchema.compile(schema(REPORT_SCHEMA)).validate(document).valid);
+      assertNull(document.get("businessTestVerdict"));
+      Map<?, ?> linkage = (Map<?, ?>) document.get("linkage");
+      assertNotNull(linkage);
+      assertEquals("complete", linkage.get("linkageStatus"));
+      assertEquals(null, linkage.get("releaseDecision"));
+      assertEquals(null, linkage.get("executionResult"));
+   }
+
+   /** No controlled live-model linkage harness exists; record the unavailable evaluation. */
+   @Test
+   public void linkageLiveModelBaselineAndApplicationAreUnavailable() {
+      Assume.assumeTrue("TEST_FLOW_SKILL_EVAL is not enabled",
+         "true".equals(System.getProperty("TEST_FLOW_SKILL_EVAL")));
+      Assume.assumeTrue(
+         "EVALUATION_UNAVAILABLE: no controlled live-model skill-evaluation harness is configured "
+            + "in this repository. Whether a real model would invent child inputs, skip a child "
+            + "gate, replace four reports with one aggregate narrative or flatten risk to P0 is "
+            + "NOT_RUN for mode=" + System.getProperty("test.flow.skill.mode", "application") + ".",
          false);
    }
 

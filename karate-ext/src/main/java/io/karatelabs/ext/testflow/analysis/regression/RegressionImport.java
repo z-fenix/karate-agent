@@ -45,4 +45,17 @@ public record RegressionImport(
             "a regression scope import never produces a business test verdict");
       }
    }
+
+   /**
+    * True only when an actual execution/automation was started. Import never executes, so this is
+    * always {@code false}; the alias keeps callers explicit about the new-scope guarantee.
+    */
+   public boolean executedNewScope() {
+      return executed;
+   }
+
+   /** The resulting main-flow state ({@code AUDITING}) as an explicit string. */
+   public String resultingState() {
+      return state;
+   }
 }
