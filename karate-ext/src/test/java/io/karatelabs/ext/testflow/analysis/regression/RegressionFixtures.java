@@ -244,8 +244,8 @@ public final class RegressionFixtures {
       link(main, report.analysisId(), report.reportDigest());
    }
 
-   public static void recordAssociation(MainFlow main, String analysisId, String reportDigest,
-                                        String changeDigest) {
+   public static void recordAssociation(MainFlow main, String analysisId,
+                                        String reportDigest) {
       link(main, analysisId, reportDigest);
    }
 
@@ -262,13 +262,35 @@ public final class RegressionFixtures {
       }
    }
 
-   public static void moveState(MainFlow main, TestFlowState target) {
-      main.store().update(flow -> MACHINE.transition(flow, target));
-   }
-
-   public static void setCasesApprovalMarker(MainFlow main) {
-      updateData(main, data -> data.put("casesApproval", Map.of(
-         "approvalId", "case-marker", "kind", "cases", "digest", ZERO_DIGEST)));
+   /**
+    * Replaces the report document's own {@code analysisId} and rewrites the committed analysis
+    * pointer digest consistently, simulating a schema-valid report at the canonical path whose
+    * internal identity does not match the requested analysis id.
+    */
+   public static String rewriteReportAnalysisId(String analysisId, String forgedAnalysisId) {
+      Workspace workspace = AnalysisReviewService.workspaceFor(projectRoot, analysisId);
+      Path report = workspace.resolve("analyses/" + analysisId + "/report.json");
+      Map<String, Object> document = readJson(report);
+      document.put("analysisId", forgedAnalysisId);
+      byte[] bytes = (Json.of(document).toStringPretty() + "\n")
+         .getBytes(StandardCharsets.UTF_8);
+      try {
+         Files.write(report, bytes);
+      } catch (java.io.IOException e) {
+         throw new java.io.UncheckedIOException(e);
+      }
+      String digest = Sha256.a(bytes);
+      new FlowStore(workspace).update(flow -> {
+         Map<String, Object> data = new LinkedHashMap<>(flow.data());
+         Map<String, Object> pointer = new LinkedHashMap<>();
+         pointer.put("analysisId", analysisId);
+         pointer.put("reportDigest", digest);
+         pointer.put("jsonPath", "analyses/" + analysisId + "/report.json");
+         pointer.put("markdownPath", "analyses/" + analysisId + "/report.md");
+         data.put("analysis", pointer);
+         return flow.withData(data);
+      });
+      return digest;
    }
 
    public static void updateData(MainFlow main, Consumer<Map<String, Object>> mutation) {
@@ -315,9 +337,9 @@ public final class RegressionFixtures {
    }
 
    /**
-    * Simulates a crash after canonical/scope artifacts were written but before the flow pointer
-    * and design binding were committed: the old binding is restored and an explicit pending
-    * marker records the intended new canonical digest.
+    * Simulates a crash after the pending marker and canonical/binding artifacts were written but
+    * before the flow pointer commit: the durable binding is old, flow data is old, canonical is
+    * new, and the marker records the original old binding digest.
     */
    public static void simulateStaleBindingWithPendingMarker(MainFlow main,
                                                             DesignBinding oldBinding,
@@ -326,16 +348,75 @@ public final class RegressionFixtures {
                                                             String newCanonicalSha) {
       oldBinding.write(main.workspace());
       updateData(main, data -> data.put("designBinding", oldBinding.toMap()));
+      writePendingMarker(main, analysisId, reportDigest, oldBinding.canonicalSha256(),
+         newCanonicalSha);
+   }
+
+   /**
+    * Simulates a crash after the durable new binding was written but before the flow pointer was
+    * committed: canonical and durable binding are new, flow data still names the old binding, and
+    * the marker records the original old binding digest.
+    */
+   public static DesignBinding stageBindingWriteWithoutFlowCommit(MainFlow main,
+                                                                   AnalysisReport report,
+                                                                   String caseId) {
+      DesignBinding oldBinding = DesignBinding.read(main.workspace());
+      byte[] canonical = addCanonicalCandidateBytes(main, caseId);
+      DesignBinding newBinding = DesignBinding.create(main.workspace(), main.approval(),
+         "design-durable-" + caseId, canonical);
+      newBinding.write(main.workspace());
+      updateData(main, data -> data.put("designBinding", oldBinding.toMap()));
+      writePendingMarker(main, report.analysisId(), report.reportDigest(),
+         oldBinding.canonicalSha256(), Sha256.a(canonical));
+      return newBinding;
+   }
+
+   /** Adds one valid candidate case to canonical and returns the new canonical bytes. */
+   public static byte[] addCanonicalCandidateBytes(MainFlow main, String caseId) {
+      Map<String, Object> canonical = readJson(
+         main.workspace().resolve("design/canonical-cases.json"));
+      List<Map<String, Object>> cases = new ArrayList<>(cases(canonical));
+      cases.add(jsonMap(io.karatelabs.ext.testflow.design.CanonicalCaseFixtures
+         .candidateCase(caseId)));
+      canonical.put("cases", cases);
+      byte[] bytes = (Json.of(canonical).toStringPretty() + "\n")
+         .getBytes(StandardCharsets.UTF_8);
+      main.workspace().replaceAtomic("design/canonical-cases.json", bytes);
+      return bytes;
+   }
+
+   /** Adds a candidate and advances the durable binding + flow data to the new canonical. */
+   public static DesignBinding addCanonicalCandidate(MainFlow main, String caseId) {
+      byte[] canonical = addCanonicalCandidateBytes(main, caseId);
+      DesignBinding binding = DesignBinding.create(main.workspace(), main.approval(),
+         "design-" + caseId, canonical);
+      binding.write(main.workspace());
+      updateData(main, data -> data.put("designBinding", binding.toMap()));
+      return binding;
+   }
+
+   public static void writePendingMarker(MainFlow main, String analysisId, String reportDigest,
+                                         String oldCanonicalSha, String newCanonicalSha) {
       Map<String, Object> pending = new LinkedHashMap<>();
       pending.put("schema", RegressionScopeImporter.PENDING_SCHEMA);
       pending.put("analysisId", analysisId);
       pending.put("reportDigest", reportDigest);
       pending.put("requirementsApprovalId", main.approval().approvalId());
       pending.put("requirementsDigest", main.approval().digest());
-      pending.put("oldCanonicalSha", oldBinding.canonicalSha256());
+      pending.put("oldCanonicalSha", oldCanonicalSha);
       pending.put("newCanonicalSha", newCanonicalSha);
       main.workspace().replaceAtomic(RegressionScopeImporter.PENDING_JSON,
          (Json.of(pending).toStringPretty() + "\n").getBytes(StandardCharsets.UTF_8));
+   }
+
+   public static Map<String, Object> readPendingMarker(MainFlow main) {
+      return readJson(main.workspace().resolve(RegressionScopeImporter.PENDING_JSON));
+   }
+
+   @SuppressWarnings("unchecked")
+   public static Map<String, Object> jsonMap(Object node) {
+      return new LinkedHashMap<>(
+         (Map<String, Object>) io.karatelabs.common.Json.parseStrict(node.toString()));
    }
 
    public static byte[] readBytes(Path path) {

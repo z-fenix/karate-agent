@@ -78,17 +78,13 @@ public record RegressionInput(
    }
 
    /**
-    * A concrete release/requirement/Bug-fix statement is more than vague prose: it either names
-    * an explicit change type together with change content, or contains a concrete change term and
-    * a known module hint. {@code 优化支付} stays vague; {@code 支付模块 v2 升级} and
+    * A concrete release/requirement/Bug-fix statement is more than vague prose: it contains a
+    * concrete change term and a known module hint. {@code 优化支付} and
+    * {@code releaseNote="优化支付", changeType="release"} stay vague; {@code 支付模块 v2 升级} and
     * {@code 支付重复回调修复} are concrete.
     */
    public boolean concreteStatement() {
       String text = text();
-      boolean content = !text.isBlank();
-      if (changeType != null && !changeType.isBlank() && content) {
-         return true;
-      }
       return containsAny(text, MODULE_HINTS) && containsAny(text, CONCRETE_CHANGE_TERMS);
    }
 
@@ -130,7 +126,11 @@ public record RegressionInput(
       "修复", "调整", "升级", "变更", "新增", "删除", "改造", "重构", "迁移", "发布",
       "回滚", "放开", "限制", "切换", "下线", "上线");
 
-   /** An explicit approved requirement or naming-rule reference for inferred relations. */
+   /**
+    * An explicit caller reference to an approved requirement or naming rule, used only to keep an
+    * inferred relation traceable. It is not verified against an R snapshot or rule library in a
+    * standalone pre-R analysis; evidence remains derived and the relation stays advisory.
+    */
    public String approvedLinkRef() {
       if (approvedRequirementRef != null && !approvedRequirementRef.isBlank()) {
          return "requirement:" + approvedRequirementRef;

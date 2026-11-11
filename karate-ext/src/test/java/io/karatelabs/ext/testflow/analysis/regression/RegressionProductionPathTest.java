@@ -127,14 +127,9 @@ public class RegressionProductionPathTest {
       }
       assertFalse("imported candidates are merged as candidate-only cases",
          candidates.isEmpty());
-      CaseAudit audit = CaseAudit.from(RegressionFixtures.readJson(
-         workspace().resolve("design/case-audit.json")));
+      List<String> firstCandidateIds = new ArrayList<>(candidates);
       CaseApprovalRequest.ExecutionPolicy policy = ApprovalFixtures.validPolicy();
-      String digest = service.approvals().currentCasesDigest(FLOW_ID, formal, policy);
-      ApprovalRecord approved = service.approvals().approveCases(FLOW_ID,
-         new CaseApprovalRequest("tester", "cli", digest, audit.nonBlockingFindingIds(),
-            candidates, formal, policy, "real T approval after regression import"));
-      assertNotNull(approved);
+      ApprovalRecord approved = approveT(formal, candidates, policy);
       assertTrue(service.approvals().isCurrentCases(approved));
 
       String candidateId = candidates.get(0);
@@ -163,6 +158,35 @@ public class RegressionProductionPathTest {
       assertFalse(disclosures.contains("report.gap.regression-scope.empty"));
       assertFalse(disclosures.contains("report.gap.rule-coverage"));
 
+      // Canonical-only change with a real T: no new scope rows, but the re-derived mapping/scope
+      // digest changes, so T must be invalidated and the prior audit/export cleared.
+      RegressionFixtures.MainFlow mainFlow = new RegressionFixtures.MainFlow(FLOW_ID,
+         requirements, workspace());
+      RegressionFixtures.addCanonicalCandidate(mainFlow, "EXTRA-CAND");
+      RegressionImport canonicalOnly = service.importRegression(FLOW_ID,
+         first.analysisId(), first.reportDigest());
+      assertTrue("a canonical-only change must invalidate the real T",
+         canonicalOnly.caseApprovalInvalidated());
+      assertEquals(TestFlowState.AUDITING, service.status(FLOW_ID).state());
+      assertNull(service.approvals().casesApproval(FLOW_ID));
+      assertNull("the prior audit is cleared", workspaceData().get("designAudit"));
+      assertNull("the prior export is cleared", workspaceData().get("designExport"));
+
+      assertEquals(TestFlowState.AWAITING_CASE_REVIEW, service.resume(FLOW_ID).state());
+      assertEquals(TestFlowState.AWAITING_CASE_APPROVAL, service.resume(FLOW_ID).state());
+      List<CanonicalCase> refreshed = canonicalCases();
+      List<String> refreshedFormal = new ArrayList<>();
+      List<String> refreshedCandidates = new ArrayList<>();
+      for (CanonicalCase value : refreshed) {
+         if (value.formal()) {
+            refreshedFormal.add(value.caseId());
+         } else if (value.candidate()) {
+            refreshedCandidates.add(value.caseId());
+         }
+      }
+      ApprovalRecord approvedSecond = approveT(refreshedFormal, refreshedCandidates, policy);
+      assertTrue(service.approvals().isCurrentCases(approvedSecond));
+
       AnalysisReport changed = new RegressionWorkflow(projectRoot).analyze(
          RegressionFixtures.noMatchHistory("production-regression-b"));
       service.linkRegression(FLOW_ID, changed.analysisId(), changed.reportDigest(),
@@ -174,13 +198,50 @@ public class RegressionProductionPathTest {
       assertEquals(TestFlowState.AUDITING, service.status(FLOW_ID).state());
       assertNull("the authoritative T pointer is removed",
          service.approvals().casesApproval(FLOW_ID));
-      assertFalse(service.approvals().isCurrentCases(approved));
+      assertFalse(service.approvals().isCurrentCases(approvedSecond));
+      assertNull(workspaceData().get("designAudit"));
+      assertNull(workspaceData().get("designExport"));
       Map<String, Object> changedScope = RegressionFixtures.readJson(
          workspace().resolve(RegressionScopeImporter.SCOPE_JSON));
+      Map<?, ?> unselected = (Map<?, ?>) changedScope.get("unselectedReasons");
       assertFalse("retired candidates get explicit exclusion reasons",
-         ((Map<?, ?>) changedScope.get("unselectedReasons")).isEmpty());
+         unselected.isEmpty());
+      List<?> retired = (List<?>) changedScope.get("retiredCaseIds");
+      assertTrue("the prior scope candidates are retired",
+         retired.containsAll(firstCandidateIds));
+      for (String retiredId : firstCandidateIds) {
+         assertTrue("retired candidate has an unselected reason: " + retiredId,
+            unselected.containsKey(retiredId));
+      }
+      List<String> remaining = new ArrayList<>();
+      for (CanonicalCase value : canonicalCases()) {
+         remaining.add(value.caseId());
+      }
+      for (String retiredId : firstCandidateIds) {
+         assertFalse("retired candidate must be removed from canonical: " + retiredId,
+            remaining.contains(retiredId));
+      }
+      assertTrue("the unrelated canonical candidate is preserved",
+         remaining.contains("EXTRA-CAND"));
       assertThrows("authoring must be blocked while the flow is back in AUDITING",
          RuntimeException.class, () -> service.authorWeb(FLOW_ID));
+   }
+
+   private ApprovalRecord approveT(List<String> formal, List<String> candidates,
+                                   CaseApprovalRequest.ExecutionPolicy policy) throws Exception {
+      CaseAudit audit = CaseAudit.from(RegressionFixtures.readJson(
+         workspace().resolve("design/case-audit.json")));
+      String digest = service.approvals().currentCasesDigest(FLOW_ID, formal, policy);
+      ApprovalRecord approved = service.approvals().approveCases(FLOW_ID,
+         new CaseApprovalRequest("tester", "cli", digest, audit.nonBlockingFindingIds(),
+            candidates, formal, policy, "real T approval after regression import"));
+      assertNotNull(approved);
+      return approved;
+   }
+
+   private Map<String, Object> workspaceData() {
+      Object data = RegressionFixtures.readJson(workspace().resolve("flow.json")).get("data");
+      return map(data);
    }
 
    private List<CanonicalCase> canonicalCases() {

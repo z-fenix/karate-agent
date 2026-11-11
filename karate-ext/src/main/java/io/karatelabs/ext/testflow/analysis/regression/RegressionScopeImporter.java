@@ -68,6 +68,13 @@ public final class RegressionScopeImporter {
    public static final String PENDING_SCHEMA =
       "karate-test-flow-regression-import-pending/v1";
 
+   /**
+    * Package-private crash-injection seam used only by deterministic recovery tests. Production
+    * code leaves it null. It runs after the pending marker is durably written and before the
+    * canonical/binding artifacts are committed, so a test can model a crash at that exact point.
+    */
+   static volatile Runnable afterPendingWrite;
+
    private static final String CANONICAL_CASES = "design/canonical-cases.json";
    private static final TestFlowStateMachine STATE_MACHINE = new TestFlowStateMachine();
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
@@ -162,6 +169,7 @@ public final class RegressionScopeImporter {
       } catch (IllegalStateException e) {
          throw new ApprovalRequiredException(e.getMessage(), e);
       }
+      requireSettledAnalysisFlow(analysisId);
       AnalysisReviewService.CommittedAnalysis committed = committed(analysisId, reportDigest);
       AnalysisReport report = committed.report();
       if (report.envelope().workflow() != AnalysisKind.REGRESSION) {
@@ -271,21 +279,23 @@ public final class RegressionScopeImporter {
       Rescope rescope = recompute(workspace, projection, flow.data());
       boolean canonicalWrite = rescope.canonicalChanged() || recovering;
       DesignBinding binding = currentBinding;
-      if (canonicalWrite) {
+      if (canonicalWrite && !(recovering && design.durableNew()
+            && !rescope.canonicalChanged())) {
          byte[] canonical = rescope.canonicalBytes();
          binding = DesignBinding.create(workspace, requirements,
             "regression-" + UUID.randomUUID(), canonical);
       }
-      String oldCanonicalSha = Sha256.a(read(workspace.resolve(CANONICAL_CASES)));
-      Map<String, Object> pending = new LinkedHashMap<>();
-      pending.put("schema", PENDING_SCHEMA);
-      pending.put("analysisId", analysisId);
-      pending.put("reportDigest", reportDigest);
-      pending.put("requirementsApprovalId", requirements.approvalId());
-      pending.put("requirementsDigest", requirements.digest());
-      pending.put("oldCanonicalSha", oldCanonicalSha);
-      pending.put("newCanonicalSha", Sha256.a(rescope.canonicalBytes()));
+      // On a fresh attempt the old digest is the binding actually read. On recovery it is the
+      // original old binding digest preserved in the pending marker, never the now-new canonical.
+      String oldCanonicalSha = recovering
+         ? design.originalOldCanonicalSha() : currentBinding.canonicalSha256();
+      Map<String, Object> pending = pendingMarker(analysisId, reportDigest, requirements,
+         oldCanonicalSha, Sha256.a(rescope.canonicalBytes()));
       workspace.replaceAtomic(PENDING_JSON, pretty(pending));
+      Runnable crash = afterPendingWrite;
+      if (crash != null) {
+         crash.run();
+      }
       if (rescope.canonicalChanged()) {
          workspace.replaceAtomic(CANONICAL_CASES, rescope.canonicalBytes());
       }
@@ -340,7 +350,7 @@ public final class RegressionScopeImporter {
          TestFlowState.AUDITING.name(), true, true, false, null);
    }
 
-   private AnalysisReport verifiedReport(String analysisId, String reportDigest) {
+   private Workspace requireSettledAnalysisFlow(String analysisId) {
       Workspace analysis;
       try {
          analysis = AnalysisReviewService.workspaceFor(projectRoot, analysisId);
@@ -359,6 +369,11 @@ public final class RegressionScopeImporter {
          throw new IllegalStateException(
             "the analysis flow has no settled report: " + analysisFlow.state());
       }
+      return analysis;
+   }
+
+   private AnalysisReport verifiedReport(String analysisId, String reportDigest) {
+      requireSettledAnalysisFlow(analysisId);
       try {
          return reviews.committed(analysisId, reportDigest).report();
       } catch (AnalysisReviewStaleException e) {
@@ -457,21 +472,39 @@ public final class RegressionScopeImporter {
          throw new IllegalStateException(
             "the current design binding does not belong to the current R approval");
       }
-      Object dataValue = flow.data().get("designBinding");
-      if (!(dataValue instanceof Map<?, ?> dataBinding)
-         || !binding.toMap().equals(stringMap(dataBinding))) {
-         throw new IllegalStateException(
-            "the flow design binding is missing or does not match the durable manifest");
-      }
       byte[] canonical = read(workspace.resolve(CANONICAL_CASES));
-      boolean matches = Sha256.a(canonical).equals(binding.canonicalSha256())
-         && canonicalDigestMatches(canonical, binding);
-      if (matches) {
-         return new DesignCheck(binding, false);
+      String canonicalSha = Sha256.a(canonical);
+      Pending pending = pending(workspace, analysisId, reportDigest, requirements);
+      Object dataValue = flow.data().get("designBinding");
+      Map<String, Object> dataBinding = dataValue instanceof Map<?, ?> map
+         ? stringMap(map) : Map.of();
+
+      boolean durableMatchesCanonical =
+         canonicalSha.equals(binding.canonicalSha256())
+            && canonicalDigestMatches(canonical, binding);
+      boolean flowMatchesDurable = binding.toMap().equals(dataBinding);
+      if (durableMatchesCanonical && flowMatchesDurable) {
+         return new DesignCheck(binding, false, binding.canonicalSha256(), false);
       }
-      if (recoverablePending(workspace, analysisId, reportDigest, requirements, binding,
-            canonical)) {
-         return new DesignCheck(binding, true);
+
+      // A crash can leave the durable binding new while flow data still points at the old one,
+      // or leave the old binding in place after canonical/binding artifacts were staged. The
+      // pending marker is consulted before rejecting the flow-data/durable mismatch.
+      if (pending != null && canonicalSha.equals(pending.newCanonicalSha())) {
+         boolean durableOld = binding.canonicalSha256().equals(pending.oldCanonicalSha());
+         boolean durableNew = binding.canonicalSha256().equals(pending.newCanonicalSha());
+         boolean flowOld = pending.oldCanonicalSha().equals(
+            string(dataBinding.get("canonicalSha256")));
+         if (durableNew && !canonicalDigestMatches(canonical, binding)) {
+            throw new IllegalStateException(
+               "the durable new design binding does not match the pending canonical cases");
+         }
+         if (durableNew && flowOld) {
+            return new DesignCheck(binding, true, pending.oldCanonicalSha(), true);
+         }
+         if (durableOld && flowMatchesDurable) {
+            return new DesignCheck(binding, true, pending.oldCanonicalSha(), false);
+         }
       }
       throw new IllegalStateException(
          "the current canonical cases do not match the durable design binding");
@@ -487,35 +520,57 @@ public final class RegressionScopeImporter {
    }
 
    /**
-    * Explicit retry recovery for a crash between artifact writes and the flow-pointer commit.
-    * The marker must name this exact analysis/report/R and both the old binding digest and the
-    * current canonical digest; otherwise it is ignored and the mismatch fails closed.
+    * Reads and validates the pending recovery marker. It never authorizes a state by itself; the
+    * caller must additionally prove the exact canonical/binding/flow-data relationship.
     */
-   private boolean recoverablePending(Workspace workspace, String analysisId,
-                                      String reportDigest, ApprovalRecord requirements,
-                                      DesignBinding binding, byte[] canonical) {
+   private Pending pending(Workspace workspace, String analysisId, String reportDigest,
+                           ApprovalRecord requirements) {
       Path path = workspace.resolve(PENDING_JSON);
       if (Files.isSymbolicLink(path)
          || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-         return false;
+         return null;
       }
       Map<String, Object> pending;
       try {
          pending = parseObject(read(path));
       } catch (RuntimeException e) {
-         return false;
+         return null;
       }
-      return PENDING_SCHEMA.equals(string(pending.get("schema")))
-         && analysisId.equals(string(pending.get("analysisId")))
-         && reportDigest.equals(string(pending.get("reportDigest")))
-         && requirements.approvalId().equals(
+      String oldSha = string(pending.get("oldCanonicalSha"));
+      String newSha = string(pending.get("newCanonicalSha"));
+      if (!PENDING_SCHEMA.equals(string(pending.get("schema")))
+         || !analysisId.equals(string(pending.get("analysisId")))
+         || !reportDigest.equals(string(pending.get("reportDigest")))
+         || !requirements.approvalId().equals(
             string(pending.get("requirementsApprovalId")))
-         && requirements.digest().equals(string(pending.get("requirementsDigest")))
-         && binding.canonicalSha256().equals(string(pending.get("oldCanonicalSha")))
-         && Sha256.a(canonical).equals(string(pending.get("newCanonicalSha")));
+         || !requirements.digest().equals(string(pending.get("requirementsDigest")))
+         || oldSha == null || !DIGEST.matcher(oldSha).matches()
+         || newSha == null || !DIGEST.matcher(newSha).matches()) {
+         return null;
+      }
+      return new Pending(oldSha, newSha);
    }
 
-   private record DesignCheck(DesignBinding binding, boolean recovering) {
+   private static Map<String, Object> pendingMarker(String analysisId, String reportDigest,
+                                                    ApprovalRecord requirements,
+                                                    String oldCanonicalSha,
+                                                    String newCanonicalSha) {
+      Map<String, Object> pending = new LinkedHashMap<>();
+      pending.put("schema", PENDING_SCHEMA);
+      pending.put("analysisId", analysisId);
+      pending.put("reportDigest", reportDigest);
+      pending.put("requirementsApprovalId", requirements.approvalId());
+      pending.put("requirementsDigest", requirements.digest());
+      pending.put("oldCanonicalSha", oldCanonicalSha);
+      pending.put("newCanonicalSha", newCanonicalSha);
+      return pending;
+   }
+
+   private record Pending(String oldCanonicalSha, String newCanonicalSha) {
+   }
+
+   private record DesignCheck(DesignBinding binding, boolean recovering,
+                              String originalOldCanonicalSha, boolean durableNew) {
    }
 
    private TestFlowState auditingState(TestFlowSnapshot flow) {

@@ -124,8 +124,9 @@ public final class RegressionWorkflow {
       RegressionInput clean = new RegressionInput(input.flowId(), releaseNote,
          requirementChange, apiPath, bugFixDescription, changeType, directModules,
          impactedModules, scenarios, bugs, input.environment(), input.version(),
-         input.triggerOrigin(), input.formalFailureRef(), input.approvedRequirementRef(),
-         input.approvedRuleRef(), input.evidenceRefs());
+         input.triggerOrigin(), input.formalFailureRef(),
+         redact(input.approvedRequirementRef()), redact(input.approvedRuleRef()),
+         input.evidenceRefs());
 
       String summary = clean.changeSummary();
       boolean substantive = clean.substantive();

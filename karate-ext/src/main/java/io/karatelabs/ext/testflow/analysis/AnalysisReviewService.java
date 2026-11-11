@@ -122,6 +122,10 @@ public final class AnalysisReviewService {
       }
       String expectedJson = "analyses/" + analysisId + "/report.json";
       String expectedMarkdown = "analyses/" + analysisId + "/report.md";
+      if (!analysisId.equals(reportValue.analysisId())) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "the persisted report document analysisId does not match the requested analysis");
+      }
       if (!expectedJson.equals(string(document.get("jsonPath")))
          || !expectedMarkdown.equals(string(document.get("markdownPath")))) {
          throw new AnalysisReviewStaleException(analysisId,

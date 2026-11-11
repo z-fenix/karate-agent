@@ -12,7 +12,7 @@
 
 1. 校验输入并分离 `direct` 与 `impacted` 模块。
 2. 按 change type、module-impact map、业务链和历史 Bug 做可追踪匹配。
-3. 推断的上下游关系标 `inferred`，缺少模块映射标 `unconfirmed`；二者都必须链接已批准需求或命名规则，不能变成事实。
+3. 推断的上下游关系标 `inferred`，缺少模块映射标 `unconfirmed`；二者都必须链接已批准需求或命名规则，不能变成事实。`approvedRequirementRef`/`approvedRuleRef` 是显式 caller reference，standalone pre-R 分析不会把它验证成正式 approval 或规则库事实；证据保持 derived，secret 会在持久化前脱敏。
 4. **每次回归必须执行历史搜索**。历史命中只生成引用/假设，不是当前缺陷证据，也不能复制历史根因。
 5. 风险下限在模型措辞之前确定，模型不得自报通过或缩小范围。
 

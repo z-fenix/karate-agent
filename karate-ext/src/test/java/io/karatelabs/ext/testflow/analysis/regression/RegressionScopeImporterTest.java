@@ -7,11 +7,12 @@ import io.karatelabs.ext.testflow.analysis.AnalysisResult;
 import io.karatelabs.ext.testflow.analysis.AnalysisReviewService;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.TestFlowState;
+import io.karatelabs.ext.testflow.core.TestFlowStateMachine;
+import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.DesignBinding;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.Before;
@@ -153,11 +154,6 @@ public class RegressionScopeImporterTest {
    }
 
    @Test
-   public void changedScopeIsHandledByTheProductionPathTestWithARealTApproval() {
-      // Real R/Design/T coverage lives in RegressionProductionPathTest.
-   }
-
-   @Test
    public void scopeDigestIsRederivedAgainstThePostDesignCanonicalMapping() {
       AnalysisReport report = RegressionFixtures.analyze(
          RegressionFixtures.repeatCallbackWithHistoricalP0("regression-rederive"));
@@ -165,20 +161,7 @@ public class RegressionScopeImporterTest {
       RegressionImport first = importer.importIntoMain(main.flowId(), report.analysisId(),
          report.reportDigest());
 
-      Map<String, Object> canonical = RegressionFixtures.readJson(
-         main.workspace().resolve("design/canonical-cases.json"));
-      List<Map<String, Object>> cases = new ArrayList<>(RegressionFixtures.cases(canonical));
-      cases.add(jsonMap(io.karatelabs.ext.testflow.design.CanonicalCaseFixtures
-         .candidateCase("EXTRA-CAND")));
-      canonical.put("cases", cases);
-      byte[] bytes = (io.karatelabs.common.Json.of(canonical).toStringPretty() + "\n")
-         .getBytes(StandardCharsets.UTF_8);
-      main.workspace().replaceAtomic("design/canonical-cases.json", bytes);
-      DesignBinding binding = DesignBinding.create(main.workspace(), main.approval(),
-         "design-after-edit", bytes);
-      binding.write(main.workspace());
-      RegressionFixtures.updateData(main, data ->
-         data.put("designBinding", binding.toMap()));
+      RegressionFixtures.addCanonicalCandidate(main, "EXTRA-CAND");
 
       RegressionImport second = importer.importIntoMain(main.flowId(), report.analysisId(),
          report.reportDigest());
@@ -209,7 +192,63 @@ public class RegressionScopeImporterTest {
    }
 
    @Test
-   public void partialCanonicalWriteCanBeRecoveredFromTheExplicitPendingMarker() {
+   public void committedBindingRechecksTheDocumentAnalysisId() {
+      AnalysisReport report = RegressionFixtures.analyze(
+         RegressionFixtures.repeatCallbackWithHistoricalP0("regression-identity"));
+      String digest = RegressionFixtures.rewriteReportAnalysisId(report.analysisId(),
+         "forged-analysis");
+      assertThrows(io.karatelabs.ext.testflow.analysis.AnalysisReviewStaleException.class,
+         () -> new AnalysisReviewService(projectRoot)
+            .committed(report.analysisId(), digest));
+   }
+
+   @Test
+   public void linkRejectsAnUnsettledAnalysisFlow() {
+      AnalysisReport report = RegressionFixtures.analyze(
+         RegressionFixtures.repeatCallbackWithHistoricalP0("regression-unsettled"));
+      Workspace analysis = AnalysisReviewService.workspaceFor(projectRoot,
+         report.analysisId());
+      TestFlowStateMachine machine = new TestFlowStateMachine();
+      new io.karatelabs.ext.testflow.core.FlowStore(analysis).update(flow ->
+         machine.transition(flow, TestFlowState.BLOCKED));
+      assertThrows(IllegalStateException.class,
+         () -> RegressionFixtures.recordAssociation(main, report));
+   }
+
+   @Test
+   public void crashAfterDurableBindingWriteBeforeFlowCommitRecovers() {
+      AnalysisReport report = RegressionFixtures.analyze(
+         RegressionFixtures.repeatCallbackWithHistoricalP0("regression-durable-write"));
+      RegressionFixtures.recordAssociation(main, report);
+      importer.importIntoMain(main.flowId(), report.analysisId(), report.reportDigest());
+
+      RegressionFixtures.stageBindingWriteWithoutFlowCommit(main, report, "STAGED-CAND");
+      byte[] canonical = RegressionFixtures.readBytes(
+         main.workspace().resolve("design/canonical-cases.json"));
+      assertTrue(Files.exists(main.workspace().resolve(
+         RegressionScopeImporter.PENDING_JSON)));
+
+      RegressionImport recovered = importer.importIntoMain(main.flowId(),
+         report.analysisId(), report.reportDigest());
+
+      assertEquals(TestFlowState.AUDITING, main.state());
+      DesignBinding durable = DesignBinding.read(main.workspace());
+      assertEquals(Sha256.a(canonical), durable.canonicalSha256());
+      assertEquals(durable.toMap(), map(main.data().get("designBinding")));
+      assertFalse(Files.exists(main.workspace().resolve(
+         RegressionScopeImporter.PENDING_JSON)));
+      assertFalse(recovered.executed());
+
+      RegressionImport retry = importer.importIntoMain(main.flowId(),
+         report.analysisId(), report.reportDigest());
+      assertEquals(recovered.scopeDigest(), retry.scopeDigest());
+      assertFalse("the retry after recovery must not claim a new scope change",
+         retry.scopeChanged());
+      assertTrue(retry.addedCaseIds().isEmpty());
+   }
+
+   @Test
+   public void secondCrashAfterRecoveryMarkerRewritePreservesOriginalOldDigest() {
       AnalysisReport first = RegressionFixtures.analyze(
          RegressionFixtures.repeatCallbackWithHistoricalP0("regression-recover-a"));
       RegressionFixtures.recordAssociation(main, first);
@@ -226,15 +265,34 @@ public class RegressionScopeImporterTest {
       RegressionFixtures.simulateStaleBindingWithPendingMarker(main, firstBinding,
          second.analysisId(), second.reportDigest(), Sha256.a(canonical));
 
+      RegressionScopeImporter.afterPendingWrite = () -> {
+         throw new IllegalStateException("simulated second crash after marker rewrite");
+      };
+      try {
+         assertThrows(IllegalStateException.class, () -> importer.importIntoMain(
+            main.flowId(), second.analysisId(), second.reportDigest()));
+      } finally {
+         RegressionScopeImporter.afterPendingWrite = null;
+      }
+
+      Map<String, Object> pending = RegressionFixtures.readPendingMarker(main);
+      assertEquals("the recovery retry must preserve the original old binding digest",
+         firstBinding.canonicalSha256(), pending.get("oldCanonicalSha"));
+      assertEquals(Sha256.a(canonical), pending.get("newCanonicalSha"));
+
       RegressionImport recovered = importer.importIntoMain(main.flowId(),
          second.analysisId(), second.reportDigest());
-
       assertEquals(TestFlowState.AUDITING, main.state());
       assertEquals(Sha256.a(canonical),
          DesignBinding.read(main.workspace()).canonicalSha256());
       assertFalse(Files.exists(main.workspace().resolve(
          RegressionScopeImporter.PENDING_JSON)));
       assertFalse(recovered.executed());
+
+      RegressionImport retry = importer.importIntoMain(main.flowId(),
+         second.analysisId(), second.reportDigest());
+      assertFalse(retry.scopeChanged());
+      assertEquals(recovered.scopeDigest(), retry.scopeDigest());
    }
 
    @Test
@@ -270,7 +328,7 @@ public class RegressionScopeImporterTest {
          .analyze(AnalysisFixtures.standaloneLogRequest("analysis-log"));
       assertThrows(IllegalStateException.class,
          () -> RegressionFixtures.recordAssociation(main, log.report().analysisId(),
-            log.report().reportDigest(), RegressionFixtures.ZERO_DIGEST));
+            log.report().reportDigest()));
 
       AnalysisReport report = RegressionFixtures.analyze(
          RegressionFixtures.repeatCallbackWithHistoricalP0("regression-analysis-tamper"));
@@ -312,9 +370,12 @@ public class RegressionScopeImporterTest {
       return main.workspace().resolve(RegressionScopeImporter.SCOPE_MARKDOWN);
    }
 
-   @SuppressWarnings("unchecked")
-   private static Map<String, Object> jsonMap(Object node) {
-      return new java.util.LinkedHashMap<>(
-         (Map<String, Object>) io.karatelabs.common.Json.parseStrict(node.toString()));
+   private static Map<String, Object> map(Object value) {
+      if (!(value instanceof Map<?, ?> source)) {
+         return Map.of();
+      }
+      Map<String, Object> copy = new java.util.LinkedHashMap<>();
+      source.forEach((key, item) -> copy.put(String.valueOf(key), item));
+      return copy;
    }
 }
