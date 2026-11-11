@@ -844,11 +844,37 @@ public final class DesignFixtures {
       store.update(flow -> machine.transition(flow, TestFlowState.DESIGNING));
       store.update(flow -> machine.transition(flow, TestFlowState.AUDITING));
       writeCanonicalDocument(generalCases(), "L2");
+      installDesignAfterR(approval, reviewOnly);
+   }
+
+   /**
+    * Runs the real initial Design/Audit/export path after an externally (CLI/JS) approved R,
+    * leaving the flow at AWAITING_CASE_APPROVAL. Used by adapter end-to-end tests.
+    */
+   public static void installDesignAfterRequirementsApproval(Path root) {
+      projectRoot = root.toAbsolutePath().normalize();
+      workspace = ApprovalFixtures.workspace();
+      approvals = ApprovalFixtures.approvals();
+      ApprovalRecord approval = approvals.requirementsApproval(FLOW_ID);
+      if (approval == null) {
+         throw new IllegalStateException("no real R approval exists for the design fixture");
+      }
+      FlowStore store = new FlowStore(workspace);
+      TestFlowStateMachine machine = new TestFlowStateMachine();
+      store.update(flow -> machine.transition(flow, TestFlowState.DESIGNING));
+      store.update(flow -> machine.transition(flow, TestFlowState.AUDITING));
+      writeCanonicalDocument(generalCases(), "L2");
+      installDesignAfterR(approval, false);
+   }
+
+   private static void installDesignAfterR(ApprovalRecord approval, boolean reviewOnly) {
       DesignBinding binding = installDesignBindingAndData(approval);
       CaseAudit audit = new CaseAuditService().audit(AuditRequest.of(workspace, true));
       if (!audit.admissible()) {
          throw new IllegalStateException("fixture audit is not admissible: " + audit.toMap());
       }
+      FlowStore store = new FlowStore(workspace);
+      TestFlowStateMachine machine = new TestFlowStateMachine();
       store.update(flow -> machine.transition(flow, TestFlowState.AWAITING_CASE_REVIEW));
       if (!reviewOnly) {
          DesignExportRequest request = DesignExportRequest.all(workspace, approval);

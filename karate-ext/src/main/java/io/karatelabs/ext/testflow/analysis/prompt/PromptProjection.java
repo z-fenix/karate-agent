@@ -197,6 +197,9 @@ public record PromptProjection(
       if (humanConfirmed) {
          codes.add("prompt.conclusion.preconfirmed");
       }
+      if ("通过".equals(conclusion) && !PromptTestRequest.STATUS_COMPLETE.equals(status)) {
+         codes.add("prompt.conclusion.incomplete-pass");
+      }
       if ("通过".equals(conclusion) && !missingDimensions.isEmpty()) {
          codes.add("prompt.conclusion.premature-pass");
       }

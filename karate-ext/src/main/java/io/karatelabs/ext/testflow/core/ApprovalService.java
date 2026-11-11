@@ -125,6 +125,25 @@ public final class ApprovalService {
    }
 
    /**
+    * Scoped R digest preview for an external approver: the exact digest including the optional
+    * Prompt scope. Nothing is written and no state transitions; {@link #approveRequirements}
+    * recomputes through the same path.
+    */
+   public String proposedRequirementsDigest(String flowId,
+                                             PromptRequirementScope promptScope) {
+      validateFlowId(flowId);
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      FlowStore store = new FlowStore(workspace);
+      try {
+         return store.withLock(() -> ApprovalDigest.requirements(workspace, promptScope).digest());
+      } catch (RuntimeException e) {
+         throw e;
+      } catch (Exception e) {
+         throw new IllegalStateException("cannot compute the scoped requirements digest", e);
+      }
+   }
+
+   /**
     * Non-locking current R digest for callers that already hold the flow lock. It derives the
     * optional Prompt scope from the currently persisted R approval so the digest remains exactly
     * the digest the human approved.

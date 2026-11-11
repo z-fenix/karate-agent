@@ -46,7 +46,7 @@ public final class HarnessFreshContextRunner implements FreshContextRunner {
    }
 
    /** Injected harness execution seam for deterministic parsing/failure tests. */
-   public HarnessFreshContextRunner(
+   HarnessFreshContextRunner(
       BiFunction<AgentHarness.Builder, String, HarnessResult> execution) {
       this.execution = java.util.Objects.requireNonNull(execution, "execution");
    }

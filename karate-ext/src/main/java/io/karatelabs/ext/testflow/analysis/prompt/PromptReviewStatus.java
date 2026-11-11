@@ -33,6 +33,8 @@ public record PromptReviewStatus(
       value.put("reviewerRef", reviewerRef);
       value.put("reviewedAt", reviewedAt);
       value.put("source", source);
+      value.put("comments", review == null ? null : review.comments());
+      value.put("review", review == null ? null : review.toMap());
       Map<String, Object> permissions = new LinkedHashMap<>();
       permissions.put("canExecute", false);
       permissions.put("canPublish", false);

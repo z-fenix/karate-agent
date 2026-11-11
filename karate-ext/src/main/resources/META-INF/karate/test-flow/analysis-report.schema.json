@@ -752,6 +752,20 @@
         "issues", "suggestions", "conclusion", "humanConfirmationRequired", "humanConfirmed",
         "humanReviewItems", "v1Path", "v2DraftPath", "productBugIds", "releaseDecision",
         "executionResult"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "conclusion": { "const": "通过" } },
+            "required": ["conclusion"]
+          },
+          "then": {
+            "properties": {
+              "status": { "const": "COMPLETE" },
+              "missingDimensions": { "maxItems": 0 }
+            }
+          }
+        }
       ]
     },
     "promptRun": {

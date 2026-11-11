@@ -13,8 +13,11 @@ import io.karatelabs.ext.testflow.analysis.AnalysisResult;
 import io.karatelabs.ext.testflow.analysis.AnalysisReviewStaleException;
 import io.karatelabs.ext.testflow.analysis.ReviewRecord;
 import io.karatelabs.ext.testflow.analysis.ReviewRequest;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptScopeParser;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionImport;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionLink;
+import io.karatelabs.ext.testflow.core.PromptRequirementScope;
+import io.karatelabs.ext.testflow.core.PromptTestScope;
 import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalRequest;
@@ -63,7 +66,8 @@ import picocli.CommandLine.Parameters;
    mixinStandardHelpOptions = true,
    description = {"Drive the built-in end-to-end QA test flow: "
       + "start|status|resolve|approve|revise|resume|export|analyze|review|link-regression|"
-      + "import-regression|prompt-test|prompt-review|prompt-review-status. "
+      + "import-regression|prompt-test|prompt-test-status|prompt-review|"
+      + "prompt-review-status. "
       + "Exit codes: 0 success, 1 error, 2 usage, 3 blocked, 4 approval required, "
       + "5 conflict (EXIT_CONFLICT, e.g. stale analysis review)"}
 )
@@ -80,8 +84,8 @@ public class TestFlowCommand implements Callable<Integer> {
       index = "0",
       arity = "1",
       description = {"operation: start, status, resolve, approve, revise, resume, export, "
-         + "analyze, review, link-regression, import-regression, prompt-test, prompt-review or "
-         + "prompt-review-status"}
+         + "analyze, review, link-regression, import-regression, prompt-test, "
+         + "prompt-test-status, prompt-review or prompt-review-status"}
    )
    String operation;
 
@@ -220,6 +224,16 @@ public class TestFlowCommand implements Callable<Integer> {
       description = {"prompt-test: bounded sample-matrix ids (must match the T approval)"})
    List<String> promptSampleMatrix;
 
+   @Option(names = {"--prompt-r-scope-file"},
+      description = {"status/approve: bounded JSON object with the exact R prompt scope "
+         + "(prompt, promptVersion, six goals, samples)"})
+   String promptRScopeFile;
+
+   @Option(names = {"--prompt-t-scope-file"},
+      description = {"status/approve: bounded JSON object with the exact T prompt scope "
+         + "(sampleMatrix, provider, model, independentRuns, budget)"})
+   String promptTScopeFile;
+
    @Option(names = {"--prompt-provider"},
       description = {"prompt-test: provider (must match the T approval)"})
    String promptProvider;
@@ -307,12 +321,13 @@ public class TestFlowCommand implements Callable<Integer> {
             case "link-regression" -> linkRegression(service);
             case "import-regression" -> importRegression(service);
             case "prompt-test" -> promptTest(service);
+            case "prompt-test-status" -> promptTestStatus(service);
             case "prompt-review" -> promptReview(service);
             case "prompt-review-status" -> promptReviewStatus(service);
             default -> usage("unknown test-flow operation '" + operation
                + "'; expected start, status, resolve, approve, revise, resume, export, analyze, "
-               + "review, link-regression, import-regression, prompt-test, prompt-review or "
-               + "prompt-review-status");
+               + "review, link-regression, import-regression, prompt-test, prompt-test-status, "
+               + "prompt-review or prompt-review-status");
          };
       } catch (ApprovalRequiredException e) {
          return failure(EXIT_APPROVAL_REQUIRED, 409, "APPROVAL_REQUIRED", e);
@@ -337,19 +352,69 @@ public class TestFlowCommand implements Callable<Integer> {
       return emit(service.start(request));
    }
 
-   private int status(TestFlowService service) {
+   private int status(TestFlowService service) throws ApprovalRequiredException {
       requireFlowId("status");
-      if (safe(selectedCaseIds).isEmpty()) {
-         return emit(service.status(flowId));
+      PromptRequirementScope requirementScope = promptRequirementScope();
+      PromptTestScope testScope = promptTestScope();
+      TestFlowState state = service.status(flowId).state();
+      if (requirementScope != null && state != TestFlowState.AWAITING_REQUIREMENTS_APPROVAL) {
+         throw new IllegalArgumentException(
+            "--prompt-r-scope-file is only valid at AWAITING_REQUIREMENTS_APPROVAL, not "
+               + state.name());
       }
-      TestFlowService.Status status = service.status(flowId, safe(selectedCaseIds),
-         executionPolicy());
-      if (status.casesDigest() == null) {
+      if (testScope != null && state != TestFlowState.AWAITING_CASE_APPROVAL) {
+         throw new IllegalArgumentException(
+            "--prompt-t-scope-file is only valid at AWAITING_CASE_APPROVAL, not "
+               + state.name());
+      }
+      TestFlowService.Status status = safe(selectedCaseIds).isEmpty()
+         ? service.status(flowId)
+         : service.status(flowId, safe(selectedCaseIds), executionPolicy());
+      if (!safe(selectedCaseIds).isEmpty() && status.casesDigest() == null) {
          throw new IllegalArgumentException(
             "the requested T proposal is incomplete: a complete execution policy and an "
                + "可执行 audit are required to obtain casesDigest");
       }
-      return emit(status);
+      Map<String, Object> value = statusMap(status);
+      if (requirementScope != null) {
+         value.put("requirementsDigest", service.approvals()
+            .proposedRequirementsDigest(flowId, requirementScope));
+         value.put("promptRequirementScope", requirementScope.toMap());
+      }
+      if (testScope != null) {
+         value.put("casesDigest", service.approvals().currentCasesDigest(flowId,
+            safe(selectedCaseIds), executionPolicy(), testScope));
+         value.put("promptTestScope", testScope.toMap());
+      }
+      print(value);
+      return status.state() == TestFlowState.BLOCKED ? EXIT_BLOCKED : EXIT_OK;
+   }
+
+   private PromptRequirementScope promptRequirementScope() {
+      if (promptRScopeFile == null || promptRScopeFile.isBlank()) {
+         return null;
+      }
+      return PromptScopeParser.parseRequirementScope(readScopeFile(promptRScopeFile));
+   }
+
+   private PromptTestScope promptTestScope() {
+      if (promptTScopeFile == null || promptTScopeFile.isBlank()) {
+         return null;
+      }
+      return PromptScopeParser.parseTestScope(readScopeFile(promptTScopeFile));
+   }
+
+   private static Object readScopeFile(String path) {
+      Path file = Path.of(path).toAbsolutePath().normalize();
+      if (!Files.isRegularFile(file)) {
+         throw new IllegalArgumentException("prompt scope file does not exist: " + path);
+      }
+      try {
+         return Json.parseStrict(Files.readString(file, StandardCharsets.UTF_8));
+      } catch (IOException | RuntimeException e) {
+         throw new IllegalArgumentException(
+            "prompt scope file is not valid JSON: " + path, e);
+      }
    }
 
    private int resolve(TestFlowService service) throws ApprovalRequiredException {
@@ -364,13 +429,14 @@ public class TestFlowCommand implements Callable<Integer> {
       if (state == TestFlowState.AWAITING_REQUIREMENTS_APPROVAL) {
          ApprovalRequest request = new ApprovalRequest(required("actor", actor),
             required("origin", origin), required("expectedDigest", digest),
-            safe(acceptedRiskIds), safe(acceptedExclusionIds), comments);
+            safe(acceptedRiskIds), safe(acceptedExclusionIds), comments,
+            promptRequirementScope());
          approval = service.approvals().approveRequirements(flowId, request);
       } else if (state == TestFlowState.AWAITING_CASE_APPROVAL) {
          CaseApprovalRequest request = new CaseApprovalRequest(required("actor", actor),
             required("origin", origin), required("expectedDigest", digest),
             safe(acceptedAuditFindingIds), safe(acceptedCandidateCaseIds),
-            safe(selectedCaseIds), executionPolicy(), comments);
+            safe(selectedCaseIds), executionPolicy(), comments, promptTestScope());
          approval = service.approvals().approveCases(flowId, request);
       } else {
          throw new ApprovalRequiredException(
@@ -534,7 +600,15 @@ public class TestFlowCommand implements Callable<Integer> {
 
    private int promptReviewStatus(TestFlowService service) {
       requireFlowId("prompt-review-status");
-      print(service.promptReviewStatus(flowId).toMap());
+      print((analysisId == null || analysisId.isBlank()
+         ? service.promptReviewStatus(flowId)
+         : service.promptReviewStatus(flowId, analysisId)).toMap());
+      return EXIT_OK;
+   }
+
+   private int promptTestStatus(TestFlowService service) {
+      requireFlowId("prompt-test-status");
+      print(service.promptTestStatus(flowId).toMap());
       return EXIT_OK;
    }
 

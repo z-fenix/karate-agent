@@ -21,6 +21,7 @@ import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
 import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
+import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.DesignFixtures;
 import io.karatelabs.ext.testflow.intake.ImageFixtures;
@@ -38,6 +39,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
@@ -92,12 +94,13 @@ public class TestFlowTest {
          result.get("requirementsDigest"));
       assertEquals("the JSAPI must expose exactly the implemented verbs",
          Set.of("start", "status", "resolve", "approve", "revise", "resume", "export",
-            "analyze", "review", "promptTest", "promptReview", "promptReviewStatus",
-            "linkRegression", "importRegression"),
+            "analyze", "review", "promptTest", "promptTestStatus", "promptReview",
+            "promptReviewStatus", "linkRegression", "importRegression"),
          new LinkedHashSet<>(api.jsKeys()));
       assertNotNull(api.jsGet("analyze"));
       assertNotNull(api.jsGet("review"));
       assertNotNull(api.jsGet("promptTest"));
+      assertNotNull(api.jsGet("promptTestStatus"));
       assertNotNull(api.jsGet("promptReview"));
       assertNotNull(api.jsGet("promptReviewStatus"));
 
@@ -330,6 +333,101 @@ public class TestFlowTest {
    }
 
    @Test
+   public void jsStatusAndApproveCarryBoundedPromptScopes() throws Exception {
+      Path root = temp.newFolder("prompt-scope-js").toPath();
+      ApprovalFixtures.install(root);
+      ApprovalFixtures.validRWithDesignEvidenceAndPromptScope(
+         DesignFixtures.generalDesignEvidence(),
+         io.karatelabs.ext.testflow.analysis.prompt.PromptScopeParser
+            .parseRequirementScope(promptRequirementScopeMap()));
+      TestFlow api = new TestFlow(new TestFlowService(root));
+      JavaCallable status = (JavaCallable) api.jsGet("status");
+      Map<String, Object> rScope = promptRequirementScopeMap();
+
+      Map<String, Object> rStatus = asMap(status.call(null, PromptFixtures.MAIN_FLOW_ID,
+         Map.of("promptRequirementScope", rScope)));
+      String rDigest = (String) rStatus.get("requirementsDigest");
+      assertNotNull(rDigest);
+      assertEquals(rScope, rStatus.get("promptRequirementScope"));
+
+      JavaCallable approve = (JavaCallable) api.jsGet("approve");
+      Map<String, Object> approved = asMap(approve.call(null, PromptFixtures.MAIN_FLOW_ID,
+         Map.of(
+            "actor", "tester",
+            "origin", "cli",
+            "expectedDigest", rDigest,
+            "acceptedRiskIds", List.of("Q002"),
+            "acceptedExclusionIds", List.of("N001"),
+            "comments", "JS scoped R approval",
+            "promptRequirementScope", rScope)));
+      assertNotNull(approved.get("approval"));
+
+      DesignFixtures.installDesignAfterRequirementsApproval(root);
+      List<String> selected = ApprovalFixtures.selectedFormalIds(ApprovalFixtures.workspace());
+      CaseApprovalRequest.ExecutionPolicy policy = ApprovalFixtures.validPolicy();
+      Map<String, Object> tOptions = policyOptions(selected, policy);
+      tOptions.put("promptTestScope", promptTestScopeMap());
+      Map<String, Object> tStatus = asMap(status.call(null, PromptFixtures.MAIN_FLOW_ID,
+         tOptions));
+      String tDigest = (String) tStatus.get("casesDigest");
+      assertNotNull(tDigest);
+      assertNotNull(tStatus.get("promptTestScope"));
+
+      tOptions.put("expectedDigest", tDigest);
+      tOptions.put("actor", "tester");
+      tOptions.put("origin", "cli");
+      tOptions.put("acceptedAuditFindingIds", ApprovalFixtures.nonBlockingFindingIds(
+         ApprovalFixtures.workspace()));
+      tOptions.put("acceptedCandidateCaseIds", ApprovalFixtures.candidateIds(
+         ApprovalFixtures.workspace()));
+      tOptions.put("comments", "JS scoped T approval");
+      Map<String, Object> tApproved = asMap(approve.call(null,
+         PromptFixtures.MAIN_FLOW_ID, tOptions));
+      assertNotNull(tApproved.get("approval"));
+   }
+
+   private static Map<String, Object> promptRequirementScopeMap() {
+      List<Map<String, Object>> samples = new ArrayList<>();
+      for (PromptTestRequest.Sample sample : PromptFixtures.samples()) {
+         samples.add(sample.toMap());
+      }
+      Map<String, Object> scope = new LinkedHashMap<>();
+      scope.put("prompt", PromptFixtures.PROMPT);
+      scope.put("promptVersion", PromptFixtures.PROMPT_VERSION);
+      scope.put("goals", PromptFixtures.completeGoals().answers());
+      scope.put("samples", samples);
+      return scope;
+   }
+
+   private static Map<String, Object> promptTestScopeMap() {
+      Map<String, Object> scope = new LinkedHashMap<>();
+      scope.put("sampleMatrix", PromptFixtures.sampleMatrix());
+      scope.put("provider", PromptFixtures.PROVIDER);
+      scope.put("model", PromptFixtures.MODEL);
+      scope.put("independentRuns", PromptFixtures.RUNS);
+      scope.put("budget", PromptFixtures.BUDGET);
+      return scope;
+   }
+
+   private static Map<String, Object> policyOptions(List<String> selected,
+                                                     CaseApprovalRequest.ExecutionPolicy policy) {
+      Map<String, Object> options = new LinkedHashMap<>();
+      options.put("selectedCaseIds", selected);
+      options.put("targetEnvironment", policy.targetEnvironment());
+      options.put("allowedHosts", policy.allowedHosts());
+      options.put("protocols", policy.protocols());
+      options.put("browsers", policy.browsers());
+      options.put("accountRoles", policy.accountRoles());
+      options.put("secretReferences", policy.secretReferences());
+      options.put("allowedWriteCaseIds", policy.allowedWriteCaseIds());
+      options.put("allowedCleanupCaseIds", policy.allowedCleanupCaseIds());
+      options.put("mockPolicy", policy.mockPolicy());
+      options.put("maxRetries", policy.maxRetries());
+      options.put("maxRepairs", policy.maxRepairs());
+      return options;
+   }
+
+   @Test
    public void promptTestReviewAndStatusReachTheSharedServiceRoutes() throws Exception {
       Path root = temp.newFolder("prompt-api").toPath();
       PromptFixtures.install(root);
@@ -348,21 +446,38 @@ public class TestFlowTest {
       assertNotNull(tested.get("reportDigest"));
 
       JavaCallable promptReview = (JavaCallable) api.jsGet("promptReview");
+      Map<String, Object> rejected = asMap(promptReview.call(null, Map.of(
+         "flowId", PromptFixtures.MAIN_FLOW_ID,
+         "analysisId", tested.get("analysisId"),
+         "expectedReportDigest", tested.get("reportDigest"),
+         "reviewerRef", "model",
+         "comments", "internal actor",
+         "conclusion", "通过")));
+      assertEquals("BAD_REQUEST", rejected.get("code"));
+
       Map<String, Object> reviewed = asMap(promptReview.call(null, Map.of(
          "flowId", PromptFixtures.MAIN_FLOW_ID,
          "analysisId", tested.get("analysisId"),
          "expectedReportDigest", tested.get("reportDigest"),
          "reviewerRef", "reviewer-jsapi",
-         "comments", "JSAPI human confirmation",
+         "comments", "JSAPI human confirmation password=secret123",
          "conclusion", "通过")));
       assertEquals("confirmed", reviewed.get("reviewStatus"));
       assertEquals("通过", reviewed.get("confirmedConclusion"));
+      assertFalse(reviewed.get("comments").toString().contains("secret123"));
 
-      JavaCallable promptStatus = (JavaCallable) api.jsGet("promptReviewStatus");
-      Map<String, Object> status = asMap(promptStatus.call(null,
+      JavaCallable promptReviewStatus = (JavaCallable) api.jsGet("promptReviewStatus");
+      Map<String, Object> status = asMap(promptReviewStatus.call(null,
          PromptFixtures.MAIN_FLOW_ID));
       assertEquals("confirmed", status.get("reviewStatus"));
       assertEquals("通过", status.get("confirmedConclusion"));
+      assertFalse(status.get("comments").toString().contains("secret123"));
+
+      JavaCallable promptTestStatus = (JavaCallable) api.jsGet("promptTestStatus");
+      Map<String, Object> testStatus = asMap(promptTestStatus.call(null,
+         PromptFixtures.MAIN_FLOW_ID));
+      assertEquals("COMPLETE", testStatus.get("reportStatus"));
+      assertNotNull(testStatus.get("runIds"));
 
       Map<String, Object> blocked = asMap(promptTest.call(null, Map.of(
          "flowId", PromptFixtures.MAIN_FLOW_ID,

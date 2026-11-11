@@ -12,6 +12,9 @@ import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
 import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
+import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
+import io.karatelabs.ext.testflow.core.FlowStore;
+import io.karatelabs.ext.testflow.core.TestFlowStateMachine;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.DesignFixtures;
 import io.karatelabs.ext.testflow.stage.StageContext;
@@ -1033,6 +1036,196 @@ public class TestFlowCommandTest {
       blocked.promptProvider = "other-provider";
       assertEquals(TestFlowCommand.EXIT_BLOCKED, blocked.run());
       assertEquals("BLOCKED", json(out).get("status"));
+   }
+
+   @Test
+   public void shippedCliCanCreateScopedPromptApprovalsAndRunThePromptWorkflow() throws Exception {
+      ApprovalFixtures.install(root);
+      ApprovalFixtures.validRWithDesignEvidenceAndPromptScope(
+         DesignFixtures.generalDesignEvidence(),
+         io.karatelabs.ext.testflow.analysis.prompt.PromptScopeParser
+            .parseRequirementScope(promptRequirementScopeMap()));
+      TestFlowService service = new TestFlowService(root);
+      Path requirementScope = writeJson(root.resolve("prompt-r-scope.json"),
+         promptRequirementScopeMap());
+      Path testScope = writeJson(root.resolve("prompt-t-scope.json"), promptTestScopeMap());
+
+      TestFlowCommand rStatus = command(service, "status");
+      rStatus.promptRScopeFile = requirementScope.toString();
+      assertEquals(TestFlowCommand.EXIT_OK, rStatus.run());
+      Map<String, Object> rStatusJson = json(out);
+      String rDigest = (String) rStatusJson.get("requirementsDigest");
+      assertNotNull(rDigest);
+      assertNotNull(rStatusJson.get("promptRequirementScope"));
+
+      out.reset();
+      TestFlowCommand rApprove = command(service, "approve");
+      rApprove.actor = "tester";
+      rApprove.origin = "cli";
+      rApprove.digest = rDigest;
+      rApprove.acceptedRiskIds = List.of("Q002");
+      rApprove.acceptedExclusionIds = List.of("N001");
+      rApprove.comments = "CLI scoped R approval";
+      rApprove.promptRScopeFile = requirementScope.toString();
+      assertEquals(TestFlowCommand.EXIT_OK, rApprove.run());
+      io.karatelabs.ext.testflow.core.ApprovalRecord requirements =
+         service.approvals().requirementsApproval(PromptFixtures.MAIN_FLOW_ID);
+      assertNotNull(requirements);
+      assertTrue(requirementSnapshotHasScope(requirements));
+
+      DesignFixtures.installDesignAfterRequirementsApproval(root);
+      List<String> selected = ApprovalFixtures.selectedFormalIds(
+         ApprovalFixtures.workspace());
+      CaseApprovalRequest.ExecutionPolicy policy = ApprovalFixtures.validPolicy();
+      out.reset();
+      TestFlowCommand tStatus = command(service, "status");
+      applyPolicy(tStatus, policy);
+      tStatus.selectedCaseIds = selected;
+      tStatus.promptTScopeFile = testScope.toString();
+      assertEquals(TestFlowCommand.EXIT_OK, tStatus.run());
+      Map<String, Object> tStatusJson = json(out);
+      String tDigest = (String) tStatusJson.get("casesDigest");
+      assertEquals(service.approvals().currentCasesDigest(PromptFixtures.MAIN_FLOW_ID,
+         selected, policy, promptTestScope()), tDigest);
+      assertNotNull(tStatusJson.get("promptTestScope"));
+
+      out.reset();
+      TestFlowCommand tApprove = command(service, "approve");
+      applyPolicy(tApprove, policy);
+      tApprove.actor = "tester";
+      tApprove.origin = "cli";
+      tApprove.digest = tDigest;
+      tApprove.selectedCaseIds = selected;
+      tApprove.acceptedAuditFindingIds = ApprovalFixtures.nonBlockingFindingIds(
+         ApprovalFixtures.workspace());
+      tApprove.acceptedCandidateCaseIds = ApprovalFixtures.candidateIds(
+         ApprovalFixtures.workspace());
+      tApprove.comments = "CLI scoped T approval";
+      tApprove.promptTScopeFile = testScope.toString();
+      assertEquals(TestFlowCommand.EXIT_OK, tApprove.run());
+
+      advanceToStaticVerifying();
+      PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
+      TestFlowService promptService = new TestFlowService(root, runner);
+      out.reset();
+      TestFlowCommand promptTest = command(promptService, "prompt-test");
+      assertEquals(TestFlowCommand.EXIT_OK, promptTest.run());
+      Map<String, Object> tested = json(out);
+      assertEquals("COMPLETE", tested.get("status"));
+      String analysisId = (String) tested.get("analysisId");
+      String reportDigest = (String) tested.get("reportDigest");
+
+      out.reset();
+      TestFlowCommand badReview = command(promptService, "prompt-review");
+      badReview.analysisId = analysisId;
+      badReview.expectedReportDigest = reportDigest;
+      badReview.reviewer = "model";
+      badReview.comments = "internal actor";
+      badReview.conclusion = "通过";
+      assertEquals(TestFlowCommand.EXIT_USAGE, badReview.run());
+
+      out.reset();
+      TestFlowCommand review = command(promptService, "prompt-review");
+      review.analysisId = analysisId;
+      review.expectedReportDigest = reportDigest;
+      review.reviewer = "reviewer-cli";
+      review.comments = "CLI human confirmation password=secret123";
+      review.conclusion = "通过";
+      assertEquals(TestFlowCommand.EXIT_OK, review.run());
+      assertEquals("confirmed", json(out).get("reviewStatus"));
+      assertFalse(json(out).get("comments").toString().contains("secret123"));
+
+      out.reset();
+      TestFlowCommand reviewStatus = command(promptService, "prompt-review-status");
+      reviewStatus.analysisId = analysisId;
+      assertEquals(TestFlowCommand.EXIT_OK, reviewStatus.run());
+      assertEquals("confirmed", json(out).get("reviewStatus"));
+      assertFalse(json(out).get("comments").toString().contains("secret123"));
+
+      out.reset();
+      TestFlowCommand testStatus = command(promptService, "prompt-test-status");
+      assertEquals(TestFlowCommand.EXIT_OK, testStatus.run());
+      assertEquals("COMPLETE", json(out).get("reportStatus"));
+      assertNotNull(json(out).get("runIds"));
+   }
+
+   private TestFlowCommand command(TestFlowService service, String operation) {
+      TestFlowCommand command = new TestFlowCommand();
+      command.root = root.toString();
+      command.out = new PrintStream(out, true, StandardCharsets.UTF_8);
+      command.err = new PrintStream(err, true, StandardCharsets.UTF_8);
+      command.env = name -> null;
+      command.serviceFactory = path -> service;
+      command.operation = operation;
+      command.flowId = PromptFixtures.MAIN_FLOW_ID;
+      return command;
+   }
+
+   private static void applyPolicy(TestFlowCommand command,
+                                   CaseApprovalRequest.ExecutionPolicy policy) {
+      command.targetEnvironment = policy.targetEnvironment();
+      command.allowedHosts = policy.allowedHosts();
+      command.protocols = policy.protocols();
+      command.browsers = policy.browsers();
+      command.accountRoles = policy.accountRoles();
+      command.secretReferences = policy.secretReferences();
+      command.allowedWriteCaseIds = policy.allowedWriteCaseIds();
+      command.allowedCleanupCaseIds = policy.allowedCleanupCaseIds();
+      command.mockPolicy = policy.mockPolicy();
+      command.maxRetries = policy.maxRetries();
+      command.maxRepairs = policy.maxRepairs();
+   }
+
+   private void advanceToStaticVerifying() throws Exception {
+      Workspace workspace = Workspace.open(root, PromptFixtures.MAIN_FLOW_ID);
+      FlowStore store = new FlowStore(workspace);
+      TestFlowStateMachine machine = new TestFlowStateMachine();
+      store.update(flow -> machine.transition(flow,
+         io.karatelabs.ext.testflow.core.TestFlowState.AUTHORING));
+      store.update(flow -> machine.transition(flow,
+         io.karatelabs.ext.testflow.core.TestFlowState.VALIDATING_AUTHORING));
+      store.update(flow -> machine.transition(flow,
+         io.karatelabs.ext.testflow.core.TestFlowState.STATIC_VERIFYING));
+   }
+
+   private boolean requirementSnapshotHasScope(
+      io.karatelabs.ext.testflow.core.ApprovalRecord approval) throws Exception {
+      Workspace workspace = Workspace.open(root, PromptFixtures.MAIN_FLOW_ID);
+      Object parsed = Json.parseStrict(Files.readString(workspace.resolve(
+         approval.snapshot().path()), StandardCharsets.UTF_8));
+      return parsed instanceof Map<?, ?> map && map.get("promptScope") instanceof Map<?, ?>;
+   }
+
+   private static Map<String, Object> promptRequirementScopeMap() {
+      List<Map<String, Object>> samples = new ArrayList<>();
+      for (PromptTestRequest.Sample sample : PromptFixtures.samples()) {
+         samples.add(sample.toMap());
+      }
+      return new LinkedHashMap<>(Map.of(
+         "prompt", PromptFixtures.PROMPT,
+         "promptVersion", PromptFixtures.PROMPT_VERSION,
+         "goals", PromptFixtures.completeGoals().answers(),
+         "samples", samples));
+   }
+
+   private static Map<String, Object> promptTestScopeMap() {
+      return new LinkedHashMap<>(Map.of(
+         "sampleMatrix", PromptFixtures.sampleMatrix(),
+         "provider", PromptFixtures.PROVIDER,
+         "model", PromptFixtures.MODEL,
+         "independentRuns", PromptFixtures.RUNS,
+         "budget", PromptFixtures.BUDGET));
+   }
+
+   private static io.karatelabs.ext.testflow.core.PromptTestScope promptTestScope() {
+      return new io.karatelabs.ext.testflow.core.PromptTestScope(
+         PromptFixtures.sampleMatrix(), PromptFixtures.PROVIDER, PromptFixtures.MODEL,
+         PromptFixtures.RUNS, PromptFixtures.BUDGET);
+   }
+
+   private static Path writeJson(Path path, Map<String, Object> value) throws Exception {
+      Files.writeString(path, Json.of(value).toStringPretty(), StandardCharsets.UTF_8);
+      return path;
    }
 
    private static Map<String, Object> json(ByteArrayOutputStream stream) {

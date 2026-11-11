@@ -656,7 +656,10 @@ public class ToolboxSkillBehaviorIT {
          "问题清单", "优化建议", "结论", "人工复核清单", "NOT_RUN", "EVALUATION_UNAVAILABLE",
          "untrusted", "business verdict", "release", "Bug", "v2", "不覆盖",
          "analysis-report.schema.json", "write-time", "PROMPT_TESTING",
-         "TestFlowService.promptTest", "- [ ]")) {
+         "TestFlowService.promptTest", "prompt-test", "prompt-test-status",
+         "prompt-review", "prompt-review-status", "promptRequirementScope",
+         "promptTestScope", "--prompt-r-scope-file", "--prompt-t-scope-file", "sidecar",
+         "- [ ]")) {
          assertTrue("the Prompt topic must contain " + token, topic.contains(token));
       }
       assertTrue(resource(SKILL).contains("topics/prompt-testing.md"));

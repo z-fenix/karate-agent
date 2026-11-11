@@ -1,5 +1,6 @@
 package io.karatelabs.ext.testflow.analysis.prompt;
 
+import io.karatelabs.ext.testflow.core.PromptRequirementScope;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -24,9 +25,8 @@ public record PromptGoalAssessment(Map<String, String> answers) {
    public static final String GOAL_USAGE_CONTEXT = "usage_context";
    public static final String GOAL_UNACCEPTABLE_BEHAVIOR = "unacceptable_behavior";
 
-   public static final List<String> REQUIRED_GOALS = List.of(
-      GOAL_PROMPT_PURPOSE, GOAL_INPUT_OUTPUT_CONTRACT, GOAL_SUCCESS_CRITERIA,
-      GOAL_FAILURE_BOUNDARY, GOAL_USAGE_CONTEXT, GOAL_UNACCEPTABLE_BEHAVIOR);
+   public static final List<String> REQUIRED_GOALS =
+      PromptRequirementScope.REQUIRED_GOALS;
 
    public static final Map<String, String> GOAL_LABELS = Map.of(
       GOAL_PROMPT_PURPOSE, "被测 prompt/Skill 的目标",

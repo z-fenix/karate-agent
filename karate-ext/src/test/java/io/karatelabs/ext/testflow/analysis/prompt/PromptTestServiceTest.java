@@ -619,9 +619,15 @@ public class PromptTestServiceTest {
    }
 
    @Test
-   public void staleRequirementsDefinitionBlocksBeforeAnyRun() {
+   public void staleRequirementsDefinitionBlocksBeforeAnyRunWithoutMutatingApprovalsOrState()
+      throws Exception {
       PromptTestRequest request = PromptFixtures.request();
       request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      Workspace workspace = Workspace.open(PromptFixtures.projectRoot(),
+         PromptFixtures.MAIN_FLOW_ID);
+      Path requirementRecord = workspace.resolve("approvals/requirements-"
+         + PromptFixtures.REQUIREMENT_APPROVAL_ID + ".json");
+      byte[] before = Files.readAllBytes(requirementRecord);
       ApprovalFixtures.changeAcceptedRequirementText();
       PromptFixtures.ScriptedRunner runner = new PromptFixtures.ScriptedRunner();
 
@@ -631,6 +637,62 @@ public class PromptTestServiceTest {
       assertEquals(0, runner.invocations().size());
       assertTrue(report.prompt().issues().stream()
          .anyMatch(issue -> "PROMPT-APPROVAL-STALE".equals(issue.id())));
+      assertEquals(TestFlowState.STATIC_VERIFYING, PromptFixtures.mainFlowState());
+      assertArrayEquals(before, Files.readAllBytes(requirementRecord));
+      assertNotNull(PromptFixtures.flowData().get("requirementsApproval"));
+      assertNotNull(PromptFixtures.flowData().get("casesApproval"));
+   }
+
+   @Test
+   public void anIncompleteReportCannotClaimPassOnRead() {
+      PromptTestRequest request = PromptFixtures.withOneUnknownGoal();
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      AnalysisReport report = PromptFixtures.service(
+         new PromptFixtures.ScriptedRunner()).test(request);
+      assertEquals("INCOMPLETE", report.status());
+      assertNotEquals("通过", report.conclusion());
+      assertTrue(report.missingDimensions().isEmpty());
+      Map<String, Object> document = PromptFixtures.reportDocument(report);
+      @SuppressWarnings("unchecked")
+      Map<String, Object> prompt = new LinkedHashMap<>((Map<String, Object>)
+         document.get("prompt"));
+      prompt.put("conclusion", "通过");
+      document.put("prompt", prompt);
+
+      assertThrows(IllegalStateException.class,
+         () -> AnalysisReport.validateDocument(document));
+      try {
+         assertFalse(CompiledSchema.compile(schema(REPORT_SCHEMA)).validate(document).valid);
+      } catch (Exception e) {
+         throw new IllegalStateException(e);
+      }
+   }
+
+   @Test
+   public void aLaterSuccessClearsPriorPartialAndErrorStatus() {
+      PromptTestRequest request = PromptFixtures.withBudget(900);
+      request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);
+      final PromptTestRequest approved = request;
+      AtomicInteger overCounter = new AtomicInteger();
+      PromptFixtures.ScriptedRunner overrun = new PromptFixtures.ScriptedRunner(Map.of(),
+         req -> PromptFixtures.recordWithBudget(req, overCounter.incrementAndGet(), 500));
+      assertThrows(FreshContextException.class,
+         () -> PromptFixtures.service(overrun).test(approved));
+      PromptTestStatus failedStatus = PromptFixtures.service(
+         new PromptFixtures.ScriptedRunner()).status(PromptFixtures.MAIN_FLOW_ID);
+      assertNotNull(failedStatus.partial());
+
+      AtomicInteger okCounter = new AtomicInteger();
+      PromptFixtures.ScriptedRunner successful = new PromptFixtures.ScriptedRunner(Map.of(),
+         req -> PromptFixtures.recordWithBudget(req, okCounter.incrementAndGet(), 100));
+      AnalysisReport report = PromptFixtures.service(successful).test(request);
+      assertEquals("COMPLETE", report.status());
+
+      PromptTestStatus status = PromptFixtures.service(
+         new PromptFixtures.ScriptedRunner()).status(PromptFixtures.MAIN_FLOW_ID);
+      assertNull(status.partial());
+      assertNull(status.error());
+      assertEquals("COMPLETE", status.reportStatus());
    }
 
    @Test

@@ -1,6 +1,8 @@
 package io.karatelabs.ext.testflow.analysis.prompt;
 
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * One explicit external human confirmation of a persisted Prompt report. It binds the exact report
@@ -17,6 +19,10 @@ public record PromptReviewRequest(
    String source
 ) {
 
+   public static final int MAX_COMMENTS_LENGTH = 4000;
+   public static final Set<String> INTERNAL_ACTORS = Set.of(
+      "stage", "model", "llm", "agent", "system", "document", "flow");
+
    public PromptReviewRequest {
       Objects.requireNonNull(flowId, "flowId");
       Objects.requireNonNull(analysisId, "analysisId");
@@ -31,8 +37,16 @@ public record PromptReviewRequest(
       if (reviewerRef == null || reviewerRef.isBlank()) {
          throw new IllegalArgumentException("reviewerRef must not be blank");
       }
+      if (INTERNAL_ACTORS.contains(reviewerRef.trim().toLowerCase(Locale.ROOT))) {
+         throw new IllegalArgumentException(
+            "stage/model text cannot be recorded as a human reviewer: " + reviewerRef);
+      }
       if (comments == null || comments.isBlank()) {
          throw new IllegalArgumentException("comments must not be blank");
+      }
+      if (comments.length() > MAX_COMMENTS_LENGTH) {
+         throw new IllegalArgumentException(
+            "review comments must not exceed " + MAX_COMMENTS_LENGTH + " characters");
       }
       if (!PromptProjection.CONCLUSIONS.contains(confirmedConclusion)) {
          throw new IllegalArgumentException(

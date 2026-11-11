@@ -19,7 +19,10 @@ import io.karatelabs.ext.testflow.analysis.ReviewRequest;
 import io.karatelabs.ext.testflow.analysis.prompt.PromptReviewRecord;
 import io.karatelabs.ext.testflow.analysis.prompt.PromptReviewRequest;
 import io.karatelabs.ext.testflow.analysis.prompt.PromptReviewStaleException;
+import io.karatelabs.ext.testflow.analysis.prompt.PromptScopeParser;
 import io.karatelabs.ext.testflow.analysis.prompt.PromptTestOptions;
+import io.karatelabs.ext.testflow.core.PromptRequirementScope;
+import io.karatelabs.ext.testflow.core.PromptTestScope;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionImport;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionLink;
 import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
@@ -81,8 +84,10 @@ public final class TestFlow extends JsDispatch {
       fn("analyze", (JavaInvokable) args -> analyze(JsApi.arg(args, 0)));
       fn("review", (JavaInvokable) args -> review(JsApi.arg(args, 0)));
       fn("promptTest", (JavaInvokable) args -> promptTest(JsApi.arg(args, 0)));
+      fn("promptTestStatus", (JavaInvokable) args -> promptTestStatus(JsApi.str(args, 0)));
       fn("promptReview", (JavaInvokable) args -> promptReview(JsApi.arg(args, 0)));
-      fn("promptReviewStatus", (JavaInvokable) args -> promptReviewStatus(JsApi.str(args, 0)));
+      fn("promptReviewStatus", (JavaInvokable) args -> promptReviewStatus(
+         JsApi.str(args, 0), JsApi.str(args, 1)));
       fn("linkRegression", (JavaInvokable) args -> linkRegression(JsApi.arg(args, 0)));
       fn("importRegression", (JavaInvokable) args -> importRegression(JsApi.arg(args, 0)));
    }
@@ -105,8 +110,10 @@ public final class TestFlow extends JsDispatch {
       fn("analyze", (JavaInvokable) args -> analyze(JsApi.arg(args, 0)));
       fn("review", (JavaInvokable) args -> review(JsApi.arg(args, 0)));
       fn("promptTest", (JavaInvokable) args -> promptTest(JsApi.arg(args, 0)));
+      fn("promptTestStatus", (JavaInvokable) args -> promptTestStatus(JsApi.str(args, 0)));
       fn("promptReview", (JavaInvokable) args -> promptReview(JsApi.arg(args, 0)));
-      fn("promptReviewStatus", (JavaInvokable) args -> promptReviewStatus(JsApi.str(args, 0)));
+      fn("promptReviewStatus", (JavaInvokable) args -> promptReviewStatus(
+         JsApi.str(args, 0), JsApi.str(args, 1)));
       fn("linkRegression", (JavaInvokable) args -> linkRegression(JsApi.arg(args, 0)));
       fn("importRegression", (JavaInvokable) args -> importRegression(JsApi.arg(args, 0)));
    }
@@ -180,15 +187,58 @@ public final class TestFlow extends JsDispatch {
    private Map<String, Object> status(String flowId, Object options) {
       try {
          Map<String, Object> values = map(options);
-         if (values == null || values.isEmpty()) {
-            return statusMap(serviceInstance().status(flowId));
+         TestFlowService service = serviceInstance();
+         PromptRequirementScope requirementScope = values == null ? null
+            : promptRequirementScope(values);
+         PromptTestScope testScope = values == null ? null : promptTestScope(values);
+         TestFlowState state = service.status(flowId).state();
+         if (requirementScope != null && state != TestFlowState.AWAITING_REQUIREMENTS_APPROVAL) {
+            throw new IllegalArgumentException(
+               "promptRequirementScope is only valid at AWAITING_REQUIREMENTS_APPROVAL, not "
+                  + state.name());
          }
-         List<String> selected = strings(values, "selectedCaseIds");
-         CaseApprovalRequest.ExecutionPolicy policy = executionPolicy(values);
-         return statusMap(serviceInstance().status(flowId, selected, policy));
+         if (testScope != null && state != TestFlowState.AWAITING_CASE_APPROVAL) {
+            throw new IllegalArgumentException(
+               "promptTestScope is only valid at AWAITING_CASE_APPROVAL, not " + state.name());
+         }
+         Map<String, Object> result;
+         if (values == null || values.isEmpty()) {
+            result = statusMap(service.status(flowId));
+         } else {
+            List<String> selected = strings(values, "selectedCaseIds");
+            CaseApprovalRequest.ExecutionPolicy policy = executionPolicy(values);
+            result = statusMap(service.status(flowId, selected, policy));
+            if (testScope != null) {
+               result.put("casesDigest", service.approvals()
+                  .currentCasesDigest(flowId, selected, policy, testScope));
+               result.put("promptTestScope", testScope.toMap());
+            }
+         }
+         if (requirementScope != null) {
+            result.put("requirementsDigest", service.approvals()
+               .proposedRequirementsDigest(flowId, requirementScope));
+            result.put("promptRequirementScope", requirementScope.toMap());
+         }
+         return result;
+      } catch (ApprovalRequiredException e) {
+         return error(409, "APPROVAL_REQUIRED", e);
       } catch (RuntimeException e) {
          return error(e);
       }
+   }
+
+   private static PromptRequirementScope promptRequirementScope(Map<String, Object> values) {
+      if (!values.containsKey("promptRequirementScope")) {
+         return null;
+      }
+      return PromptScopeParser.parseRequirementScope(values.get("promptRequirementScope"));
+   }
+
+   private static PromptTestScope promptTestScope(Map<String, Object> values) {
+      if (!values.containsKey("promptTestScope")) {
+         return null;
+      }
+      return PromptScopeParser.parseTestScope(values.get("promptTestScope"));
    }
 
    private Map<String, Object> resolve(String flowId, Object options) {
@@ -222,7 +272,8 @@ public final class TestFlow extends JsDispatch {
                require(values, "expectedDigest"),
                strings(values, "acceptedRiskIds"),
                strings(values, "acceptedExclusionIds"),
-               string(values, "comments"));
+               string(values, "comments"),
+               promptRequirementScope(values));
             record = service.approvals().approveRequirements(flowId, request);
          } else if (state == TestFlowState.AWAITING_CASE_APPROVAL) {
             CaseApprovalRequest request = new CaseApprovalRequest(
@@ -233,7 +284,8 @@ public final class TestFlow extends JsDispatch {
                strings(values, "acceptedCandidateCaseIds"),
                strings(values, "selectedCaseIds"),
                executionPolicy(values),
-               string(values, "comments"));
+               string(values, "comments"),
+               promptTestScope(values));
             record = service.approvals().approveCases(flowId, request);
          } else {
             throw new ApprovalRequiredException(
@@ -537,9 +589,19 @@ public final class TestFlow extends JsDispatch {
       }
    }
 
-   private Map<String, Object> promptReviewStatus(String flowId) {
+   private Map<String, Object> promptTestStatus(String flowId) {
       try {
-         return serviceInstance().promptReviewStatus(flowId).toMap();
+         return serviceInstance().promptTestStatus(flowId).toMap();
+      } catch (RuntimeException e) {
+         return error(e);
+      }
+   }
+
+   private Map<String, Object> promptReviewStatus(String flowId, String analysisId) {
+      try {
+         return (analysisId == null || analysisId.isBlank()
+            ? serviceInstance().promptReviewStatus(flowId)
+            : serviceInstance().promptReviewStatus(flowId, analysisId)).toMap();
       } catch (RuntimeException e) {
          return error(e);
       }

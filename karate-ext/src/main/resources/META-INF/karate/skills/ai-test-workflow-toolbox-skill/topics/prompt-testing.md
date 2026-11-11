@@ -14,6 +14,22 @@
   Bug 或执行结论。
 - 未在 T 之后或未通过精确 R/T 批准的请求必须停止，不能进入 `PROMPT_TESTING`。
 
+## CLI / JS 发布路径
+
+- R 审批前先执行 `status --prompt-r-scope-file <scope.json>`：返回包含 prompt/version/六项
+  goal/samples 的精确 `requirementsDigest`；随后 `approve --prompt-r-scope-file <scope.json>
+  --expected-digest <digest>` 用同一 scope 创建真实 R 批准。
+- T 审批前执行 `status --prompt-t-scope-file <scope.json> --select-case ...`：返回包含
+  sampleMatrix/provider/model/独立运行次数/预算的精确 `casesDigest`；随后 `approve
+  --prompt-t-scope-file <scope.json> --expected-digest <digest>` 创建真实 T 批准。
+- 受控运行：`test-flow prompt-test <flowId>`；状态：`test-flow prompt-test-status <flowId>`。
+- 人工确认：`test-flow prompt-review <flowId> --analysis-id ... --reviewer ... --comments ...
+  --conclusion ...`；读取：`test-flow prompt-review-status <flowId> [--analysis-id ...]`。
+- JS 对应 `TestFlow.status/approve({promptRequirementScope|promptTestScope})`、
+  `TestFlow.promptTest`、`TestFlow.promptTestStatus`、`TestFlow.promptReview`、
+  `TestFlow.promptReviewStatus`。缺字段、未知字段、未知维度、digest 不匹配都是客户端错误，不创建
+  批准。人工确认写入不可变 sidecar，不修改生成期报告，也不授予任何副作用权限。
+
 ## 停止条件
 
 - 六项测试目标必须全部回答。两项及以上无法回答时，在任何 fresh-context 运行之前停止并给出

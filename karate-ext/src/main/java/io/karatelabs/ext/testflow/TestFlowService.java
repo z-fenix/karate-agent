@@ -253,6 +253,12 @@ public final class TestFlowService {
       return promptReviews.status(flowId);
    }
 
+   /** Explicit prior-report review status, preserving older complete report confirmability. */
+   public PromptReviewStatus promptReviewStatus(String flowId, String analysisId) {
+      validateFlowId(flowId);
+      return promptReviews.status(flowId, analysisId);
+   }
+
    /**
     * Records a digest-bound human review of one persisted analysis report. It does not approve,
     * execute, publish, write a tracker or touch the flow state.

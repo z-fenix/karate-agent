@@ -106,7 +106,8 @@ public final class PromptTestService {
          PromptTestStatus.runIds(pointer));
    }
 
-   public AnalysisReport test(PromptTestRequest request) {      Objects.requireNonNull(request, "request");
+   public AnalysisReport test(PromptTestRequest request) {
+      Objects.requireNonNull(request, "request");
       Workspace workspace;
       try {
          workspace = Workspace.open(projectRoot, request.flowId());
@@ -181,6 +182,7 @@ public final class PromptTestService {
    private List<String> approvalPreflight(String flowId) {
       List<String> blockers = new ArrayList<>();
       ApprovalService approvals = new ApprovalService(projectRoot);
+      Workspace workspace = Workspace.open(projectRoot, flowId);
       ApprovalRecord requirements = null;
       ApprovalRecord cases = null;
       try {
@@ -189,8 +191,16 @@ public final class PromptTestService {
       } catch (RuntimeException e) {
          blockers.add("the current R/T approvals are unreadable");
       }
-      if (requirements != null && !approvals.isCurrent(requirements)) {
-         blockers.add("the current R approval is stale; the definition changed after approval");
+      if (requirements != null) {
+         try {
+            String current = approvals.currentRequirementsDigestReadOnly(workspace);
+            if (!requirements.digest().equals(current)) {
+               blockers.add(
+                  "the current R approval is stale; the definition changed after approval");
+            }
+         } catch (RuntimeException e) {
+            blockers.add("the current R definition cannot be re-verified: " + e.getMessage());
+         }
       }
       if (cases != null && !approvals.isCurrentCasesReadOnly(cases)) {
          blockers.add("the current T approval is stale; cases/audit/policy changed after approval");
@@ -327,7 +337,7 @@ public final class PromptTestService {
             dedupe(issues), List.of("先完善目标、prompt、必需样本与 R/T 批准后重新测试"), null,
             null, null);
          return persistWithoutStateChange(workspace, store, request, savedState, projection,
-            scope, analysisId);
+            scope, analysisId, null);
       }
 
       if (!runner.available()) {
@@ -336,7 +346,7 @@ public final class PromptTestService {
             "controlled independent fresh-context execution is not supported in this environment",
             List.of());
          return persistWithoutStateChange(workspace, store, request, savedState, projection,
-            scope, analysisId);
+            scope, analysisId, null);
       }
 
       String v1Path = writePromptFiles(workspace, request);
@@ -353,7 +363,7 @@ public final class PromptTestService {
             PromptProjection projection = notRunProjection(request, scope, e.getMessage(),
                records);
             return persistWithoutStateChange(workspace, store, request, savedState, projection,
-               scope, analysisId);
+               scope, analysisId, partialMap(records, e.getMessage(), e.kind().name()));
          }
          throw e;
       } catch (RuntimeException e) {
@@ -369,7 +379,8 @@ public final class PromptTestService {
          TestFlowState target = savedState == TestFlowState.STATIC_VERIFYING
             ? TestFlowState.STATIC_VERIFYING : TestFlowState.REPORTING;
          Map<String, Object> data = Map.of(DATA_KEY, pointer(request, report, savedState));
-         store.update(current -> withData(MACHINE.transition(current, target), data));
+         store.update(current -> withStatusData(MACHINE.transition(current, target), data,
+            null));
          return report;
       } catch (RuntimeException e) {
          restoreStateOrFail(store, savedState, e);
@@ -938,10 +949,11 @@ public final class PromptTestService {
                                                      PromptTestRequest request,
                                                      TestFlowState savedState,
                                                      PromptProjection projection,
-                                                     ApprovalScope scope, String analysisId) {
+                                                     ApprovalScope scope, String analysisId,
+                                                     Map<String, Object> partial) {
       AnalysisReport report = persistReport(workspace, request, projection, scope, analysisId);
       Map<String, Object> data = Map.of(DATA_KEY, pointer(request, report, savedState));
-      store.update(current -> withData(current, data));
+      store.update(current -> withStatusData(current, data, partial));
       return report;
    }
 
@@ -1074,21 +1086,28 @@ public final class PromptTestService {
       if (records.isEmpty()) {
          return;
       }
+      Map<String, Object> partial = partialMap(records, cause.getMessage(),
+         cause instanceof FreshContextException typed ? typed.kind().name() : null);
+      try {
+         store.update(current -> withData(current, Map.of(PARTIAL_KEY, partial)));
+      } catch (RuntimeException ignored) {
+         // The original failure remains authoritative; the data pointer is best-effort.
+      }
+   }
+
+   private static Map<String, Object> partialMap(List<PromptRunRecord> records, String failure,
+                                                 String kind) {
       List<String> runIds = new ArrayList<>();
       for (PromptRunRecord record : records) {
          runIds.add(record.runId());
       }
       Map<String, Object> partial = new LinkedHashMap<>();
       partial.put("runIds", runIds);
-      partial.put("failure", redact(cause.getMessage()));
-      if (cause instanceof FreshContextException typed) {
-         partial.put("kind", typed.kind().name());
+      partial.put("failure", redact(failure));
+      if (kind != null) {
+         partial.put("kind", kind);
       }
-      try {
-         store.update(current -> withData(current, Map.of(PARTIAL_KEY, partial)));
-      } catch (RuntimeException ignored) {
-         // The original failure remains authoritative; the data pointer is best-effort.
-      }
+      return partial;
    }
 
    static void restoreStateOrFail(FlowStore store, TestFlowState savedState,
@@ -1284,6 +1303,19 @@ public final class PromptTestService {
 
    private static TestFlowSnapshot withData(TestFlowSnapshot snapshot, Map<String, Object> values) {
       Map<String, Object> data = new LinkedHashMap<>(snapshot.data());
+      data.putAll(values);
+      return snapshot.withData(data);
+   }
+
+   private static TestFlowSnapshot withStatusData(TestFlowSnapshot snapshot,
+                                                   Map<String, Object> values,
+                                                   Map<String, Object> partial) {
+      Map<String, Object> data = new LinkedHashMap<>(snapshot.data());
+      data.remove(PARTIAL_KEY);
+      data.remove(ERROR_KEY);
+      if (partial != null) {
+         data.put(PARTIAL_KEY, partial);
+      }
       data.putAll(values);
       return snapshot.withData(data);
    }
