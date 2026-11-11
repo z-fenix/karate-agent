@@ -257,7 +257,8 @@ public final class ExecutionReportService {
          input.mockModelOracleTechnicalGreen(), BugDraftService.redact(input.bugId()),
          input.evidenceRefs().stream().map(ArtifactRef::path).map(BugDraftService::redact)
             .toList(),
-         redactAll(input.disclosures()), issues);
+         redactAll(input.disclosures()), issues, BugDraftService.redact(input.automationStatus()),
+         BugDraftService.redact(input.technicalValidation()));
    }
 
    private Map<String, Object> sections(ReportRequest request,
@@ -481,9 +482,11 @@ public final class ExecutionReportService {
          String durableClassification = link == null ? ""
             : exactRunClassification(durableClassifications, workspace, caseId, link.runId(),
                approvedIndex.forCase(caseId), link, run, issues);
+         String automationStatus = currentAutomationStatus(workspace, approved, link, run,
+            approvedIndex.forCase(caseId), invalidSources, issues);
          ReportRequest.CaseInput input = caseInput(approved, link, run, bugList,
             eligibility.get(caseId), durableClassification, approvedIndex.forCase(caseId),
-            invalidSources, issues, rejections);
+            invalidSources, issues, rejections, automationStatus);
          caseInputs.add(input);
       }
       ReportRequest.FlowSummary summary = flowSummary(workspace, canonical, caseInputs, links,
@@ -537,14 +540,60 @@ public final class ExecutionReportService {
          List.of(), "", "", false, false, false, "", List.of("canonical.missing"));
    }
 
+   /** Presentation only: current sidecar plus independently authenticated formal and saved-source
+    * proof. Canonical design status is immutable and cannot describe post-approval implementation. */
+   private String currentAutomationStatus(Workspace workspace, CanonicalCase approved, LinkInfo link,
+                                         Map<String, Object> run, ApprovedEvidenceIndex.CaseExpectation expected,
+                                         Set<String> invalidSources, List<String> issues) {
+      String fallback = io.karatelabs.ext.testflow.automation.AutomationManifest.NOT_IMPLEMENTED;
+      if (expected == null || !expected.available() || expected.units().size() != 1
+         || link == null || !link.observed() || link.evidence() == null || !link.issues().isEmpty()
+         || run == null || !Boolean.TRUE.equals(run.get("observed"))
+         || invalidSources.contains(approved.caseId() + "\n" + string(run.get("scriptRef")))) return fallback;
+      // The approved index also supports a static-eligibility-only inventory. In that legacy
+      // shape, absent optional automation status proof is a disclosure, not corrupt formal evidence.
+      if (!Files.exists(workspace.resolve(ApprovedEvidenceIndex.MANIFEST_FILE), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return fallback;
+      try {
+         var document = readObject(workspace.resolve(ApprovedEvidenceIndex.MANIFEST_FILE));
+         if (!ApprovedEvidenceIndex.MANIFEST_SCHEMA.equals(document.get("schema"))
+            || !(document.get("manifests") instanceof List<?> rows)) throw new SecurityException("manifest schema");
+         // Match the approved index's envelope-first scope: unrelated historical entries are not
+         // current-case proof inputs and must not invalidate a selected implementation projection.
+         var matches = rows.stream()
+            .filter(value -> value instanceof Map<?, ?> row && approved.caseId().equals(row.get("caseId")))
+            .map(value -> MAPPER.convertValue(value,
+               io.karatelabs.ext.testflow.automation.AutomationManifest.class)).toList();
+         if (matches.size() != 1) throw new SecurityException("manifest unit binding");
+         var manifest = matches.getFirst();
+         if (!manifest.scriptRef().equals(string(run.get("scriptRef")))
+            || !manifest.sourceDigest().equals(link.evidence().sourceDigest())
+            || !manifest.approvedCaseDigest().equals(expected.approvedCaseDigest())) throw new SecurityException("manifest source/case binding");
+         byte[] bytes = io.karatelabs.ext.testflow.automation.ApprovedAuthoring.read(workspace, manifest.evidenceRef());
+         var authoring = MAPPER.readValue(bytes, RunEvidence.class);
+         if (!RunEvidence.ORIGIN_AUTHORING.equals(authoring.origin())
+            || !manifest.authoringRunIds().contains(authoring.runId())) throw new SecurityException("authoring proof binding");
+         var validator = new io.karatelabs.ext.testflow.execution.TechnicalValidationService();
+         var saved = validator.validateSaved(workspace, approved, manifest, authoring);
+         var formal = validator.validateSaved(workspace, approved, manifest, link.evidence());
+         if (!saved.formalEligible() || !formal.formalEligible()
+            || !saved.status().equals(manifest.technicalValidation())
+            || !formal.status().equals(saved.status())
+            || !manifest.automationStatus().equals(saved.automationStatus())) throw new SecurityException("implementation proof changed");
+         return saved.automationStatus();
+      } catch (RuntimeException invalid) {
+         issues.add("integrity.automation-status.proof:" + approved.caseId());
+         return fallback;
+      }
+   }
+
    private ReportRequest.CaseInput caseInput(CanonicalCase approved, LinkInfo link,
                                              Map<String, Object> run, List<BugDraft> bugs,
                                              String eligibility, String durableClassification,
                                              ApprovedEvidenceIndex.CaseExpectation expectation,
                                              Set<String> invalidSources,
                                              List<String> issues,
-                                             List<ReportRequest.BugRejection> rejections) {
-      String automationStatus = string(approved.metadataMap("automation").get("status"));
+                                             List<ReportRequest.BugRejection> rejections,
+                                             String automationStatus) {
       String technicalValidation = technicalValidation(eligibility, run);
       String scriptRef = run == null ? "" : string(run.get("scriptRef"));
       boolean blocked = StaticEligibility.BLOCKED.equals(eligibility);
@@ -681,6 +730,8 @@ public final class ExecutionReportService {
             classification, reason));
       }
       List<String> disclosures = new ArrayList<>(runIssues);
+      if (io.karatelabs.ext.testflow.automation.AutomationManifest.NOT_IMPLEMENTED.equals(automationStatus))
+         disclosures.add("report.gap.automation-status-proof");
       for (String issue : joined.issues()) {
          disclosures.add(issue);
       }
@@ -834,9 +885,7 @@ public final class ExecutionReportService {
          caseSets.merge(value.approvedCase().caseSet(), 1, Integer::sum);
          // The same selected denominator drives every distribution; candidate or unselected
          // canonical cases cannot inflate the automation counts.
-         automation.merge(
-            string(value.approvedCase().metadataMap("automation").get("status")), 1,
-            Integer::sum);
+         automation.merge(value.automationStatus(), 1, Integer::sum);
       }
       Set<String> recordedRuns = new LinkedHashSet<>();
       for (ReportRequest.CaseInput value : cases) {

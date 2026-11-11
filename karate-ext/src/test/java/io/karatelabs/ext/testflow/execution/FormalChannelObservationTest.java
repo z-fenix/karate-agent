@@ -492,6 +492,10 @@ public class FormalChannelObservationTest {
       tools.jackson.databind.JsonNode report = new tools.jackson.databind.json.JsonMapper()
          .readTree(facts.workspace().resolve("reports/test-report.json"));
       assertEquals(result.integrityIssues().toString(), "PASS", result.testVerdict());
+      assertEquals("absent optional manifest status proof cannot claim verified implementation",
+         "not_implemented", report.get("cases").get(0).get("automationStatus").asText());
+      assertTrue(report.get("cases").get(0).get("disclosures").toString()
+         .contains("report.gap.automation-status-proof"));
       String issues = result.integrityIssues().toString();
       assertFalse(issues, issues.contains("native.karate.artifact.missing"));
       assertFalse(issues, issues.contains("integrity.run-config"));

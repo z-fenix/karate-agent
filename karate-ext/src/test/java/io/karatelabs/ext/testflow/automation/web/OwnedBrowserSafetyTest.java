@@ -56,6 +56,23 @@ public class OwnedBrowserSafetyTest {
       assertTrue(Files.exists(scratch.resolve("retain")));
    }
 
+   @Test public void internalSymlinkedRunsIsRefusedBeforeCreatingOwnedScratch() throws Exception {
+      var root = temp.newFolder().toPath();
+      var internal = Files.createDirectory(root.resolve("retained"));
+      Files.writeString(internal.resolve("unrelated.txt"), "retain");
+      Files.createSymbolicLink(root.resolve("runs"), internal);
+      var provider = WebDriverSessionProvider.robot();
+      WebDriverSession[] opened = {null};
+      try {
+         assertThrows(SecurityException.class, () -> opened[0] = provider.open(root, "internal-link"));
+      } finally {
+         if (opened[0] != null) provider.close(root, "internal-link", opened[0]);
+      }
+      assertEquals("retain", Files.readString(internal.resolve("unrelated.txt")));
+      assertFalse(Files.exists(internal.resolve("web-authoring-browser-internal-link")));
+      assertEquals(0, io.karatelabs.ext.robot.RobotFactory.getActiveCount());
+   }
+
    @Test public void ownedProcessCanEscalateAfterGracefulCloseAndWaitForActualExit() throws Exception {
       var process = io.karatelabs.process.ProcessHandle.start(io.karatelabs.process.ProcessBuilder.create().args(java.util.List.of(
          Path.of(System.getProperty("java.home"), "bin/java").toString(), "-cp", System.getProperty("java.class.path"),

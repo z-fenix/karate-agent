@@ -186,6 +186,55 @@ public class PostApprovalCoordinatorTest {
       } finally { server.stop(0); }
    }
 
+   @Test public void reportStatusUsesExactCurrentProofAndRejectsStaleOrMissingSidecars() throws Exception {
+      var requests = new AtomicInteger();
+      var server = RepairProductionFixtures.server(requests, RepairProductionFixtures.greenBody()); server.start();
+      try {
+         var root = temp.newFolder().toPath();
+         var fixture = ApiFixtures.installAuthoringWorkspace(root,
+            RepairProductionFixtures.restCaseFor(RepairProductionFixtures.target(server)), policy());
+         var service = new TestFlowService(root);
+         for (int i = 0; i < 6; i++) service.resume(ApiFixtures.FLOW_ID);
+         var workspace = fixture.workspace();
+         var reports = new io.karatelabs.ext.testflow.report.ExecutionReportService();
+         assertEquals("verified", reports.load(workspace, null).cases().stream()
+            .filter(value -> value.approvedCase().caseId().equals("USR-001")).findFirst().orElseThrow().automationStatus());
+         byte[] canonical = Files.readAllBytes(workspace.resolve("design/canonical-cases.json"));
+         var source = workspace.resolve("automation/features/USR-001.feature");
+         byte[] sourceBytes = Files.readAllBytes(source);
+         var manifestPath = workspace.resolve("automation/manifest.json");
+         byte[] manifestBytes = Files.readAllBytes(manifestPath);
+         var manifest = manifests(workspace).stream().filter(value -> value.caseId().equals("USR-001")).findFirst().orElseThrow();
+         var withHistoricalRow = new java.util.LinkedHashMap<>(ApprovedAuthoring.map(Json.parseStrict(Files.readString(manifestPath))));
+         var rows = new java.util.ArrayList<Object>((java.util.List<?>) withHistoricalRow.get("manifests"));
+         rows.add(Map.of("caseId", "UNSELECTED-HISTORY", "authoringRunIds", 42));
+         withHistoricalRow.put("manifests", rows);
+         Files.writeString(manifestPath, Json.stringifyStrict(withHistoricalRow));
+         assertEquals("unselected malformed history cannot change the selected projection", "verified", reports.load(workspace, null).cases().stream()
+            .filter(value -> value.approvedCase().caseId().equals("USR-001")).findFirst().orElseThrow().automationStatus());
+         Files.write(manifestPath, manifestBytes);
+         var proof = workspace.resolve(manifest.evidenceRef());
+         byte[] proofBytes = Files.readAllBytes(proof);
+         for (String variant : java.util.List.of("source", "case", "missing-proof", "unbound-proof", "unbound-run")) {
+            Files.write(source, sourceBytes); Files.write(manifestPath, manifestBytes); Files.write(proof, proofBytes);
+            switch (variant) {
+               case "source" -> Files.writeString(source, Files.readString(source) + "# changed source\n");
+               case "case" -> Files.writeString(manifestPath, Files.readString(manifestPath).replace(manifest.approvedCaseDigest(), "0".repeat(64)));
+               case "missing-proof" -> Files.delete(proof);
+               case "unbound-proof" -> Files.writeString(proof, Files.readString(proof).replace(manifest.sourceDigest(), "0".repeat(64)));
+               case "unbound-run" -> Files.writeString(proof, Files.readString(proof).replace(manifest.authoringRunIds().getFirst(), "unbound-authoring-run"));
+            }
+            var loaded = reports.load(workspace, null);
+            assertEquals(variant, "not_implemented", loaded.cases().stream()
+               .filter(value -> value.approvedCase().caseId().equals("USR-001")).findFirst().orElseThrow().automationStatus());
+            assertFalse(variant, loaded.integrityIssues().isEmpty());
+         }
+         Files.write(source, sourceBytes); Files.write(manifestPath, manifestBytes); Files.write(proof, proofBytes);
+         assertArrayEquals(canonical, Files.readAllBytes(workspace.resolve("design/canonical-cases.json")));
+         assertEquals("read-only status projections cannot execute", 2, requests.get());
+      } finally { server.stop(0); }
+   }
+
    private static final class SimulatedCrash extends Error { }
 
    @Test public void interruptedFormalWithoutOwnedCompletionMustBlock() throws Exception {

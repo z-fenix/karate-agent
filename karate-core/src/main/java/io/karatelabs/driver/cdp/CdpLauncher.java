@@ -61,15 +61,39 @@ public class CdpLauncher {
          List<String> args = buildArgs(executable, port, options);
          logger.debug("launching chrome: {}", args);
          ProcessHandle process = ProcessHandle.start(ProcessBuilder.create().args(args).logToContext(false).build());
-         CdpLauncher launcher = new CdpLauncher(process, host, port);
-         launcher.webSocketUrl = launcher.waitForWebSocketUrl(timeout);
+         return start(process, host, port, timeout, launcher -> launcher.waitForWebSocketUrl(timeout));
+      }
+   }
+
+   // Trusted Java launch-owner seam; not a stage capability or mutable global hook.
+   static CdpLauncher start(ProcessHandle process, String host, int port, int timeout,
+                            java.util.function.Function<CdpLauncher, String> discovery) {
+      CdpLauncher launcher = new CdpLauncher(process, host, port);
+      try {
+         launcher.webSocketUrl = discovery.apply(launcher);
          if (launcher.webSocketUrl == null) {
-            launcher.close();
             throw new RuntimeException("chrome failed to start or no page targets available within timeout (" + timeout + "ms)");
-         } else {
-            logger.info("chrome started on port {} with WebSocket: {}", port, launcher.webSocketUrl);
-            return launcher;
          }
+         logger.info("chrome started on port {} with WebSocket: {}", port, launcher.webSocketUrl);
+         return launcher;
+      } catch (RuntimeException | Error failure) {
+         try { launcher.closeAndWait(); }
+         catch (RuntimeException | Error cleanupFailure) { throw new StartupCleanupException(failure, cleanupFailure); }
+         throw failure;
+      }
+   }
+
+   public static class CleanupIncompleteException extends IllegalStateException {
+      private CleanupIncompleteException(Throwable cause) {
+         super("owned chrome process exit unconfirmed; scratch must be retained", cause);
+      }
+   }
+
+   /** Startup failed and even bounded cleanup could not confirm exit. ACTIVE retains the owner. */
+   public static final class StartupCleanupException extends CleanupIncompleteException {
+      private StartupCleanupException(Throwable original, Throwable cleanup) {
+         super(original);
+         addSuppressed(cleanup);
       }
    }
 
@@ -269,20 +293,27 @@ public class CdpLauncher {
    }
 
    public void closeAndWait() {
-      if (this.closed.compareAndSet(false, true)) {
-         ACTIVE.remove(this);
-         if (this.process != null) {
-            logger.debug("closing chrome process and waiting");
-            this.process.close();
-
-            try {
-               this.process.waitSync(5000L);
-            } catch (Exception var2) {
-               logger.warn("timeout waiting for chrome to close, forcing");
-               this.process.close(true);
+      // A close request is not an exit receipt. Retain this exact owner until actual settlement,
+      // including callers that already requested close and startup paths that never returned it.
+      this.closed.set(true);
+      ACTIVE.add(this);
+      if (this.process != null) {
+         logger.debug("closing chrome process and waiting");
+         this.process.close();
+         try {
+            this.process.waitSync(5000L);
+         } catch (RuntimeException gracefulFailure) {
+            logger.warn("timeout waiting for chrome to close, forcing");
+            this.process.close(true);
+            try { this.process.waitSync(5000L); }
+            catch (RuntimeException forcedFailure) {
+               forcedFailure.addSuppressed(gracefulFailure);
+               throw new CleanupIncompleteException(forcedFailure);
             }
          }
+         if (this.process.isAlive()) throw new CleanupIncompleteException(null);
       }
+      ACTIVE.remove(this);
    }
 
    public boolean isClosed() {

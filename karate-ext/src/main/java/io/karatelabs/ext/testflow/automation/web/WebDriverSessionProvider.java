@@ -63,7 +63,9 @@ public interface WebDriverSessionProvider {
             try {
                Path root = projectRoot.toRealPath();
                Files.createDirectories(directory.getParent());
-               if (!directory.getParent().toRealPath().startsWith(root)
+               Path parent = directory.getParent();
+               if (Files.isSymbolicLink(parent) || !parent.toRealPath().equals(parent.toAbsolutePath().normalize())
+                  || !parent.toRealPath().startsWith(root)
                   || Files.exists(directory) || Files.isSymbolicLink(directory)) {
                   throw new SecurityException("owned browser scratch must be fresh and confined");
                }
@@ -77,20 +79,21 @@ public interface WebDriverSessionProvider {
                owned.put(session, directory);
                return session;
             } catch (RuntimeException | Error failure) {
-               deleteOwnedScratch(directory);
+               if (!(failure instanceof io.karatelabs.driver.cdp.CdpLauncher.CleanupIncompleteException)) {
+                  try { deleteOwnedScratch(directory); }
+                  catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+               }
                throw failure;
             }
          }
 
          @Override
          public void close(Path projectRoot, String batchId, WebDriverSession session) {
-            Path directory = owned.remove(session);
+            Path directory = owned.get(session);
             if (directory == null) return; // A path/batch name alone never establishes ownership.
-            try {
-               session.close();
-            } finally {
-               deleteOwnedScratch(directory);
-            }
+            session.close(); // Failure retains ownership/profile; a requested stop is not exit proof.
+            deleteOwnedScratch(directory);
+            owned.remove(session);
          }
       };
    }
@@ -113,13 +116,16 @@ public interface WebDriverSessionProvider {
          || !"runs".equals(directory.getParent().getFileName().toString())) {
          return;
       }
-      if (!Files.isDirectory(directory, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-         || Files.isSymbolicLink(directory.getParent())) {
-         return;
+      if (Files.isSymbolicLink(directory) || Files.isSymbolicLink(directory.getParent())) {
+         throw new SecurityException("owned browser scratch path became symbolic; cleanup refused");
       }
+      if (!Files.isDirectory(directory, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
       try {
-         if (!directory.getParent().toRealPath().equals(directory.getParent().toAbsolutePath().normalize())) return;
-      } catch (IOException unavailable) { return; }
+         if (!directory.getParent().toRealPath().equals(directory.getParent().toAbsolutePath().normalize()))
+            throw new SecurityException("owned browser scratch parent became noncanonical; cleanup refused");
+      } catch (IOException unavailable) {
+         throw new IllegalStateException("owned browser scratch parent unavailable during cleanup", unavailable);
+      }
       // Chrome's short-lived owned helpers may finish flushing just after its parent exits.
       // Re-enumerate only this captured directory for at most three seconds, without following links.
       for (int attempt = 0; attempt < 30; attempt++) {

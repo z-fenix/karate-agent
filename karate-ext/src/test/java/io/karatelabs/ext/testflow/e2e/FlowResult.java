@@ -29,6 +29,14 @@ record FlowResult(TestFlowState state, Workspace workspace, List<String> sutRequ
       var report = reports.build(reports.load(workspace, null));
       assertEquals(List.of(), report.integrityIssues());
       assertEquals("FAIL", report.testVerdict());
+      var exported = FlowProbe.read(workspace.resolve("reports/test-report.json"));
+      var sections = (Map<?, ?>) exported.get("sections");
+      var distribution = (Map<?, ?>) sections.get("3-distribution");
+      assertEquals(Map.of("verified", 3, "implemented", 1), distribution.get("automationDistribution"));
+      for (var value : (List<?>) exported.get("cases")) {
+         var row = (Map<?, ?>) value;
+         assertEquals(row.get("caseId").equals("API-RED") ? "implemented" : "verified", row.get("automationStatus"));
+      }
       assertEquals(4, report.uniqueApprovedCaseCount());
       assertEquals(4, report.executedUniqueCaseCount());
       assertEquals(3, report.passedCount());

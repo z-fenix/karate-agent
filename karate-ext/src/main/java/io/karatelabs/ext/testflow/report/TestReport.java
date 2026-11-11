@@ -213,8 +213,22 @@ public record TestReport(
       String bugId,
       List<String> evidenceRefs,
       List<String> disclosures,
-      List<String> issues
+      List<String> issues,
+      String automationStatus,
+      String technicalValidation
    ) {
+
+      public CaseReport(String caseId, String title, String module, String priority,
+                        String executionResult, String rawStatus, String runType, String runId,
+                        String evidenceQualifier, String failureClassification, boolean diagnosisRequired,
+                        String sourceDigest, String scriptRef, List<String> scenarioIds, List<String> assertionIds,
+                        boolean blocked, boolean unimplemented, boolean mockModelOracleTechnicalGreen,
+                        String bugId, List<String> evidenceRefs, List<String> disclosures, List<String> issues) {
+         this(caseId, title, module, priority, executionResult, rawStatus, runType, runId,
+            evidenceQualifier, failureClassification, diagnosisRequired, sourceDigest, scriptRef,
+            scenarioIds, assertionIds, blocked, unimplemented, mockModelOracleTechnicalGreen,
+            bugId, evidenceRefs, disclosures, issues, "", "");
+      }
 
       public CaseReport {
          caseId = Objects.requireNonNull(caseId, "caseId");
@@ -234,6 +248,8 @@ public record TestReport(
          bugId = text(bugId);
          evidenceRefs = List.copyOf(evidenceRefs == null ? List.of() : evidenceRefs);
          disclosures = List.copyOf(disclosures == null ? List.of() : disclosures);
+         automationStatus = text(automationStatus);
+         technicalValidation = text(technicalValidation);
          issues = List.copyOf(issues == null ? List.of() : issues);
       }
 
@@ -243,6 +259,8 @@ public record TestReport(
          value.put("title", title);
          value.put("module", module);
          value.put("priority", priority);
+         value.put("automationStatus", automationStatus);
+         value.put("technicalValidation", technicalValidation);
          value.put("executionResult", executionResult);
          value.put("rawStatus", rawStatus);
          value.put("runType", runType);

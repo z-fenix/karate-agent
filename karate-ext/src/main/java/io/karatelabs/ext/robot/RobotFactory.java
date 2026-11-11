@@ -256,7 +256,12 @@ public class RobotFactory implements SimpleObject {
          return bot;
       } catch (RuntimeException | Error failure) {
          try { if (driver != null) driver.quit(); }
-         finally { launcher.closeAndWait(); }
+         catch (RuntimeException | Error driverFailure) { failure.addSuppressed(driverFailure); }
+         try { launcher.closeAndWait(); }
+         catch (CdpLauncher.CleanupIncompleteException unsettled) {
+            unsettled.addSuppressed(failure);
+            throw unsettled;
+         }
          throw failure;
       }
    }
