@@ -5,6 +5,11 @@ import io.karatelabs.ext.agent.llm.LlmProvider;
 import io.karatelabs.ext.max.jsapi.TestFlow;
 import io.karatelabs.ext.testflow.StartRequest;
 import io.karatelabs.ext.testflow.TestFlowService;
+import io.karatelabs.ext.testflow.analysis.AnalysisKind;
+import io.karatelabs.ext.testflow.analysis.AnalysisRequest;
+import io.karatelabs.ext.testflow.analysis.AnalysisResult;
+import io.karatelabs.ext.testflow.analysis.ReviewRecord;
+import io.karatelabs.ext.testflow.analysis.ReviewRequest;
 import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalRequest;
@@ -37,17 +42,18 @@ import picocli.CommandLine.Parameters;
  * {@code karate test-flow} — the shared CLI control surface for the built-in QA test flow.
  *
  * <p>The command exposes only the implemented operations ({@code start}, {@code status},
- * {@code resolve}, {@code approve}, {@code resume}, {@code revise} and {@code export}) over the
- * same {@link TestFlowService} the JavaScript namespace uses. Approval binds explicit external
- * values into the approval service; nothing is inferred from model or document text. Export
- * re-reads saved evidence and never reruns a test or adds an approval. Later plans add
- * {@code review} and {@code analyze}.</p>
+ * {@code resolve}, {@code approve}, {@code resume}, {@code revise}, {@code export},
+ * {@code analyze} and {@code review}) over the same {@link TestFlowService} the JavaScript
+ * namespace uses. Approval binds explicit external values into the approval service; nothing is
+ * inferred from model or document text. Export re-reads saved evidence and never reruns a test or
+ * adds an approval. Analyze runs one analysis-only workflow without a model/network/SQL/tracker
+ * action; review is digest-bound and grants no side-effect permission.</p>
  */
 @Command(
    name = "test-flow",
    mixinStandardHelpOptions = true,
    description = {"Drive the built-in end-to-end QA test flow: "
-      + "start|status|resolve|approve|revise|resume|export"}
+      + "start|status|resolve|approve|revise|resume|export|analyze|review"}
 )
 public class TestFlowCommand implements Callable<Integer> {
 
@@ -60,7 +66,8 @@ public class TestFlowCommand implements Callable<Integer> {
    @Parameters(
       index = "0",
       arity = "1",
-      description = {"operation: start, status, resolve, approve, revise, resume or export"}
+      description = {"operation: start, status, resolve, approve, revise, resume, export, "
+         + "analyze or review"}
    )
    String operation;
 
@@ -169,6 +176,32 @@ public class TestFlowCommand implements Callable<Integer> {
       description = {"Report output directory inside the flow workspace (default: reports)"})
    String outputDir;
 
+   @Option(names = {"--workflow-kind"},
+      description = {"analyze: regression, log, bug, sql, prompt or linkage"})
+   String workflowKind;
+
+   @Option(names = {"--trigger-origin"},
+      description = {"analyze: formal_run or user_supplied"})
+   String triggerOrigin;
+
+   @Option(names = {"--formal-failure-ref"},
+      description = {"analyze: <sourceFlowId>:failures/<file>.json for a formal_run analysis"})
+   String formalFailureRef;
+
+   @Option(names = {"--input-file"},
+      description = {"analyze: path to a JSON object of explicit runtime inputs"})
+   String analysisInputFile;
+
+   @Option(names = {"--analysis-id"}, description = {"review: persisted analysis id"})
+   String analysisId;
+
+   @Option(names = {"--reviewer"}, description = {"review: external human reviewer reference"})
+   String reviewer;
+
+   @Option(names = {"--expected-report-digest"},
+      description = {"review: the exact report digest the human reviewed"})
+   String expectedReportDigest;
+
    @Option(names = {"--reason"}, description = {"Human reason for an authorized revision"})
    String reason;
 
@@ -221,8 +254,11 @@ public class TestFlowCommand implements Callable<Integer> {
             case "revise" -> revise(service);
             case "resume" -> resume(service);
             case "export" -> export(service);
+            case "analyze" -> analyze(service);
+            case "review" -> review(service);
             default -> usage("unknown test-flow operation '" + operation
-               + "'; expected start, status, resolve, approve, revise, resume or export");
+               + "'; expected start, status, resolve, approve, revise, resume, export, analyze "
+               + "or review");
          };
       } catch (ApprovalRequiredException e) {
          return failure(EXIT_APPROVAL_REQUIRED, 409, "APPROVAL_REQUIRED", e);
@@ -346,6 +382,58 @@ public class TestFlowCommand implements Callable<Integer> {
          case "FAIL" -> EXIT_ERROR;
          default -> EXIT_BLOCKED;
       };
+   }
+
+   private int analyze(TestFlowService service) {
+      AnalysisRequest request = new AnalysisRequest(blankToNull(flowId),
+         AnalysisKind.fromWire(required("workflowKind", workflowKind)),
+         analysisInputs(), required("triggerOrigin", triggerOrigin),
+         blankToNull(formalFailureRef));
+      AnalysisResult result = service.analyze(request);
+      Map<String, Object> value = new LinkedHashMap<>();
+      value.put("flowId", result.flowId());
+      value.put("analysisId", result.report().analysisId());
+      value.put("workflow", result.report().envelope().workflow().wireName());
+      value.put("workflowVersion", result.report().envelope().workflowVersion());
+      value.put("triggerOrigin", result.report().envelope().triggerOrigin());
+      value.put("reviewStatus", result.report().envelope().reviewStatus());
+      value.put("reportDigest", result.report().reportDigest());
+      value.put("jsonPath", result.report().jsonPath());
+      value.put("markdownPath", result.report().markdownPath());
+      value.put("linkageStatus", result.report().linkageStatus());
+      value.put("envelope", result.report().envelope().toMap());
+      value.put("businessTestVerdict", result.businessTestVerdict());
+      print(value);
+      return EXIT_OK;
+   }
+
+   private int review(TestFlowService service) {
+      ReviewRecord record = service.review(new ReviewRequest(
+         required("analysisId", analysisId), required("reviewer", reviewer),
+         required("expectedReportDigest", expectedReportDigest)));
+      Map<String, Object> value = new LinkedHashMap<>();
+      value.put("analysisId", record.analysisId());
+      value.put("reportDigest", record.reportDigest());
+      value.put("reviewStatus", record.reviewStatus());
+      value.put("reviewerRef", record.reviewerRef());
+      value.put("reviewedAt", record.reviewedAt());
+      value.put("permissions", record.permissions().toMap());
+      print(value);
+      return EXIT_OK;
+   }
+
+   private Map<String, Object> analysisInputs() {
+      if (analysisInputFile == null || analysisInputFile.isBlank()) {
+         return Map.of();
+      }
+      try {
+         Object parsed = Json.parseStrict(Files.readString(Path.of(analysisInputFile),
+            StandardCharsets.UTF_8));
+         return asMap(parsed);
+      } catch (IOException e) {
+         throw new UncheckedIOException("cannot read analysis input file: " + analysisInputFile,
+            e);
+      }
    }
 
    private int emit(TestFlowService.Status status) {

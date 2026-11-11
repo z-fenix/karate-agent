@@ -4,6 +4,12 @@ import io.karatelabs.common.Json;
 import io.karatelabs.ext.agent.runtime.AgentExtension;
 import io.karatelabs.ext.common.MaxPaths;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.analysis.AnalysisRequest;
+import io.karatelabs.ext.testflow.analysis.AnalysisResult;
+import io.karatelabs.ext.testflow.analysis.AnalysisReviewService;
+import io.karatelabs.ext.testflow.analysis.AuxiliaryAnalysisService;
+import io.karatelabs.ext.testflow.analysis.ReviewRecord;
+import io.karatelabs.ext.testflow.analysis.ReviewRequest;
 import io.karatelabs.ext.testflow.clarification.ClarificationReport;
 import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
 import io.karatelabs.ext.testflow.clarification.ResolutionService;
@@ -90,6 +96,8 @@ public final class TestFlowService {
    private final Path projectRoot;
    private final TestFlowStageExecutor stageExecutor;
    private final ApprovalService approvals;
+   private final AuxiliaryAnalysisService analysisService;
+   private final AnalysisReviewService analysisReviews;
    private final io.karatelabs.ext.testflow.automation.web.WebAuthoringService webAuthoring;
 
    public TestFlowService(Path projectRoot) {
@@ -115,6 +123,8 @@ public final class TestFlowService {
       this.projectRoot = absolute;
       this.stageExecutor = Objects.requireNonNull(stageExecutor, "stageExecutor");
       this.approvals = new ApprovalService(projectRoot);
+      this.analysisService = new AuxiliaryAnalysisService(projectRoot);
+      this.analysisReviews = new AnalysisReviewService(projectRoot);
       this.webAuthoring = sessions == null
          ? new io.karatelabs.ext.testflow.automation.web.WebAuthoringService(absolute)
          : new io.karatelabs.ext.testflow.automation.web.WebAuthoringService(absolute, sessions);
@@ -161,6 +171,29 @@ public final class TestFlowService {
 
    public ExportResult export(String flowId) throws ApprovalRequiredException {
       return export(flowId, null);
+   }
+
+   /**
+    * Runs one isolated auxiliary analysis workflow. It creates/continues an analysis-only flow,
+    * never a main flow, and performs no automation, SQL, tracker, network or implicit model
+    * action. The report carries no approval, run association or business verdict unless a real
+    * main-flow formal failure was bound explicitly.
+    */
+   public AnalysisResult analyze(AnalysisRequest request) {
+      return analysisService.analyze(request);
+   }
+
+   /**
+    * Records a digest-bound human review of one persisted analysis report. It does not approve,
+    * execute, publish, write a tracker or touch the flow state.
+    */
+   public ReviewRecord review(ReviewRequest request) {
+      return analysisReviews.review(request);
+   }
+
+   /** Read-only review status, recomputed against the current report digest. */
+   public ReviewRecord reviewStatus(String analysisId) {
+      return analysisReviews.status(analysisId);
    }
 
    /**

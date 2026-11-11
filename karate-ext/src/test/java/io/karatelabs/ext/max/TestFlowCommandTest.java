@@ -30,6 +30,7 @@ import org.junit.rules.TemporaryFolder;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -394,6 +395,50 @@ public class TestFlowCommandTest {
       assertFalse(text.contains("supersecretvalue"));
       assertTrue(text.contains("‹masked›"));
       assertEquals("BAD_REQUEST", json(err).get("code"));
+   }
+
+   @Test
+   public void analyzeAndReviewReturnTheCommonEnvelopeWithoutStageBindings() throws Exception {
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "analyze";
+      command.flowId = "analysis-cli";
+      command.workflowKind = "log";
+      command.triggerOrigin = "user_supplied";
+      command.analysisInputFile = writeAnalysisInput();
+
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      Map<String, Object> analyzed = json(out);
+      assertEquals("analysis-cli", analyzed.get("flowId"));
+      assertEquals("log", analyzed.get("workflow"));
+      assertNull(analyzed.get("businessTestVerdict"));
+      String analysisId = (String) analyzed.get("analysisId");
+      String digest = (String) analyzed.get("reportDigest");
+      assertNotNull(analysisId);
+      assertNotNull(digest);
+
+      clear();
+      command.operation = "review";
+      command.analysisId = analysisId;
+      command.reviewer = "reviewer-1";
+      command.expectedReportDigest = digest;
+
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      Map<String, Object> review = json(out);
+      assertEquals("reviewed", review.get("reviewStatus"));
+      assertEquals(analysisId, review.get("analysisId"));
+      assertEquals(false, ((Map<?, ?>) review.get("permissions")).get("canPublish"));
+   }
+
+   private String writeAnalysisInput() throws Exception {
+      Path input = root.resolve("analysis-input.json");
+      Files.writeString(input, Json.of(Map.of(
+         "workflowVersion", "1.0",
+         "environment", "staging",
+         "version", "2.1.0",
+         "verificationStatus", "insufficient_evidence",
+         "evidenceRefs", List.of(),
+         "libraryMatches", List.of())).toStringPretty(), StandardCharsets.UTF_8);
+      return input.toString();
    }
 
    private TestFlowCommand command(TestFlowService service) {

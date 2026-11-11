@@ -8,6 +8,11 @@ import io.karatelabs.ext.common.jsapi.JsApi;
 import io.karatelabs.ext.common.jsapi.JsDispatch;
 import io.karatelabs.ext.testflow.StartRequest;
 import io.karatelabs.ext.testflow.TestFlowService;
+import io.karatelabs.ext.testflow.analysis.AnalysisKind;
+import io.karatelabs.ext.testflow.analysis.AnalysisRequest;
+import io.karatelabs.ext.testflow.analysis.AnalysisResult;
+import io.karatelabs.ext.testflow.analysis.ReviewRecord;
+import io.karatelabs.ext.testflow.analysis.ReviewRequest;
 import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalRequest;
@@ -35,14 +40,13 @@ import java.util.regex.Pattern;
  * External JavaScript control surface for the built-in end-to-end QA test flow.
  *
  * <p>This namespace exposes only the implemented verbs ({@code start}, {@code status},
- * {@code resolve}, {@code approve}, {@code revise}, {@code resume} and {@code export}) over the
- * same {@link TestFlowService} the CLI uses. Export re-reads saved evidence and never reruns a
- * test or adds an approval. It is a control surface, not a stage capability: a restricted stage
- * run has no binding for it. Human approval requires an explicit external actor, origin and
- * expected digest; document or model text can never supply or imply an approval.</p>
- *
- * <p>Later plans add {@code review} and {@code analyze}. Those verbs are deliberately absent here
- * rather than returning fake success.</p>
+ * {@code resolve}, {@code approve}, {@code revise}, {@code resume}, {@code export},
+ * {@code analyze} and {@code review}) over the same {@link TestFlowService} the CLI uses. Export
+ * re-reads saved evidence and never reruns a test or adds an approval. Analyze runs one isolated
+ * analysis-only workflow without a model, network, SQL or tracker action; review is digest-bound
+ * and grants no side-effect permission. It is a control surface, not a stage capability: a
+ * restricted stage run has no binding for it. Human approval requires an explicit external actor,
+ * origin and expected digest; document or model text can never supply or imply an approval.</p>
  */
 public final class TestFlow extends JsDispatch {
 
@@ -64,6 +68,8 @@ public final class TestFlow extends JsDispatch {
       fn("revise", (JavaInvokable) args -> revise(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("resume", (JavaInvokable) args -> resume(JsApi.str(args, 0)));
       fn("export", (JavaInvokable) args -> export(JsApi.str(args, 0), JsApi.arg(args, 1)));
+      fn("analyze", (JavaInvokable) args -> analyze(JsApi.arg(args, 0)));
+      fn("review", (JavaInvokable) args -> review(JsApi.arg(args, 0)));
    }
 
    /**
@@ -81,6 +87,8 @@ public final class TestFlow extends JsDispatch {
       fn("revise", (JavaInvokable) args -> revise(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("resume", (JavaInvokable) args -> resume(JsApi.str(args, 0)));
       fn("export", (JavaInvokable) args -> export(JsApi.str(args, 0), JsApi.arg(args, 1)));
+      fn("analyze", (JavaInvokable) args -> analyze(JsApi.arg(args, 0)));
+      fn("review", (JavaInvokable) args -> review(JsApi.arg(args, 0)));
    }
 
    private TestFlowService serviceInstance() {
@@ -297,6 +305,66 @@ public final class TestFlow extends JsDispatch {
          return value;
       } catch (ApprovalRequiredException e) {
          return error(409, "APPROVAL_REQUIRED", e);
+      } catch (RuntimeException e) {
+         return error(e);
+      }
+   }
+
+   private Map<String, Object> analyze(Object options) {
+      Map<String, Object> values = map(options);
+      if (values == null) {
+         return missing("TestFlow.analyze({flowId?, workflowKind, triggerOrigin, inputs?, "
+            + "formalFailureRef?}) needs an explicit analysis object; a formal_run analysis "
+            + "must name a real persisted main-flow formal failure");
+      }
+      try {
+         Map<String, Object> inputs = values.get("inputs") == null
+            ? Map.of() : map(values.get("inputs"));
+         if (inputs == null) {
+            throw new IllegalArgumentException("inputs must be an object");
+         }
+         AnalysisRequest request = new AnalysisRequest(string(values, "flowId"),
+            AnalysisKind.fromWire(require(values, "workflowKind")),
+            inputs,
+            require(values, "triggerOrigin"), string(values, "formalFailureRef"));
+         AnalysisResult result = serviceInstance().analyze(request);
+         Map<String, Object> value = new LinkedHashMap<>();
+         value.put("flowId", result.flowId());
+         value.put("analysisId", result.report().analysisId());
+         value.put("workflow", result.report().envelope().workflow().wireName());
+         value.put("workflowVersion", result.report().envelope().workflowVersion());
+         value.put("triggerOrigin", result.report().envelope().triggerOrigin());
+         value.put("reviewStatus", result.report().envelope().reviewStatus());
+         value.put("reportDigest", result.report().reportDigest());
+         value.put("jsonPath", result.report().jsonPath());
+         value.put("markdownPath", result.report().markdownPath());
+         value.put("linkageStatus", result.report().linkageStatus());
+         value.put("envelope", result.report().envelope().toMap());
+         value.put("businessTestVerdict", result.businessTestVerdict());
+         return value;
+      } catch (RuntimeException e) {
+         return error(e);
+      }
+   }
+
+   private Map<String, Object> review(Object options) {
+      Map<String, Object> values = map(options);
+      if (values == null) {
+         return missing("TestFlow.review({analysisId, reviewerRef, expectedReportDigest}) needs an "
+            + "explicit digest-bound human review object");
+      }
+      try {
+         ReviewRecord record = serviceInstance().review(new ReviewRequest(
+            require(values, "analysisId"), require(values, "reviewerRef"),
+            require(values, "expectedReportDigest")));
+         Map<String, Object> value = new LinkedHashMap<>();
+         value.put("analysisId", record.analysisId());
+         value.put("reportDigest", record.reportDigest());
+         value.put("reviewStatus", record.reviewStatus());
+         value.put("reviewerRef", record.reviewerRef());
+         value.put("reviewedAt", record.reviewedAt());
+         value.put("permissions", record.permissions().toMap());
+         return value;
       } catch (RuntimeException e) {
          return error(e);
       }

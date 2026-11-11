@@ -85,12 +85,11 @@ public class TestFlowTest {
       assertEquals(service.status("flow-1").requirementsDigest(),
          result.get("requirementsDigest"));
       assertEquals("the JSAPI must expose exactly the implemented verbs",
-         Set.of("start", "status", "resolve", "approve", "revise", "resume", "export"),
+         Set.of("start", "status", "resolve", "approve", "revise", "resume", "export",
+            "analyze", "review"),
          new LinkedHashSet<>(api.jsKeys()));
-      for (String later : List.of("review", "analyze")) {
-         assertNull("later verb must be absent rather than a fake success: " + later,
-            api.jsGet(later));
-      }
+      assertNotNull(api.jsGet("analyze"));
+      assertNotNull(api.jsGet("review"));
 
       // A real restricted stage run never exposes the external control namespace.
       Path stageRoot = temp.newFolder("bindings").toPath();
@@ -123,6 +122,42 @@ public class TestFlowTest {
          }
       }
       assertTrue(client.allText().contains("TestFlow is not defined"));
+   }
+
+   @Test
+   public void analyzeAndReviewUseTheSameServiceWithoutStageBindings() throws Exception {
+      Path root = temp.newFolder("analysis").toPath();
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+
+      JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
+      Map<String, Object> analyzed = asMap(analyze.call(null, Map.of(
+         "flowId", "analysis-api",
+         "workflowKind", "log",
+         "triggerOrigin", "user_supplied",
+         "inputs", Map.of(
+            "workflowVersion", "1.0",
+            "environment", "staging",
+            "version", "2.1.0",
+            "verificationStatus", "insufficient_evidence",
+            "evidenceRefs", List.of(),
+            "libraryMatches", List.of()))));
+      assertEquals("analysis-api", analyzed.get("flowId"));
+      assertEquals("log", analyzed.get("workflow"));
+      assertNull(analyzed.get("businessTestVerdict"));
+      String analysisId = (String) analyzed.get("analysisId");
+      assertNotNull(analysisId);
+      assertNotNull(analyzed.get("reportDigest"));
+
+      JavaCallable review = (JavaCallable) api.jsGet("review");
+      Map<String, Object> reviewed = asMap(review.call(null, Map.of(
+         "analysisId", analysisId,
+         "reviewerRef", "reviewer-1",
+         "expectedReportDigest", analyzed.get("reportDigest"))));
+      assertEquals("reviewed", reviewed.get("reviewStatus"));
+      assertEquals(analysisId, reviewed.get("analysisId"));
+      Map<?, ?> permissions = (Map<?, ?>) reviewed.get("permissions");
+      assertEquals(false, permissions.get("canExecute"));
+      assertEquals(false, permissions.get("canPublish"));
    }
 
    @Test
