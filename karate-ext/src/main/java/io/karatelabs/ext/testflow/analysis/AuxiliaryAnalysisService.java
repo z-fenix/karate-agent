@@ -2,6 +2,7 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.bug.BugDraftService;
 import io.karatelabs.ext.testflow.core.ApprovalDigest;
@@ -56,6 +57,17 @@ import tools.jackson.databind.json.JsonMapper;
  */
 public final class AuxiliaryAnalysisService {
 
+   /**
+    * Optional typed projection contributed by one domain workflow. It may only add schema-valid
+    * sidecar fields and its fixed Markdown sections; the common envelope, review binding and
+    * no-business-verdict rules remain owned by this service.
+    */
+   public interface Projection {
+      Map<String, Object> documentFields();
+
+      void appendMarkdown(StringBuilder out);
+   }
+
    private static final TestFlowStateMachine STATE_MACHINE = new TestFlowStateMachine();
    private static final AnalysisEnvelopeValidator VALIDATOR = new AnalysisEnvelopeValidator();
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
@@ -79,6 +91,20 @@ public final class AuxiliaryAnalysisService {
 
    public AnalysisResult analyze(AnalysisRequest request) {
       Objects.requireNonNull(request, "request");
+      if (request.workflowKind() == AnalysisKind.REGRESSION) {
+         RegressionWorkflow.Prepared prepared = RegressionWorkflow.prepare(request);
+         return analyze(prepared.request(), prepared.projection());
+      }
+      return analyze(request, null);
+   }
+
+   /**
+    * Runs one auxiliary analysis with an explicit typed domain projection. A regression request
+    * is prepared deterministically before this point so the projection and envelope evidence are
+    * consistent.
+    */
+   public AnalysisResult analyze(AnalysisRequest request, Projection projection) {
+      Objects.requireNonNull(request, "request");
       String flowId = request.flowId() == null
          ? "analysis-" + UUID.randomUUID() : request.flowId();
       Path flowFile = projectRoot.resolve(Workspace.TEST_FLOWS_DIR).resolve(flowId)
@@ -100,7 +126,7 @@ public final class AuxiliaryAnalysisService {
       }
       FlowStore store = new FlowStore(workspace);
       try {
-         return store.withLock(() -> analyzeLocked(workspace, store, request, flowId));
+         return store.withLock(() -> analyzeLocked(workspace, store, request, flowId, projection));
       } catch (RuntimeException e) {
          throw e;
       } catch (Exception e) {
@@ -109,7 +135,8 @@ public final class AuxiliaryAnalysisService {
    }
 
    private AnalysisResult analyzeLocked(Workspace workspace, FlowStore store,
-                                        AnalysisRequest request, String flowId) {
+                                        AnalysisRequest request, String flowId,
+                                        Projection projection) {
       boolean exists = Files.isRegularFile(workspace.resolve(FlowStore.FLOW_FILE));
       if (exists) {
          TestFlowSnapshot current = store.load();
@@ -152,7 +179,7 @@ public final class AuxiliaryAnalysisService {
             throw new AnalysisBlockedException(flowId, blockers,
                "analysis envelope is invalid: " + summarize(issues));
          }
-         AnalysisReport report = writeReport(workspace, flowId, analysisId, envelope);
+         AnalysisReport report = writeReport(workspace, flowId, analysisId, envelope, projection);
          Map<String, Object> data = new LinkedHashMap<>();
          data.put("analysis", analysisPointer(report));
          store.update(current -> withData(
@@ -790,17 +817,26 @@ public final class AuxiliaryAnalysisService {
    // ------------------------------------------------------------------
 
    private AnalysisReport writeReport(Workspace workspace, String flowId, String analysisId,
-                                      AnalysisEnvelope envelope) {
+                                      AnalysisEnvelope envelope, Projection projection) {
       String directory = "analyses/" + analysisId;
       String jsonPath = directory + "/report.json";
       String linkageStatus = envelope.workflow() == AnalysisKind.LINKAGE ? "incomplete" : null;
 
-      byte[] markdown = renderMarkdown(analysisId, envelope).getBytes(StandardCharsets.UTF_8);
+      byte[] markdown = renderMarkdown(analysisId, envelope, projection)
+         .getBytes(StandardCharsets.UTF_8);
       ArtifactRef markdownRef = workspace.replaceAtomic(directory + "/report.md", markdown);
 
       AnalysisReport placeholder = new AnalysisReport(analysisId, envelope, markdownRef.path(),
-         jsonPath, ZERO_DIGEST, linkageStatus);
+         jsonPath, ZERO_DIGEST, linkageStatus, null);
       Map<String, Object> document = placeholder.toDocument(flowId, markdownRef.sha256());
+      Map<String, Object> regression = null;
+      if (projection != null) {
+         Map<String, Object> extra = projection.documentFields();
+         document.putAll(extra);
+         if (extra.get("regression") instanceof Map<?, ?> raw) {
+            regression = stringMap(raw);
+         }
+      }
       AnalysisReport.validateDocument(document);
       byte[] json = pretty(document);
       String digest = Sha256.a(json);
@@ -810,10 +846,11 @@ public final class AuxiliaryAnalysisService {
             "analysis report path was unexpectedly replaced: " + jsonRef.path());
       }
       return new AnalysisReport(analysisId, envelope, markdownRef.path(), jsonRef.path(),
-         digest, linkageStatus);
+         digest, linkageStatus, regression);
    }
 
-   private String renderMarkdown(String analysisId, AnalysisEnvelope envelope) {
+   private String renderMarkdown(String analysisId, AnalysisEnvelope envelope,
+                                 Projection projection) {
       StringBuilder out = new StringBuilder();
       out.append("# Auxiliary analysis report\n\n");
       out.append("> Analysis-only report. It is not a business test result, an approval, a formal ")
@@ -854,9 +891,15 @@ public final class AuxiliaryAnalysisService {
                .append("|\n");
          }
       }
-      out.append("\n## Workflow results\n\n");
-      out.append("Workflow-specific sections are produced by the typed workflow projection. ");
-      out.append("This common envelope intentionally contains no fabricated domain findings.\n\n");
+      if (projection == null) {
+         out.append("\n## Workflow results\n\n");
+         out.append("Workflow-specific sections are produced by the typed workflow projection. ");
+         out.append("This common envelope intentionally contains no fabricated domain findings.\n\n");
+      } else {
+         out.append('\n');
+         projection.appendMarkdown(out);
+         out.append('\n');
+      }
       out.append("## Review\n\n");
       out.append("- Review status: ").append(envelope.reviewStatus()).append('\n');
       out.append("- Reviewer ref: ").append(cell(envelope.reviewerRef())).append('\n');

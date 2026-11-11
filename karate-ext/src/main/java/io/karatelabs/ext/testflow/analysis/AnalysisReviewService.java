@@ -199,7 +199,7 @@ public final class AnalysisReviewService {
    /**
     * Locates the one analysis-only flow workspace that owns the persisted report.
     */
-   static Workspace workspaceFor(Path projectRoot, String analysisId) {
+   public static Workspace workspaceFor(Path projectRoot, String analysisId) {
       validateAnalysisId(analysisId);
       Path flows = projectRoot.resolve(Workspace.TEST_FLOWS_DIR);
       if (!Files.isDirectory(flows)) {
@@ -236,7 +236,7 @@ public final class AnalysisReviewService {
       return workspace;
    }
 
-   static Path reportPath(Path projectRoot, String analysisId) {
+   public static Path reportPath(Path projectRoot, String analysisId) {
       Workspace workspace = workspaceFor(projectRoot, analysisId);
       return reportPath(workspace, analysisId);
    }

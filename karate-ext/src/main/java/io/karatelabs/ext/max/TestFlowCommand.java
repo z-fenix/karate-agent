@@ -416,6 +416,7 @@ public class TestFlowCommand implements Callable<Integer> {
       value.put("jsonPath", result.report().jsonPath());
       value.put("markdownPath", result.report().markdownPath());
       value.put("linkageStatus", result.report().linkageStatus());
+      value.put("regression", result.report().regressionDocument());
       value.put("envelope", result.report().envelope().toMap());
       value.put("businessTestVerdict", result.businessTestVerdict());
       print(value);

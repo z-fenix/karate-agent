@@ -2,10 +2,13 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
+import io.karatelabs.ext.testflow.analysis.regression.HistoricalSearchResult;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionProjection;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
@@ -25,7 +28,8 @@ public record AnalysisReport(
    String markdownPath,
    String jsonPath,
    String reportDigest,
-   String linkageStatus
+   String linkageStatus,
+   Map<String, Object> regressionProjection
 ) {
 
    public static final String SCHEMA = "karate-test-flow-analysis-report/v1";
@@ -45,6 +49,9 @@ public record AnalysisReport(
          throw new IllegalArgumentException(
             "reportDigest must be 64 lowercase hexadecimal characters");
       }
+      regressionProjection = regressionProjection == null
+         ? null : java.util.Collections.unmodifiableMap(
+            new LinkedHashMap<>(regressionProjection));
    }
 
    /**
@@ -61,6 +68,9 @@ public record AnalysisReport(
       document.put("markdownSha256", markdownSha256);
       document.put("jsonPath", jsonPath);
       document.put("linkageStatus", linkageStatus);
+      if (regressionProjection != null) {
+         document.put("regression", regressionProjection);
+      }
       // Analysis-only reports never carry a business verdict or a release decision.
       document.put("businessTestVerdict", null);
       return document;
@@ -115,7 +125,44 @@ public record AnalysisReport(
       return new AnalysisReport(string(document.get("analysisId")),
          AnalysisEnvelope.fromMap(object(document.get("envelope"))),
          string(document.get("markdownPath")), string(document.get("jsonPath")),
-         reportDigest, string(document.get("linkageStatus")));
+         reportDigest, string(document.get("linkageStatus")),
+         optionalObject(document.get("regression")));
+   }
+
+   /** The typed regression projection, or {@code null} for another workflow. */
+   public RegressionProjection regression() {
+      return regressionProjection == null ? null
+         : RegressionProjection.fromMap(regressionProjection);
+   }
+
+   public Map<String, Object> regressionDocument() {
+      return regressionProjection;
+   }
+
+   public List<RegressionProjection.Row> regressionRows() {
+      RegressionProjection projection = regression();
+      return projection == null ? List.of() : projection.rows();
+   }
+
+   /** The regression row for the exact scenario name, or {@code null}. */
+   public RegressionProjection.Row row(String scenario) {
+      for (RegressionProjection.Row row : regressionRows()) {
+         if (Objects.equals(scenario, row.scenario())) {
+            return row;
+         }
+      }
+      return null;
+   }
+
+   public List<String> clarificationItems() {
+      RegressionProjection projection = regression();
+      return projection == null ? List.of() : projection.clarificationItems();
+   }
+
+   public HistoricalSearchResult historySearch() {
+      RegressionProjection projection = regression();
+      return projection == null
+         ? HistoricalSearchResult.notPerformed() : projection.historySearch();
    }
 
    private static String string(Object value) {
@@ -125,6 +172,18 @@ public record AnalysisReport(
    private static Map<String, Object> object(Object value) {
       if (!(value instanceof Map<?, ?> map)) {
          throw new IllegalStateException("analysis report envelope must be a JSON object");
+      }
+      Map<String, Object> copy = new LinkedHashMap<>();
+      map.forEach((key, item) -> copy.put(String.valueOf(key), item));
+      return copy;
+   }
+
+   private static Map<String, Object> optionalObject(Object value) {
+      if (value == null) {
+         return null;
+      }
+      if (!(value instanceof Map<?, ?> map)) {
+         throw new IllegalStateException("analysis regression projection must be a JSON object");
       }
       Map<String, Object> copy = new LinkedHashMap<>();
       map.forEach((key, item) -> copy.put(String.valueOf(key), item));

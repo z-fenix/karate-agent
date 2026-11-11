@@ -14,7 +14,8 @@
     "markdownSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "jsonPath": { "type": "string", "minLength": 1 },
     "linkageStatus": { "type": ["string", "null"] },
-    "businessTestVerdict": { "type": "null" }
+    "businessTestVerdict": { "type": "null" },
+    "regression": { "$ref": "#/$defs/regression" }
   },
   "required": [
     "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
@@ -84,6 +85,116 @@
         "workflow", "workflowVersion", "requirementApprovalRef", "testApprovalRef",
         "runId", "caseIds", "environment", "version", "triggerOrigin", "evidenceRefs",
         "verificationStatus", "libraryMatches", "reviewStatus", "reviewerRef"
+      ]
+    },
+    "regression": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "changeSummary": { "type": "string" },
+        "changeType": { "type": ["string", "null"] },
+        "directModules": {
+          "type": "array", "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "impactedModules": {
+          "type": "array", "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "changeDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "moduleRelations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["module", "relation", "evidenceRef"],
+            "properties": {
+              "module": { "type": "string", "minLength": 1 },
+              "relation": { "enum": ["direct", "impacted", "inferred", "unconfirmed"] },
+              "evidenceRef": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "historySearch": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["performed", "queryTerms", "matches", "noMatchText"],
+          "properties": {
+            "performed": { "type": "boolean" },
+            "queryTerms": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "matches": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["bugId", "title", "module", "risk", "matchedTerms"],
+                "properties": {
+                  "bugId": { "type": "string", "minLength": 1 },
+                  "title": { "type": "string" },
+                  "module": { "type": "string" },
+                  "risk": { "enum": ["P0", "P1", "P2", "P3"] },
+                  "matchedTerms": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            },
+            "noMatchText": { "type": ["string", "null"] }
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "module", "scenario", "triggerReason", "relatedHistoricalBug", "risk",
+              "priority", "testSuggestion", "relation", "riskReason", "evidenceRefs"
+            ],
+            "properties": {
+              "module": { "type": "string", "minLength": 1 },
+              "scenario": { "type": "string", "minLength": 1 },
+              "triggerReason": { "type": ["string", "null"] },
+              "relatedHistoricalBug": { "type": "string", "minLength": 1 },
+              "risk": { "enum": ["P0", "P1", "P2", "P3"] },
+              "priority": { "enum": ["必须", "重点", "可选"] },
+              "testSuggestion": { "type": ["string", "null"] },
+              "relation": { "enum": ["direct", "impacted", "inferred", "unconfirmed"] },
+              "riskReason": { "type": "string", "minLength": 1 },
+              "evidenceRefs": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "clarificationItems": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "humanReviewItems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["item", "checked"],
+            "properties": {
+              "item": { "type": "string", "minLength": 1 },
+              "checked": { "const": false }
+            }
+          }
+        },
+        "releaseDecision": { "type": "null" },
+        "executionResult": { "type": "null" }
+      },
+      "required": [
+        "changeSummary", "changeType", "directModules", "impactedModules", "changeDigest",
+        "moduleRelations", "historySearch", "rows", "clarificationItems",
+        "humanReviewItems", "releaseDecision", "executionResult"
       ]
     }
   }

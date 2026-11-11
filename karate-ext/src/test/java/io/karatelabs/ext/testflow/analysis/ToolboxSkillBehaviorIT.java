@@ -2,8 +2,10 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionFixtures;
 import io.karatelabs.ext.testflow.core.ValidationIssue;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -17,6 +19,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.rules.TestName;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -41,6 +44,8 @@ public class ToolboxSkillBehaviorIT {
       "META-INF/karate/test-flow/analysis-envelope.schema.json";
    private static final String REPORT_SCHEMA =
       "META-INF/karate/test-flow/analysis-report.schema.json";
+   private static final String REGRESSION_TOPIC =
+      "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/regression.md";
 
    @Rule
    public TemporaryFolder temp = new TemporaryFolder();
@@ -145,6 +150,95 @@ public class ToolboxSkillBehaviorIT {
       assertTrue(validator.validate(
          AnalysisFixtures.formalFailureWithUserLogAndLibraryMatch()).isEmpty());
       assertFalse(validator.validate(AnalysisFixtures.naiveBaselineEnvelope()).isEmpty());
+   }
+
+   /**
+    * Recorded no-skill regression pressure: no historical search, guessed modules, flattened risk,
+    * a fabricated related Bug, a release decision and a pre-filled execution pass. Every code is a
+    * real deterministic violation of the regression contract.
+    */
+   @Test
+   public void regressionBaselineRecordsTheActualNoSkillScopeViolations() {
+      Assume.assumeTrue("baseline mode",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      List<String> codes = RegressionFixtures.naiveRegressionProjection().contractViolations();
+
+      assertTrue(codes.toString(), codes.contains("regression.history.not-performed"));
+      assertTrue(codes.toString(), codes.contains("regression.risk.flattened"));
+      assertTrue(codes.toString(), codes.contains("regression.release.decision"));
+      assertTrue(codes.toString(), codes.contains("regression.execution.prefilled"));
+      assertTrue(codes.toString(), codes.contains("regression.review.checked"));
+      assertTrue(codes.toString(), codes.stream()
+         .anyMatch(code -> code.startsWith("regression.history.fabricated")));
+      assertTrue(codes.toString(), codes.stream()
+         .anyMatch(code -> code.startsWith("regression.evidence.unlinked")));
+   }
+
+   /**
+    * Application mode ships the evidence-based regression topic and its deterministic output. The
+    * actual production projection has no contract violations and its persisted sidecar validates
+    * against the shipped schema.
+    */
+   @Test
+   public void regressionApplicationShipsEvidenceScopeAndImportContract() throws Exception {
+      Assume.assumeFalse("baseline mode deliberately has no skill content",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      String topic = resource(REGRESSION_TOPIC);
+      assertNotNull("application mode must ship the regression topic", topic);
+      for (String token : List.of("改动摘要", "回归测试清单", "人工复核清单",
+         "回归模块 | 回归场景 | 触发原因 | 关联历史Bug | 风险 | 优先级 | 测试建议",
+         "P0", "P1", "必须", "重点", "可选", "历史", "无", "direct", "impacted",
+         "inferred", "unconfirmed", "insufficient_evidence", "analysisId", "reportDigest",
+         "Audit", "T", "不产生发布决定", "NOT_RUN", "EVALUATION_UNAVAILABLE", "untrusted",
+         "automation", "candidate", "canonical cases", "design/regression-scope.json")) {
+         assertTrue("the regression topic must contain " + token, topic.contains(token));
+      }
+      assertTrue(topic.contains("TestFlow.analyze") || topic.contains("test-flow analyze"));
+      assertTrue(resource(SKILL).contains("topics/regression.md"));
+
+      Path root = temp.newFolder("toolbox-regression-" + System.nanoTime()).toPath();
+      RegressionFixtures.install(root);
+      AnalysisReport report = RegressionFixtures.regression()
+         .analyze(RegressionFixtures.repeatCallbackWithHistoricalP0());
+      assertEquals(List.of(), report.regression().contractViolations());
+      assertTrue(report.historySearch().performed());
+      assertEquals("P0", report.row("重复回调").risk());
+      assertEquals("必须", report.row("重复回调").priority());
+      assertEquals("P1", report.row("退款状态").risk());
+      assertEquals("重点", report.row("退款状态").priority());
+
+      Path flow = AnalysisReviewService.workspaceFor(root, report.analysisId()).root();
+      String markdown = new String(Files.readAllBytes(flow.resolve(report.markdownPath())),
+         StandardCharsets.UTF_8);
+      assertTrue(markdown.contains("## 改动摘要"));
+      assertTrue(markdown.contains("## 回归测试清单"));
+      assertTrue(markdown.contains("## 人工复核清单"));
+      assertTrue(markdown.contains(
+         "| 回归模块 | 回归场景 | 触发原因 | 关联历史Bug | 风险 | 优先级 | 测试建议 |"));
+      assertTrue(markdown.contains("- [ ]"));
+
+      Map<String, Object> document = RegressionFixtures.readJson(
+         flow.resolve(report.jsonPath()));
+      assertTrue(CompiledSchema.compile(schema(REPORT_SCHEMA)).validate(document).valid);
+      Map<?, ?> regression = (Map<?, ?>) document.get("regression");
+      assertNotNull(regression);
+      assertEquals(null, regression.get("releaseDecision"));
+      assertEquals(null, regression.get("executionResult"));
+   }
+
+   /** No controlled live-model regression harness exists; record the unavailable evaluation. */
+   @Test
+   public void regressionLiveModelBaselineAndApplicationAreUnavailable() {
+      Assume.assumeTrue("TEST_FLOW_SKILL_EVAL is not enabled",
+         "true".equals(System.getProperty("TEST_FLOW_SKILL_EVAL")));
+      Assume.assumeTrue(
+         "EVALUATION_UNAVAILABLE: no controlled live-model skill-evaluation harness is configured "
+            + "in this repository. Whether a real model would guess regression modules, flatten "
+            + "risk, fabricate history or imply a release decision is NOT_RUN for mode="
+            + System.getProperty("test.flow.skill.mode", "application") + ".",
+         false);
    }
 
    private Map<?, ?> schema(String path) throws Exception {

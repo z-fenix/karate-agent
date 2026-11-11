@@ -106,6 +106,9 @@ Regression, log, Bug and linkage analyses use the shared P0–P3 risk scale with
 reason. SQL and Prompt analyses keep their own P0–P2 vocabularies. Risk is separate from case
 priority and Bug severity/priority, and never becomes a release approval decision.
 
+The regression workflow's fixed sections, seven columns, historical search, risk floors and
+digest-bound main-flow import contract are detailed in `topics/regression.md`.
+
 ## Honest evaluation
 
 Template values (trace IDs, table volumes, DDL, API responses, sample severity) must never be
