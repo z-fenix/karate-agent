@@ -123,6 +123,169 @@ public class SqlAnalysisWorkflowTest {
    }
 
    @Test
+   public void overallRiskUsesHighestSeverityNotLeastSevereSignal() {
+      AnalysisReport report = SqlFixtures.analyze(SqlFixtures.mixedSeverityWriteAndScan());
+
+      assertTrue(report.signals().toString(),
+         report.signals().contains(SqlSignal.UPDATE_WITHOUT_WHERE));
+      assertTrue(report.signals().toString(), report.signals().contains(SqlSignal.SELECT_STAR));
+      assertEquals("P0", report.sql().riskLevel());
+      assertTrue(report.sql().riskReason(),
+         report.sql().riskReason().contains("P0"));
+      assertEquals(List.of(), report.sql().contractViolations());
+   }
+
+   @Test
+   public void whereAndWriteDetectionIsScopedPerStatementOutsideQuotesAndComments() {
+      List<String> updateThenDelete = kinds(SqlFixtures.detector().detect(
+         SqlFixtures.updateThenFilteredDelete()));
+      assertTrue(updateThenDelete.toString(),
+         updateThenDelete.contains(SqlSignal.UPDATE_WITHOUT_WHERE));
+      assertFalse(updateThenDelete.toString(),
+         updateThenDelete.contains(SqlSignal.DELETE_WITHOUT_WHERE));
+
+      assertTrue(kinds(SqlFixtures.detector().detect(SqlFixtures.updateWithSubqueryWhere()))
+         .contains(SqlSignal.UPDATE_WITHOUT_WHERE));
+      assertTrue(kinds(SqlFixtures.detector().detect(SqlFixtures.cteUpdateWithoutWhere()))
+         .contains(SqlSignal.UPDATE_WITHOUT_WHERE));
+
+      List<String> twoSelects = kinds(SqlFixtures.detector().detect(
+         SqlFixtures.twoSelectsFirstWithoutWhere()));
+      assertTrue(twoSelects.toString(), twoSelects.contains(SqlSignal.SELECT_STAR));
+      assertTrue(twoSelects.toString(), twoSelects.contains(SqlSignal.NO_WHERE));
+
+      assertFalse("a quoted semicolon is not a statement separator",
+         kinds(sql("SELECT id FROM a WHERE note='x;y'"))
+            .contains(SqlSignal.NO_WHERE));
+      assertFalse("an unterminated quoted semicolon must not split into a second statement",
+         kinds(sql("SELECT id FROM a WHERE note='x;y")).contains(SqlSignal.SELECT_STAR));
+      assertFalse("line-comment text is not SQL",
+         kinds(sql("SELECT id FROM a -- ; SELECT * FROM b\n WHERE id=1"))
+            .contains(SqlSignal.SELECT_STAR));
+      assertFalse("block-comment text is not SQL",
+         kinds(sql("SELECT id FROM a /* ; SELECT * FROM b */ WHERE id=1"))
+            .contains(SqlSignal.SELECT_STAR));
+      assertFalse("unbalanced parentheses are handled without inventing a no-WHERE signal",
+         kinds(sql("SELECT id FROM a WHERE (id = 1")).contains(SqlSignal.NO_WHERE));
+      assertFalse("an unterminated quote is handled safely",
+         kinds(sql("SELECT id FROM a WHERE note='unterminated"))
+            .contains(SqlSignal.NO_WHERE));
+   }
+
+   @Test
+   public void functionCandidatesAreScannedInSeparateTopLevelClauses() {
+      assertTrue(kinds(sql("SELECT id FROM users WHERE LOWER(name) = 'x'"))
+         .contains(SqlSignal.INDEX_COLUMN_FUNCTION));
+      assertTrue(kinds(sql("SELECT id FROM users WHERE status = 'PAID' "
+         + "ORDER BY LOWER(name)")).contains(SqlSignal.INDEX_COLUMN_FUNCTION));
+      assertTrue(kinds(sql("SELECT status FROM users WHERE status = 'PAID' "
+         + "GROUP BY LOWER(status)")).contains(SqlSignal.INDEX_COLUMN_FUNCTION));
+      assertTrue(kinds(sql("SELECT status FROM users GROUP BY status "
+         + "HAVING LOWER(status) = 'paid'")).contains(SqlSignal.INDEX_COLUMN_FUNCTION));
+   }
+
+   @Test
+   public void deepPaginationRequiresDocumentedMinimumAndParsesOverflow() {
+      assertFalse(deepPagination("LIMIT 10 OFFSET 0"));
+      assertFalse(deepPagination("LIMIT 10 OFFSET 1"));
+      assertFalse(deepPagination("LIMIT 10 OFFSET 999"));
+      assertTrue(deepPagination("LIMIT 10 OFFSET 1000"));
+      assertTrue(deepPagination("LIMIT 10 OFFSET 3000000000"));
+      assertTrue("big offsets must not overflow into no signal",
+         deepPagination("LIMIT 10 OFFSET 123456789012345678901234567890"));
+      assertFalse(deepPagination("LIMIT 999, 10"));
+      assertTrue(deepPagination("LIMIT 1000, 10"));
+   }
+
+   @Test
+   public void contractRejectsContradictoryProjections() {
+      SqlProjection fabricated = projection(false, true, "Seq Scan on orders",
+         false, false, false, List.of(), null);
+      assertTrue(fabricated.contractViolations().toString(),
+         fabricated.contractViolations().contains("sql.explain.fabricated"));
+
+      SqlProjection unevidencedRisk = projection(false, false, null,
+         false, false, false, List.of(), "P0");
+      assertTrue(unevidencedRisk.contractViolations().toString(),
+         unevidencedRisk.contractViolations().contains("sql.risk.threshold.unevidenced"));
+
+      SqlProjection belowSignal = projection(true, true, "Seq Scan on orders",
+         true, false, false,
+         List.of(new SqlProjection.Signal(SqlSignal.UPDATE_WITHOUT_WHERE,
+            SqlSignal.CATEGORY_WRITE, "UPDATE orders SET a=1", "P0", "高危写")),
+         "P1");
+      assertTrue(belowSignal.contractViolations().toString(),
+         belowSignal.contractViolations().contains("sql.risk.aggregate.mismatch"));
+   }
+
+   @Test
+   public void contractRejectsSqlProjectionOnAnotherWorkflow() throws Exception {
+      AnalysisReport logReport = AnalysisFixtures.analyses()
+         .analyze(AnalysisFixtures.standaloneLogRequest("sql-wrong-workflow-log")).report();
+      AnalysisReport sqlReport = SqlFixtures.analyze(
+         SqlFixtures.completeWithVolumeAndPlan());
+      Map<String, Object> document = new LinkedHashMap<>(
+         AnalysisFixtures.reportDocument(logReport.analysisId()));
+      document.put("sql", sqlReport.sqlDocument());
+
+      assertThrows(IllegalStateException.class,
+         () -> AnalysisReport.validateDocument(document));
+   }
+
+   @Test
+   public void missingTablesAndExplainResultAreLegalAndReportedAsMissing() {
+      AnalysisRequest request = new AnalysisRequest("sql-optional-inputs", AnalysisKind.SQL,
+         baseInputs(), "user_supplied", null);
+      AnalysisReport report = AnalysisFixtures.analyses().analyze(request).report();
+
+      assertNotNull(report.sql());
+      assertTrue(report.missingInformation().toString(),
+         report.missingInformation().toString().contains("tables"));
+      assertTrue(report.missingInformation().toString(),
+         report.missingInformation().toString().contains("执行计划"));
+      assertFalse(report.completeOptimization());
+      assertEquals(0, SqlFixtures.databaseGateway().invocationCount());
+   }
+
+   @Test
+   public void shippedTopicDocumentsOptionalVersusBlockingInputs() throws Exception {
+      String topic = resource(
+         "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/sql-analysis.md");
+
+      assertNotNull(topic);
+      for (String token : List.of("sql", "has_explain", "boolean", "tables",
+         "explain_result", "合法", "missingInformation", "BLOCKED")) {
+         assertTrue("topic must document " + token, topic.contains(token));
+      }
+      assertFalse("the topic must not claim optional tables/explain_result block",
+         topic.contains("缺少/畸形 `sql`、`has_explain`、`tables` 或 `explain_result`"));
+   }
+
+   private List<String> kinds(SqlInput input) {
+      return kinds(SqlFixtures.detector().detect(input));
+   }
+
+   private SqlInput sql(String statement) {
+      return SqlFixtures.input("sql-detector-case", statement, List.of("t"), null, null,
+         null, null, "staging", Boolean.FALSE, null);
+   }
+
+   private boolean deepPagination(String tail) {
+      return kinds(sql("SELECT id FROM t " + tail))
+         .contains(SqlSignal.DEEP_PAGINATION);
+   }
+
+   private static SqlProjection projection(boolean hasExplain, boolean explainProvided,
+                                           String explainResult, boolean realVolume,
+                                           boolean qps, boolean latency,
+                                           List<SqlProjection.Signal> signals,
+                                           String riskLevel) {
+      return new SqlProjection(false, hasExplain, explainProvided, explainResult,
+         realVolume, qps, latency, signals, List.of(), List.of(), List.of(), riskLevel,
+         "风险", "SQL 分析", List.of(), null, null);
+   }
+
+   @Test
    public void hasExplainFalseIsLegalAndAPlanIsNeverFabricated() {
       AnalysisReport report = SqlFixtures.analyze(
          SqlFixtures.hasExplainFalseWithExplainResult());

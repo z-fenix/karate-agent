@@ -6,7 +6,8 @@
 
 - 显式输入：`sql`、`tables`、`business_scene`、`data_volume`、`api_name`、`symptom`、`environment`、`has_explain`、`explain_result?`，以及共同 envelope 的 `version`、`evidenceRefs` 等。
 - `sql` 必填且必须是非空字符串。没有可用 SQL 时只请求原语句，**不能从 api_name 反造 SQL**。
-- 所有 `workflowKind=sql` 请求都必须进入 typed 静态门槛；缺少/畸形 `sql`、`has_explain`、`tables` 或 `explain_result` 会使精确的分析流转为 `BLOCKED`，返回脱敏 blocker，**不写报告**。
+- 所有 `workflowKind=sql` 请求都必须进入 typed 静态门槛。必填/阻塞语义：`sql` 必须是非空字符串，`has_explain` 必须是显式 `boolean`；缺失或非字符串 `sql`、缺失/非 `boolean` 的 `has_explain`，以及类型畸形的 `tables`（非字符串数组/逗号字符串）或 `explain_result`（非字符串）会使精确的分析流转为 `BLOCKED`，返回脱敏 blocker，**不写报告**。
+- 缺少 `tables` 或缺少 `explain_result` 是**合法**状态，不阻塞分析；它们只进入 `missingInformation` 和证据收集动作。
 - `has_explain=false` 是合法状态。此时不得把任何文本当作执行计划，也绝不虚构 plan；`has_explain=true` 但没有 `explain_result` 时同样只做有限静态分析。
 - 明确不做：不连接数据库（含 JDBC/连接池）、不执行 SQL 或 EXPLAIN、不调用 tracker/网络/模型、不应用索引或改写。测试用 gateway tripwire 必须保持零调用。
 

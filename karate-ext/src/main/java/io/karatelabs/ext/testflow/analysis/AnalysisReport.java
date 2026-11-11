@@ -114,6 +114,11 @@ public record AnalysisReport(
       validateWith("analysis-envelope.schema.json", document.get("envelope"),
          "analysis envelope");
       Map<String, Object> envelope = object(document.get("envelope"));
+      if (document.get("sql") != null && !"sql".equals(envelope.get("workflow"))) {
+         throw new IllegalStateException(
+            "a typed SQL projection is only valid for workflow=sql, not "
+               + envelope.get("workflow"));
+      }
       Map<String, Object> bug = optionalObject(document.get("bug"));
       boolean incompleteBug = "bug".equals(envelope.get("workflow")) && bug != null
          && BugAnalysisProjection.REPORT_KIND_INCOMPLETE.equals(string(bug.get("reportKind")));

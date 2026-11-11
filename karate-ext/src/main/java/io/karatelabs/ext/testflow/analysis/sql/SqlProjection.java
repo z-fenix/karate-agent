@@ -152,18 +152,25 @@ public record SqlProjection(
       if (completeOptimization && !hasThresholdEvidence()) {
          codes.add("sql.gate.unsupported-complete");
       }
-      if (explainResult != null && !explainProvided) {
+      if (!hasExplain && (explainProvided || explainResult != null)) {
+         codes.add("sql.explain.fabricated");
+      } else if (explainResult != null && !explainProvided) {
          codes.add("sql.explain.fabricated");
       }
       if (explainProvided && (explainResult == null || explainResult.isBlank())) {
          codes.add("sql.explain.inconsistent");
       }
       boolean anyElevated = false;
+      String maxSignalRisk = null;
       for (Signal signal : signals) {
          if (!RISKS.contains(signal.risk())) {
             codes.add("sql.signal.risk.invalid:" + signal.kind());
          } else if (!"P2".equals(signal.risk())) {
             anyElevated = true;
+         }
+         if (RISKS.contains(signal.risk())
+            && (maxSignalRisk == null || rank(signal.risk()) < rank(maxSignalRisk))) {
+            maxSignalRisk = signal.risk();
          }
       }
       if (anyElevated && !hasThresholdEvidence()) {
@@ -171,6 +178,18 @@ public record SqlProjection(
       }
       if (riskLevel != null && !RISKS.contains(riskLevel)) {
          codes.add("sql.risk.invalid");
+      }
+      if (riskLevel != null && RISKS.contains(riskLevel) && !"P2".equals(riskLevel)) {
+         if (!hasThresholdEvidence()) {
+            codes.add("sql.risk.threshold.unevidenced");
+         }
+         if (!anyElevated) {
+            codes.add("sql.risk.elevated-without-signal");
+         }
+      }
+      if (maxSignalRisk != null && (riskLevel == null || !RISKS.contains(riskLevel)
+         || rank(riskLevel) > rank(maxSignalRisk))) {
+         codes.add("sql.risk.aggregate.mismatch");
       }
       for (String suggestion : suggestions) {
          if (appliedChange(suggestion)) {
@@ -204,6 +223,14 @@ public record SqlProjection(
 
    private boolean hasThresholdEvidence() {
       return realVolumeProvided || qpsProvided || latencyProvided || explainProvided;
+   }
+
+   private static int rank(String risk) {
+      return switch (risk) {
+         case "P0" -> 0;
+         case "P1" -> 1;
+         default -> 2;
+      };
    }
 
    private static boolean appliedChange(String suggestion) {

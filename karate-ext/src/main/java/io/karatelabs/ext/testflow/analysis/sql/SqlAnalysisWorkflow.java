@@ -119,9 +119,11 @@ public final class SqlAnalysisWorkflow {
       return List.copyOf(values);
    }
 
-   private static String overallRisk(List<SqlSignal> signals) {      String risk = null;
+   private static String overallRisk(List<SqlSignal> signals) {
+      String risk = null;
       for (SqlSignal signal : signals) {
-         if (risk == null || rank(signal.risk()) > rank(risk)) {
+         // Explicit severity order: P0 (rank 0) is more severe than P1 than P2.
+         if (risk == null || rank(signal.risk()) < rank(risk)) {
             risk = signal.risk();
          }
       }

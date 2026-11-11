@@ -199,6 +199,43 @@ public final class SqlFixtures {
          Boolean.FALSE, null);
    }
 
+   /** A P0 write statement mixed with P1 scan signals; the aggregate must stay P0. */
+   public static SqlInput mixedSeverityWriteAndScan() {
+      return input("sql-mixed-severity",
+         "UPDATE orders SET status = 'PAID'; SELECT * FROM orders",
+         List.of("orders"), "订单状态更新", null, "POST /api/orders/status", null,
+         "staging", Boolean.TRUE,
+         "Seq Scan on orders (rows=5000000)");
+   }
+
+   /** A write statement followed by a filtered delete: only the UPDATE lacks WHERE. */
+   public static SqlInput updateThenFilteredDelete() {
+      return input("sql-update-then-delete",
+         "UPDATE users SET a=1; DELETE FROM t WHERE id=1", List.of("users", "t"),
+         "用户更新", null, "POST /api/users", null, "staging", Boolean.FALSE, null);
+   }
+
+   /** The only WHERE belongs to a subquery, so the outer UPDATE has no top-level filter. */
+   public static SqlInput updateWithSubqueryWhere() {
+      return input("sql-update-subquery-where",
+         "UPDATE users SET a=(SELECT 1 FROM t WHERE x=1)", List.of("users", "t"),
+         "用户更新", null, "POST /api/users", null, "staging", Boolean.FALSE, null);
+   }
+
+   /** A CTE-prefixed write without a top-level WHERE. */
+   public static SqlInput cteUpdateWithoutWhere() {
+      return input("sql-cte-update",
+         "WITH x AS (SELECT 1) UPDATE users SET a=1", List.of("users"),
+         "用户更新", null, "POST /api/users", null, "staging", Boolean.FALSE, null);
+   }
+
+   /** Two SELECT statements: only the first lacks WHERE. */
+   public static SqlInput twoSelectsFirstWithoutWhere() {
+      return input("sql-two-selects",
+         "SELECT * FROM a; SELECT id FROM b WHERE id=1", List.of("a", "b"),
+         "双查询", null, "GET /api/items", null, "staging", Boolean.FALSE, null);
+   }
+
    /** A caller that supplies only an API name never gets invented SQL. */
    public static Map<String, Object> apiNameOnlyInputs() {
       Map<String, Object> inputs = new LinkedHashMap<>();
