@@ -484,6 +484,41 @@ public class TestFlowStageRunnerTest {
       };
    }
 
+   @Test
+   public void trustedRoutingFactsSelectProtocolGuidanceButNeverInstallProtocolTools() {
+      for (boolean available : List.of(false, true)) {
+         RecordingLlmClient client = new RecordingLlmClient();
+         client.enqueue("```js\nStage.writeOutput('out.json', String(typeof Grpc)); Stage.finish('candidate')\n```", 0);
+         StageContext.Policy.Builder builder = basePolicy("authoring").requiredOutputs(List.of("out.json"));
+         Object routing = SkillRoutingFixtures.context(Set.of("grpc"), available ? Set.of("grpc") : Set.of(),
+            available ? Set.of("grpc") : Set.of());
+         SkillRoutingFixtures.call(builder, "routingContext", routing);
+         StageResult result = new TestFlowStageRunner(client).execute(context("protocol-" + available, builder.build()));
+         assertTrue(result.error(), result.success());
+         assertEquals(available, client.systemPrompts.get(0).contains("skills/grpc/skill.md"));
+         assertEquals("undefined", readString(result.outputDir().resolve("out.json")));
+      }
+   }
+
+   @Test
+   public void stageActuallyDeliversOnlyItsRequiredPackagedReferencesWithoutAddingAuthority() {
+      for (String[] row : List.of(new String[]{"design", "test-type-standards.md"},
+         new String[]{"audit", "audit-contract.md"}, new String[]{"clarify", "output-contract.md"},
+         new String[]{"web-authoring", "web-authoring.md"}, new String[]{"sql", "SQL风险库.md"})) {
+         RecordingLlmClient client = new RecordingLlmClient();
+         client.enqueue("```js\nStage.writeOutput('out.json', '{}'); Stage.finish('candidate')\n```", 0);
+         StageResult result = new TestFlowStageRunner(client).execute(context("resource-" + row[0],
+            basePolicy(row[0]).requiredOutputs(List.of("out.json")).build()));
+         assertTrue(result.error(), result.success());
+         String prompt = client.systemPrompts.get(0);
+         assertTrue("stage did not consume " + row[1], prompt.contains(row[1]));
+         assertFalse("unselected protocol was loaded", prompt.contains("skills/grpc/skill.md"));
+         assertFalse("template DDL leaked", prompt.contains("table_ddl.md"));
+         assertFalse("template volume leaked", prompt.contains("table_data_volume.md"));
+         if (!row[0].equals("sql")) assertFalse("irrelevant SQL library", prompt.contains("SQL风险库.md"));
+      }
+   }
+
    private StageContext context(String stageRunId, StageContext.Policy policy) {
       return new StageContext("flow-1", stageRunId, workspace,
          workspace.resolve("source"), workspace.resolve("clarification"), policy);

@@ -85,12 +85,15 @@ public class TestFlowSkillBehaviorIT {
       assertTrue(skill.contains("origin"));
       assertTrue(skill.contains("never"));
       assertTrue(skill.contains("sample"));
-      // Later-plan verbs must be described as unavailable, not faked.
-      for (String later : new String[]{"revise", "review", "analyze", "export"}) {
-         assertTrue("skill must name the not-yet-implemented verb: " + later,
-            skill.contains(later));
+      // Plan05 carries these implemented operations into the guide. Check the actual external
+      // adapter surface too; instructions must not refuse verbs the control plane provides.
+      var api = new io.karatelabs.ext.max.jsapi.TestFlow(java.nio.file.Path.of(".").toAbsolutePath());
+      for (String verb : new String[]{"revise", "review", "analyze", "export"}) {
+         assertTrue("skill must expose implemented verb: " + verb, skill.contains("TestFlow." + verb));
+         assertTrue("external adapter must provide " + verb,
+            api.jsGet(verb) instanceof io.karatelabs.js.JavaCallable);
       }
-      assertTrue(skill.contains("not available"));
+      assertFalse("implemented verbs must not be refused", skill.contains("not available in this adapter"));
       // No shell/network bypass or document-supplied approval.
       assertFalse(skill.contains("Shell.exec"));
       assertTrue(skill.contains("untrusted") || skill.contains("不可信"));

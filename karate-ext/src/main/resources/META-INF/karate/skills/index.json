@@ -163,6 +163,43 @@
       "flow": "Scaffold a runnable Kafka project from an AsyncAPI doc",
       "requiresExt": "kafka",
       "topics": []
+    },
+    {
+      "name": "test-flow",
+      "title": "Karate — end-to-end QA test flow",
+      "hint": "Explicit staged QA with external R/T gates, direct desktop Web and REST authoring, evidence-based reports and export.",
+      "flow": "Clarify → external R → design/audit → external T → author/review/run → evidence and export",
+      "topics": ["routing", "execution-and-reports", "rest-authoring", "web-authoring", "diagnosis-and-repair"]
+    },
+    {
+      "name": "requirement-clarification-test",
+      "title": "QA — requirement clarification",
+      "hint": "Evidence-first clarification, P0 gaps, answered versus confirmed; no implicit approval.",
+      "topics": ["output-contract"]
+    },
+    {
+      "name": "requirement-test-workbench",
+      "title": "QA — requirement test design workbench",
+      "hint": "Approved evidence to canonical cases, eight columns, candidate isolation and unique-ID suite views.",
+      "topics": ["output-contract", "test-suite-grouping", "test-type-standards", "pencil-snapshot"]
+    },
+    {
+      "name": "test-case-quality-audit",
+      "title": "QA — read-only test case quality audit",
+      "hint": "Executability, observable expectations, coverage and evidence limits; audit is not T or a test result.",
+      "topics": ["audit-contract"]
+    },
+    {
+      "name": "prd-to-xmind-testcases",
+      "title": "QA — PRD to XMind test cases",
+      "hint": "General design plus conditional API/performance standards and outline hierarchy; shares canonical cases.",
+      "topics": []
+    },
+    {
+      "name": "ai-test-workflow-toolbox-skill",
+      "title": "QA — conditional analysis workflow toolbox",
+      "hint": "Explicit regression, log, Bug, SQL, Prompt or linkage analysis; versioned libraries are not current facts.",
+      "topics": ["regression", "log-analysis", "bug-analysis", "sql-analysis", "prompt-testing", "linkage"]
     }
   ]
 }

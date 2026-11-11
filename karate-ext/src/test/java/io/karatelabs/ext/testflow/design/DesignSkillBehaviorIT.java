@@ -334,6 +334,32 @@ public class DesignSkillBehaviorIT {
    }
 
    @Test
+   public void requiredSpecialistResourcesFollowVerifiedApprovedDesignEvidence() throws Exception {
+      for (String kind : List.of("general", "api", "performance")) {
+         Map<String, Object> evidence = switch (kind) {
+            case "api" -> DesignFixtures.apiDesignEvidence("E001");
+            case "performance" -> DesignFixtures.performanceDesignEvidence(true);
+            default -> DesignFixtures.generalDesignEvidence();
+         };
+         Harness harness = harness(evidence);
+         java.util.concurrent.atomic.AtomicReference<StageContext> captured = new java.util.concurrent.atomic.AtomicReference<>();
+         IllegalStateException stop = new IllegalStateException("stop before model for resource contract inspection");
+         TestFlowStageExecutor executor = context -> { captured.set(context); throw stop; };
+         assertThrows(IllegalStateException.class, () -> new TestCaseDesigner().design(
+            new DesignRequest(harness.workspace(), harness.approval, executor, null, "routing-" + kind)));
+         assertNotNull(captured.get());
+         Object routing;
+         try { routing = captured.get().policy().getClass().getMethod("routingContext").invoke(captured.get().policy()); }
+         catch (NoSuchMethodException e) { throw new AssertionError("designer has no trusted resource routing context", e); }
+         var repository = new io.karatelabs.ext.testflow.stage.SkillResourceRepository();
+         Map<String, String> resources = repository.resourcesForStage("design",
+            (io.karatelabs.ext.testflow.stage.SkillRoutingContext) routing);
+         assertEquals(kind.equals("api"), resources.keySet().stream().anyMatch(p -> p.endsWith("api-testcases-standard.md")));
+         assertEquals(kind.equals("performance"), resources.keySet().stream().anyMatch(p -> p.endsWith("performance-testcases-standard.md")));
+      }
+   }
+
+   @Test
    public void designConsumesTheVerifiedSnapshotAndNeverReadsRawSourceMarkdown()
       throws Exception {
       Harness harness = harness(DesignFixtures.generalDesignEvidence());

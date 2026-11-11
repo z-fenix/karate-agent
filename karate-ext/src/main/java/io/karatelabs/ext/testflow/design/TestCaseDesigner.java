@@ -327,6 +327,15 @@ public final class TestCaseDesigner {
             .redactor(base.redactor())
             .transcriptPath(base.transcriptPath());
       }
+      // Specialist guidance follows the verified R projection, never raw document keywords or
+      // a caller's alternative design evidence. This selects text, not capabilities or approval.
+      java.util.Set<String> routingFacts = new java.util.LinkedHashSet<>();
+      if (evidence.coverageRequirements().stream().anyMatch(item -> item.kind().startsWith("api.")))
+         routingFacts.add("rest");
+      if (!evidence.performanceTargets().isEmpty()) routingFacts.add("performance");
+      if (!evidence.pageMatrix().isEmpty()) routingFacts.add("web");
+      builder.routingContext(new io.karatelabs.ext.testflow.stage.SkillRoutingContext(
+         routingFacts, java.util.Set.of(), java.util.Set.of()));
       builder.requiredOutputs(List.of(CANDIDATE_OUTPUT));
       return builder.build();
    }

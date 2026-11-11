@@ -1245,7 +1245,8 @@ public final class TestFlowService {
             .budgetTokens(base.budgetTokens())
             .redactor(base.redactor())
             .transcriptPath(base.transcriptPath())
-            .requiredEvidenceIds(base.requiredEvidenceIds());
+            .requiredEvidenceIds(base.requiredEvidenceIds())
+            .routingContext(base.routingContext());
          for (AgentExtension extension : base.extensions()) {
             builder.addExtension(extension);
          }

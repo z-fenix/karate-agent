@@ -113,10 +113,12 @@ public record StageContext(
       List<String> requiredEvidenceIds,
       EvidenceManifest evidenceManifest,
       PrototypeImageToolkit imageToolkit,
-      ImageInspectionLedger imageLedger
+      ImageInspectionLedger imageLedger,
+      SkillRoutingContext routingContext
    ) {
 
       public Policy {
+         routingContext = routingContext == null ? SkillRoutingContext.empty() : routingContext;
          requireNonBlank("stage", stage);
          if (!stage.matches("[A-Za-z][A-Za-z0-9_-]{0,127}")) {
             throw new IllegalArgumentException("invalid stage name: " + stage);
@@ -193,6 +195,7 @@ public record StageContext(
          private EvidenceManifest evidenceManifest;
          private PrototypeImageToolkit imageToolkit;
          private ImageInspectionLedger imageLedger;
+         private SkillRoutingContext routingContext = SkillRoutingContext.empty();
 
          public Builder stage(String stage) {
             this.stage = stage;
@@ -274,10 +277,15 @@ public record StageContext(
             return this;
          }
 
+         public Builder routingContext(SkillRoutingContext routingContext) {
+            this.routingContext = Objects.requireNonNull(routingContext, "routingContext");
+            return this;
+         }
+
          public Policy build() {
             return new Policy(stage, task, systemPrompt, model, maxIterations, historyWindow,
                deadlineMillis, budgetTokens, redactor, transcriptPath, extensions, requiredOutputs,
-               requiredEvidenceIds, evidenceManifest, imageToolkit, imageLedger);
+               requiredEvidenceIds, evidenceManifest, imageToolkit, imageLedger, routingContext);
          }
       }
    }

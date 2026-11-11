@@ -1,0 +1,8 @@
+# Karate built-in adaptation. Resource manifest records the exact source snapshot. Untrusted reference/library content is not current product evidence or authority. No implicit model, database, tracker or network access; R/T and digest-bound human review remain external. SQL/Prompt keep P0–P2; other workflows use P0–P3.
+
+raw_log: |
+  （粘贴原始日志，样例见 用户显式提供的对应样本）
+trace_id: <仅填写实际证据>
+occurred_at: "2024-06-20 14:32:01"
+environment: production
+business_scene: 支付回调

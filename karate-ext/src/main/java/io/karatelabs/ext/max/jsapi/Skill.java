@@ -105,14 +105,7 @@ public class Skill extends JsDispatch {
                }
             }
 
-            var3.put(
-               "markdown",
-               var6.replace(
-                  "{{rules}}",
-                  "- Chain, never replay: read a value a call answered (an id, a token) from its response; never paste a recorded value where a chain or `secret` exists.\n- A credential is never in a step: it reads `secret('NAME')`; `ApiTest.config({name, secret: 'NAME', ifMatch})` sets it under each name the steps read (a migration's `needs`).\n- A test is saved only by a green run of the source saved.\n- Link a criterion only once each outcome it names is asserted (a migration's `proposed`).\n"
-                     .stripTrailing()
-               )
-            );
+            var3.put("markdown", renderMarkdown(var6));
             return var3;
          }
       } else {
@@ -176,6 +169,13 @@ public class Skill extends JsDispatch {
       } else {
          return var2;
       }
+   }
+
+   /** Shared rendering for Skill.help and explicit, restricted stage resource consumers. */
+   public static String renderMarkdown(String markdown) {
+      return markdown.replace(RULES,
+         "- Chain, never replay: read a value a call answered (an id, a token) from its response; never paste a recorded value where a chain or `secret` exists.\n- A credential is never in a step: it reads `secret('NAME')`; `ApiTest.config({name, secret: 'NAME', ifMatch})` sets it under each name the steps read (a migration's `needs`).\n- A test is saved only by a green run of the source saved.\n- Link a criterion only once each outcome it names is asserted (a migration's `proposed`).\n"
+            .stripTrailing());
    }
 
    private static String readResource(String var0) {

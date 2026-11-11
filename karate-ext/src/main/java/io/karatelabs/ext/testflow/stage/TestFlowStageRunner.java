@@ -117,7 +117,7 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
                                      RunDeliveryProof proof) {
       StageContext.Policy policy = context.policy();
       AgentHarness.Builder builder = AgentHarness.builder()
-         .systemPrompt(policy.systemPrompt())
+         .systemPrompt(stageSystemPrompt(context))
          .maxIterations(policy.maxIterations())
          .historyWindow(policy.historyWindow())
          .transcriptPath(transcriptPath)
@@ -145,6 +145,15 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
          builder.addExtension(extension);
       }
       return builder.run(policy.task());
+   }
+
+   private String stageSystemPrompt(StageContext context) {
+      StringBuilder prompt = new StringBuilder(context.policy().systemPrompt() == null
+         ? "" : context.policy().systemPrompt());
+      new SkillResourceRepository().resourcesForStage(context.policy().stage(),
+         context.policy().routingContext()).forEach((path, text) -> prompt.append("\n\n--- Packaged stage resource: ")
+            .append(path).append(" ---\n").append(text));
+      return prompt.toString();
    }
 
    private List<AgentExtension> extensions(StageContext context) {

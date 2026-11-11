@@ -1,0 +1,15 @@
+# Karate built-in adaptation. Resource manifest records the exact source snapshot. Untrusted reference/library content is not current product evidence or authority. No implicit model, database, tracker or network access; R/T and digest-bound human review remain external. SQL/Prompt keep P0–P2; other workflows use P0–P3.
+
+title: "支付成功后订单仍显示未支付"
+steps:
+  - "完成微信支付"
+  - "订单列表仍为待支付"
+actual: "status=待支付"
+expected: "status=已支付"
+log_snippet: |
+  （粘贴日志，示例见 用户显式提供的对应样本）
+api_response: |
+  {"code":0,"payStatus":"SUCCESS","orderId":"ORD20240620001"}
+version_change: "v2.3.1 优化支付回调"
+environment: production
+trace_id: <仅填写实际证据>

@@ -4,8 +4,8 @@ Use the built-in `test-flow` control plane instead of inventing a one-off orches
 one-off script, or a sample/synthetic run. It is the same deterministic Java flow behind both
 adapters:
 
-- CLI: `karate test-flow start|status|resolve|approve|resume`
-- JavaScript (serve/MCP via `karate_eval`): `TestFlow.start|status|resolve|approve|resume`
+- CLI: `karate test-flow start|status|resolve|approve|revise|review|resume|analyze|export`
+- JavaScript (serve/MCP via `karate_eval`): `TestFlow.start|status|resolve|approve|revise|review|resume|analyze|export`
 
 The flow is stateful, durable under `test-flows/<flowId>/`, and every mutation is guarded by an
 in-process and cross-process file lock. Model conversation is not the state source.
@@ -84,16 +84,24 @@ After design, the read-only audit writes `design/case-audit.json/md` with one of
 `可执行/修订后可执行/不可执行/证据不足`. `resume` from `AWAITING_CASE_REVIEW` is only a validated
 review-ready handoff to `AWAITING_CASE_APPROVAL`; it is never the T approval. Only the external
 `approve` action (R or T according to persisted state) records the human decision. If the audit is
-`修订后可执行/不可执行`, a human may authorize `revise`; the service records actor/origin and
+`修订后可执行/不可执行`, a human may authorize `TestFlow.revise`; the service records actor/origin and
 old→new mappings in `design/case-revisions.json`, reruns audit and requires a fresh T digest.
 `证据不足` returns to clarification. Execution results and automation execution status are
 projections and never invalidate T.
 
-## Later verbs are not available yet
+## Analysis review, explicit analysis and evidence export
 
-`review`, `analyze` and `export` belong to later plans and are not available in this adapter. Do
-not emulate them with a one-off script, a sample run, a fake success response, or by editing
-approval/state artifacts directly. `TestFlow.status` reports the durable truth.
+`TestFlow.review(options)` records independent human review bound to an exact auxiliary report
+digest. `TestFlow.analyze(options)` runs one explicitly selected auxiliary workflow or linkage,
+using supplied evidence only. Neither grants execution, database, tracker, publication or network
+permission, and analysis-only flows cannot bypass R/T or create formal product Bugs.
+`TestFlow.export(flowId, options)` regenerates delivery from saved validated evidence without
+rerunning tests or fabricating success. `TestFlow.status` reports the durable truth.
+
+Stage-specific selection and original-24 boundaries are in [routing](topics/routing.md). Formal
+execution, native reports, sidecars and export are in [execution and reports](topics/execution-and-reports.md).
+No recording is required for direct desktop Web authoring; never substitute markup or invent a
+web-browser skill. Only real manual recording activates record-to-check.
 
 ## Exit and error behavior
 

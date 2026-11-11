@@ -1,0 +1,1638 @@
+{
+  "schema": "karate-test-flow-resource-manifest/v1",
+  "version": "1.0.0",
+  "trustBoundary": "Normative resources are guidance, never R/T authority. Libraries are versioned hypotheses; fixtures/templates never current facts and not automatically loaded.",
+  "sourcePackages": {
+    "qa-skills": "content-addressed snapshot per asset; no upstream release version declared",
+    "prd-to-xmind-testcases": "content-addressed snapshot per asset",
+    "ai-test-workflow-toolbox-skill": "1.0.0; source snapshots per asset"
+  },
+  "assets": [
+    {
+      "source": "ai-test-workflow-toolbox-skill/SKILL.md",
+      "sourceVersion": "snapshot-d127cdbe5ee1",
+      "sourceSha256": "d127cdbe5ee136c31337a012ea6da95461cdfd5d2214c001be5518f875bb901c",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/ai-test-workflow-toolbox-skill/skill.md",
+      "sha256": "c9415db14451d04cf7304cd8c707845af9e8414c9f806d5efa6960ee5ae34696",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/bug-analysis.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "a6736d459c7fcd1dcc8df22a7f25ed02690c24058b974168af650e8becf2b9b0",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/bug-analysis.md",
+      "sha256": "a6736d459c7fcd1dcc8df22a7f25ed02690c24058b974168af650e8becf2b9b0",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/linkage.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "2ed7cfe22daa7165d37fcc477ada9a274d290110509701c8e57bb58204dacfd7",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/linkage.md",
+      "sha256": "2ed7cfe22daa7165d37fcc477ada9a274d290110509701c8e57bb58204dacfd7",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/log-analysis.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "0a4fdc671164484888982e842855b2b7350af1fb5261b15d7d94efeba6d3d4a9",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/log-analysis.md",
+      "sha256": "0a4fdc671164484888982e842855b2b7350af1fb5261b15d7d94efeba6d3d4a9",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/prompt-testing.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "0b51bbb457d4d71a1c71e08f006f2075decd2451482051ca480bb8aa39380cdd",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/prompt-testing.md",
+      "sha256": "0b51bbb457d4d71a1c71e08f006f2075decd2451482051ca480bb8aa39380cdd",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/regression.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "3248886a0eec06d2863681f99e12f6e61f8ab7198e996b815eb66ddec54326a8",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/regression.md",
+      "sha256": "3248886a0eec06d2863681f99e12f6e61f8ab7198e996b815eb66ddec54326a8",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/sql-analysis.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "c152557577b0621cd22970f5096ab191bc4f4a1c928f7a2a36a77a78773307a9",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/sql-analysis.md",
+      "sha256": "c152557577b0621cd22970f5096ab191bc4f4a1c928f7a2a36a77a78773307a9",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/api/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "4b3464cd64580e4d7d137f944ce543d5ba9d5929216a05eb0d438b3dc7991ee9",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/api/skill.md",
+      "sha256": "4b3464cd64580e4d7d137f944ce543d5ba9d5929216a05eb0d438b3dc7991ee9",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/api/topics/auth.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "4ee3a5a2ca2e9c63d693cdf9fa32a5f469b279dc1d925d68219471c7df9c3a37",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/api/topics/auth.md",
+      "sha256": "4ee3a5a2ca2e9c63d693cdf9fa32a5f469b279dc1d925d68219471c7df9c3a37",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/api/topics/data-driven.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "270fd8cdfc42f4342bcfb562e9e63c511cd7f3e072eafa8e16264fd7fe527607",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/api/topics/data-driven.md",
+      "sha256": "270fd8cdfc42f4342bcfb562e9e63c511cd7f3e072eafa8e16264fd7fe527607",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/api/topics/error-paths.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "133d106e085438f272a167a18b34a5dfe0b61ad18fbbce3cac84f5e2d3f2b4e7",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/api/topics/error-paths.md",
+      "sha256": "133d106e085438f272a167a18b34a5dfe0b61ad18fbbce3cac84f5e2d3f2b4e7",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/api/topics/hooks-config.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "6c6a597755f074ec19a3a6729f5083c8e8d34a76397a37e550c70a96714e2062",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/api/topics/hooks-config.md",
+      "sha256": "6c6a597755f074ec19a3a6729f5083c8e8d34a76397a37e550c70a96714e2062",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/api/topics/reuse-call.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "55ff0298e74fa25465c359c5fed81fe185dedf54bc96104f76e454f3638e1a79",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/api/topics/reuse-call.md",
+      "sha256": "55ff0298e74fa25465c359c5fed81fe185dedf54bc96104f76e454f3638e1a79",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/api-governance/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "f26f9153d2fec1adc181d4d5726b7ce48bb04b0a2848d5a00d405d2f0c1f7a60",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/api-governance/skill.md",
+      "sha256": "f26f9153d2fec1adc181d4d5726b7ce48bb04b0a2848d5a00d405d2f0c1f7a60",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/api-governance/topics/lint-rule-authoring.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "2eaf6c27a2db1dcb5935d6b8173b068e88a91a26bfe38cd10d105cb25c159a98",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/api-governance/topics/lint-rule-authoring.md",
+      "sha256": "2eaf6c27a2db1dcb5935d6b8173b068e88a91a26bfe38cd10d105cb25c159a98",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/app-authoring/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "5ae36a6b365e165c2539c8995d95ac09cbe970058a5b99db54cb579762c16a41",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/app-authoring/skill.md",
+      "sha256": "5ae36a6b365e165c2539c8995d95ac09cbe970058a5b99db54cb579762c16a41",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/app-authoring/topics/formats.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "6057a6e8beb3d2e2253642af3c351f1b587c0634ac39f3bc6fe09e48a7bc3ff8",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/app-authoring/topics/formats.md",
+      "sha256": "6057a6e8beb3d2e2253642af3c351f1b587c0634ac39f3bc6fe09e48a7bc3ff8",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/app-authoring/topics/overlay.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "2810b11ab36267abc0cc8721cdb98363296f0b3642c558ddd15c43c155d422cb",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/app-authoring/topics/overlay.md",
+      "sha256": "2810b11ab36267abc0cc8721cdb98363296f0b3642c558ddd15c43c155d422cb",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/app-authoring/topics/reviewing.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "5669d773b8d1fad92e73e421948e6563245a9e5ff2fc332dcfdd8e06357e37bc",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/app-authoring/topics/reviewing.md",
+      "sha256": "5669d773b8d1fad92e73e421948e6563245a9e5ff2fc332dcfdd8e06357e37bc",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/app-authoring/topics/shadow-pages.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "16fc3626fc8274775e5b8e730987f4c597502e0fe0bf40ec802b0a812d69cae9",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/app-authoring/topics/shadow-pages.md",
+      "sha256": "16fc3626fc8274775e5b8e730987f4c597502e0fe0bf40ec802b0a812d69cae9",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/assertions/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "db29f9a5da2e170d6019c613eee90d522720565d14868a39e219be5122849997",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/assertions/skill.md",
+      "sha256": "db29f9a5da2e170d6019c613eee90d522720565d14868a39e219be5122849997",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/assertions/topics/fuzzy.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "e1d6413ca9b5b31111e1153f08441bf492bea2c62ca7a4922cd72763d0d66599",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/assertions/topics/fuzzy.md",
+      "sha256": "e1d6413ca9b5b31111e1153f08441bf492bea2c62ca7a4922cd72763d0d66599",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/assertions/topics/match.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "12e119acda49bd651baff471373cfb7cc54c700bf126acc01782ecf1d3e8d043",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/assertions/topics/match.md",
+      "sha256": "12e119acda49bd651baff471373cfb7cc54c700bf126acc01782ecf1d3e8d043",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/assertions/topics/schema-tools.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "e0e3e84a3686679950b3b304d7b0944507278c454fe41fc08ce89907ba7a422c",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/assertions/topics/schema-tools.md",
+      "sha256": "e0e3e84a3686679950b3b304d7b0944507278c454fe41fc08ce89907ba7a422c",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/cli/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "91d1fee45255200522703833d230e8075d5642777c5c80b22d24f96ba7a1c66f",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/cli/skill.md",
+      "sha256": "91d1fee45255200522703833d230e8075d5642777c5c80b22d24f96ba7a1c66f",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/coverage/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "4afb889e2f596cb83b3a16ad2a853607c500501e8b9c8020e6a1d361861c64b7",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/coverage/skill.md",
+      "sha256": "4afb889e2f596cb83b3a16ad2a853607c500501e8b9c8020e6a1d361861c64b7",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/coverage/topics/dimensions.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "deaeedc417f1319d201707a54145a636cc49f0c93bc6d72e6ade79ecd92fb313",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/coverage/topics/dimensions.md",
+      "sha256": "deaeedc417f1319d201707a54145a636cc49f0c93bc6d72e6ade79ecd92fb313",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/coverage/topics/suite-structure.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "f253c6c66f720490c4017b7429861507e2896d59b11950bcaf2aaddffb63dbeb",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/coverage/topics/suite-structure.md",
+      "sha256": "f253c6c66f720490c4017b7429861507e2896d59b11950bcaf2aaddffb63dbeb",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/getting-started/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "bbc453834ede741f40ffc9db137d9650bb4507679852b574568a2a6b3e15d36c",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/getting-started/skill.md",
+      "sha256": "bbc453834ede741f40ffc9db137d9650bb4507679852b574568a2a6b3e15d36c",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/grpc/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "15b70bcdb1b94b9ab7041f1c99e3db98360d6da9a030f0b30865b4b37a344803",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/grpc/skill.md",
+      "sha256": "15b70bcdb1b94b9ab7041f1c99e3db98360d6da9a030f0b30865b4b37a344803",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/kafka/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "4aee6a40bd764f96b23a6133baea669a27a2efa73e14def569e3cb7548f73de1",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/kafka/skill.md",
+      "sha256": "4aee6a40bd764f96b23a6133baea669a27a2efa73e14def569e3cb7548f73de1",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/launch/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "f447ef9f372cab36abe699ffc94011cc9053a0bb912009b8725de9a9846a8398",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/launch/skill.md",
+      "sha256": "f447ef9f372cab36abe699ffc94011cc9053a0bb912009b8725de9a9846a8398",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/link/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "cd1cf87adf31f5684d53c5c96ab0995a67ee52aefb742356931e3f4c6b635df8",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/link/skill.md",
+      "sha256": "cd1cf87adf31f5684d53c5c96ab0995a67ee52aefb742356931e3f4c6b635df8",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/markup/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "cf439b8f5c0b962370975c949050085d864ba0cd9f0170afdf83f43a2c4701af",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/markup/skill.md",
+      "sha256": "cf439b8f5c0b962370975c949050085d864ba0cd9f0170afdf83f43a2c4701af",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/markup/topics/alpine.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "d7eaa432e750b0bd926b781e8787be1714136a1cd160b32d276f1db4de76083e",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/markup/topics/alpine.md",
+      "sha256": "d7eaa432e750b0bd926b781e8787be1714136a1cd160b32d276f1db4de76083e",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/markup/topics/app-setup.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "1e6bc650a493ee25df6cdc80825fb444ff2fdf0139c1c0d8c3edc9b9b79f8190",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/markup/topics/app-setup.md",
+      "sha256": "1e6bc650a493ee25df6cdc80825fb444ff2fdf0139c1c0d8c3edc9b9b79f8190",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/markup/topics/catalog.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "d83bdad024fd0458c78571685866fda7188de58ccf73a10931cf2d8e35214cba",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/markup/topics/catalog.md",
+      "sha256": "d83bdad024fd0458c78571685866fda7188de58ccf73a10931cf2d8e35214cba",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/markup/topics/components.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "60eb892bbb744e62ee206e65cb5dcf95ebfc8577b061e7ad68268cc473faac26",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/markup/topics/components.md",
+      "sha256": "60eb892bbb744e62ee206e65cb5dcf95ebfc8577b061e7ad68268cc473faac26",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/markup/topics/forms.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "d06e78d7f48d6522d4fee7267b6c9de75f5ec390ebcfabc0e418a116c0355364",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/markup/topics/forms.md",
+      "sha256": "d06e78d7f48d6522d4fee7267b6c9de75f5ec390ebcfabc0e418a116c0355364",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/markup/topics/sse.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "030ee61049774b90d459bbdce7d262425703392f3baf92074e4079e329e09b8c",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/markup/topics/sse.md",
+      "sha256": "030ee61049774b90d459bbdce7d262425703392f3baf92074e4079e329e09b8c",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/markup/topics/tailwind.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "10370cf6c5fc45e8dac360023def622c94d7b7522d6084e5995486a453fb1fd3",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/markup/topics/tailwind.md",
+      "sha256": "10370cf6c5fc45e8dac360023def622c94d7b7522d6084e5995486a453fb1fd3",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/migration/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "f1f3d34620ab768af28cc11eb4441e552426d00c150602b6c5d5d5fb26ed2a03",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/migration/skill.md",
+      "sha256": "f1f3d34620ab768af28cc11eb4441e552426d00c150602b6c5d5d5fb26ed2a03",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/mock/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "2fcaba2f6f8a5baafab6ff6f87b057173af3971985f0e5e253745c818cb79f79",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/mock/skill.md",
+      "sha256": "2fcaba2f6f8a5baafab6ff6f87b057173af3971985f0e5e253745c818cb79f79",
+      "references": []
+    },
+    {
+      "source": "prd-to-xmind-testcases/references/api-testcases-standard.md",
+      "sourceVersion": "snapshot-868e97a408f6",
+      "sourceSha256": "868e97a408f6b0bed8a3081c50cc889cd57d17a55b622da0f9e4cadc1f9c310f",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/prd-to-xmind-testcases/references/api-testcases-standard.md",
+      "sha256": "bad24e908433383a419b9f702cdabeddadb8af407ba995095d0b58a020d0adfe",
+      "references": []
+    },
+    {
+      "source": "prd-to-xmind-testcases/references/general-testcases-standard.md",
+      "sourceVersion": "snapshot-c126633a97de",
+      "sourceSha256": "c126633a97ded79f01f7b70296d5a4c8e92b3544130cd7c3a69c40266ea3877f",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/prd-to-xmind-testcases/references/general-testcases-standard.md",
+      "sha256": "9686a86ebdd6a5a7895bb83103e6fff9469179b032a644ef59bdb18bb0f1b9fc",
+      "references": []
+    },
+    {
+      "source": "prd-to-xmind-testcases/references/performance-testcases-standard.md",
+      "sourceVersion": "snapshot-467ad89ada5d",
+      "sourceSha256": "467ad89ada5d7f4304fd56d7870a0c852ca754e2c940eedda99901a590123c63",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/prd-to-xmind-testcases/references/performance-testcases-standard.md",
+      "sha256": "dc222d875696fdda11bf4956a88565f393c8c99a56c6b9d40ca858cd05c713b5",
+      "references": []
+    },
+    {
+      "source": "prd-to-xmind-testcases/references/testcase-structure.md",
+      "sourceVersion": "snapshot-127def9a5405",
+      "sourceSha256": "127def9a5405428a7c816c132e460fc7609f17fe61f99a7b62db76a1940ecf57",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/prd-to-xmind-testcases/references/testcase-structure.md",
+      "sha256": "2e52c2731a8f7e974170c29ec6f9b3c2d58e261f38eac36922f16e500d15a88e",
+      "references": [
+        "META-INF/karate/skills/prd-to-xmind-testcases/references/api-testcases-standard.md",
+        "META-INF/karate/skills/prd-to-xmind-testcases/references/general-testcases-standard.md",
+        "META-INF/karate/skills/prd-to-xmind-testcases/references/performance-testcases-standard.md"
+      ]
+    },
+    {
+      "source": "prd-to-xmind-testcases/references/xmind-outline-format.md",
+      "sourceVersion": "snapshot-fef912b7aa74",
+      "sourceSha256": "fef912b7aa744f36ffaeef044606df69bcba2641b6ac4b3bdef382e37f994a02",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/prd-to-xmind-testcases/references/xmind-outline-format.md",
+      "sha256": "c581eaea0db8fa0a523438b7fe5d3320f380d251e8df69907b23ebda2d7a741a",
+      "references": []
+    },
+    {
+      "source": "prd-to-xmind-testcases/SKILL.md",
+      "sourceVersion": "snapshot-2e5a62bc3339",
+      "sourceSha256": "2e5a62bc33399b1ea4d9b1eebaeb2e67280bece7d1238a26eb40d24dbfffb80b",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/prd-to-xmind-testcases/skill.md",
+      "sha256": "fdb9f6f382556bdac91a52e9bfdbee2f9f27fb5aaab3af4644ea7f2cfe52fbd0",
+      "references": [
+        "META-INF/karate/skills/prd-to-xmind-testcases/references/api-testcases-standard.md",
+        "META-INF/karate/skills/prd-to-xmind-testcases/references/general-testcases-standard.md",
+        "META-INF/karate/skills/prd-to-xmind-testcases/references/performance-testcases-standard.md"
+      ]
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/rating-setup/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "a2e6a8d6872832318c950702a34becae9480a1db2d39bef0d12b9bd454590de6",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/rating-setup/skill.md",
+      "sha256": "a2e6a8d6872832318c950702a34becae9480a1db2d39bef0d12b9bd454590de6",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/rating-setup/topics/algorithm.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "d9b820f07e7ee8ea5b12e8abeead026ddedcc46febea49436276055df138e201",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/rating-setup/topics/algorithm.md",
+      "sha256": "d9b820f07e7ee8ea5b12e8abeead026ddedcc46febea49436276055df138e201",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/rating-setup/topics/revision.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "d2e5a557b82e2748d8329b93e8e32e9082fdfc51d001c7e1ec7196d3951e2bc7",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/rating-setup/topics/revision.md",
+      "sha256": "d2e5a557b82e2748d8329b93e8e32e9082fdfc51d001c7e1ec7196d3951e2bc7",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/rating-setup/topics/setup.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "2856a014295d708e1d1afa42d9e025c575d818fcd1571014408afc916bdf1210",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/rating-setup/topics/setup.md",
+      "sha256": "2856a014295d708e1d1afa42d9e025c575d818fcd1571014408afc916bdf1210",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/record-to-api/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "f57575bceda630e6c49fa2854884d581587ba49de63432cf9db47b321b7f3d4e",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/record-to-api/skill.md",
+      "sha256": "f57575bceda630e6c49fa2854884d581587ba49de63432cf9db47b321b7f3d4e",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/record-to-check/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "537a893091bffa755baa5900f7acfaed131cbcc3a12f5e39416ef7f2640b09c3",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/record-to-check/skill.md",
+      "sha256": "537a893091bffa755baa5900f7acfaed131cbcc3a12f5e39416ef7f2640b09c3",
+      "references": []
+    },
+    {
+      "source": "qa-skills/requirement-clarification-test/SKILL.md",
+      "sourceVersion": "snapshot-f69aff292f1d",
+      "sourceSha256": "f69aff292f1de6140ad1af41ae1d487d2dc1d95ab973a2ae1d90d1565792a896",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/requirement-clarification-test/skill.md",
+      "sha256": "516cdb6a617ecc00699b736c34f49c028ba59b2bcf4abf6b589484bf047398a3",
+      "references": []
+    },
+    {
+      "source": "qa-skills/requirement-clarification-test/references/output-contract.md",
+      "sourceVersion": "snapshot-f02b2a326eb3",
+      "sourceSha256": "f02b2a326eb37c4f7aad1460eaaf69e90058eb6c56f7b887a500aa9a9477afa5",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/requirement-clarification-test/topics/output-contract.md",
+      "sha256": "a0053f03c00b163730cf1472c88414c69efda2f744d2a31667d2992d758d4467",
+      "references": []
+    },
+    {
+      "source": "qa-skills/requirement-test-workbench/SKILL.md",
+      "sourceVersion": "snapshot-44d07e34c6ca",
+      "sourceSha256": "44d07e34c6cae606da8a5bb0b7999546417775d5d028c559d28b71500df6bf2b",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/requirement-test-workbench/skill.md",
+      "sha256": "a694a8c494b06fba7b997f14f71c0deb8c5bea10b052a1662de2ea8944d9713d",
+      "references": []
+    },
+    {
+      "source": "qa-skills/requirement-test-workbench/references/output-contract.md",
+      "sourceVersion": "snapshot-f77f865b5d7e",
+      "sourceSha256": "f77f865b5d7e5412acebb2d77dd35755a6ded165cd920ef20d7f47ea02499ad5",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/requirement-test-workbench/topics/output-contract.md",
+      "sha256": "6eafb900ab929ea07c6ac3cf5a36b80a9f4cdcd9515c03be6c3e2fa42673f004",
+      "references": [
+        "META-INF/karate/skills/requirement-test-workbench/topics/test-suite-grouping.md",
+        "META-INF/karate/skills/requirement-test-workbench/topics/test-type-standards.md"
+      ]
+    },
+    {
+      "source": "qa-skills/requirement-test-workbench/references/design-and-mindmap.md",
+      "sourceVersion": "snapshot-e0b12c573f43",
+      "sourceSha256": "e0b12c573f43175a53cdeedbd82bc645ce25effd4a819873a9bfe3d91893e17d",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/requirement-test-workbench/topics/pencil-snapshot.md",
+      "sha256": "97e84648778558f3c31b9649336413d60a656f032d8d432c7dc7db23b3fe6ba0",
+      "references": []
+    },
+    {
+      "source": "qa-skills/requirement-test-workbench/references/test-suite-grouping.md",
+      "sourceVersion": "snapshot-c14258794d2c",
+      "sourceSha256": "c14258794d2c5e9ba0e752beb6b9ecd976145386a392a981fae14011ca033054",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/requirement-test-workbench/topics/test-suite-grouping.md",
+      "sha256": "3a7969cf8ec96d88785a2b770a1ae722f0630389e0d23786b53d9fa4d8d8e79a",
+      "references": [
+        "META-INF/karate/skills/requirement-test-workbench/topics/test-type-standards.md"
+      ]
+    },
+    {
+      "source": "qa-skills/requirement-test-workbench/references/test-type-standards.md",
+      "sourceVersion": "snapshot-ee3467ebcc54",
+      "sourceSha256": "ee3467ebcc548021e0d8878495cb02f9a802db07be154480bd064c7588da7fc7",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/requirement-test-workbench/topics/test-type-standards.md",
+      "sha256": "d58bc9edf05b25164fa6a9a729a0a65e11e8e9ea61f66dc80349e8ab5e826594",
+      "references": [
+        "META-INF/karate/skills/requirement-test-workbench/topics/test-suite-grouping.md"
+      ]
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/requirements/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "52e3a6ed78e6c0d6ecb6681f575a07a00193980597f724c0207723ce5d8f9370",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/requirements/skill.md",
+      "sha256": "52e3a6ed78e6c0d6ecb6681f575a07a00193980597f724c0207723ce5d8f9370",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/requirements/topics/authoring.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "ec355024642d1cdbcf6d65bd6af7bd6b2514a4e1648d1faf22db7df5a6d8aba8",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/requirements/topics/authoring.md",
+      "sha256": "ec355024642d1cdbcf6d65bd6af7bd6b2514a4e1648d1faf22db7df5a6d8aba8",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/requirements/topics/semantic-review.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "20b19f8f49dcf7c2b7bbc333e4cb8f45c73ce68b08db2a37292297b9c12bb146",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/requirements/topics/semantic-review.md",
+      "sha256": "20b19f8f49dcf7c2b7bbc333e4cb8f45c73ce68b08db2a37292297b9c12bb146",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/review/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "be5da783115bdfbb5d701627c14f93e0ba9998ba816150bc9c50e98063e1c89b",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/review/skill.md",
+      "sha256": "be5da783115bdfbb5d701627c14f93e0ba9998ba816150bc9c50e98063e1c89b",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/review/topics/assertion-strength.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "0dc6ae7720c931ba1d2b88dd0144ecc44a49419a3379308ff2cec0ab5c76ce21",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/review/topics/assertion-strength.md",
+      "sha256": "0dc6ae7720c931ba1d2b88dd0144ecc44a49419a3379308ff2cec0ab5c76ce21",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/review/topics/feature-file-review.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "e89f247b0b8715ea6bfe7b0017ed0e71fb53970789dfa73b6b506df6dddaa623",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/review/topics/feature-file-review.md",
+      "sha256": "e89f247b0b8715ea6bfe7b0017ed0e71fb53970789dfa73b6b506df6dddaa623",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/rule-authoring/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "4fd002345727cecb0c44f0ab0a87cef0cdb8b90d5fe88003721860d8beb01851",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/rule-authoring/skill.md",
+      "sha256": "4fd002345727cecb0c44f0ab0a87cef0cdb8b90d5fe88003721860d8beb01851",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/rule-authoring/topics/check-findings.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "4aaa9b1a5d119bc227d60fe36e7c74bbe9578aa8e919a45630a46b55a9546fae",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/rule-authoring/topics/check-findings.md",
+      "sha256": "4aaa9b1a5d119bc227d60fe36e7c74bbe9578aa8e919a45630a46b55a9546fae",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/rule-authoring/topics/negative-scenarios.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "7a8d72a04ddd6202ca4aef6a5c60a19661edb65c76082225cfb5019e834f296f",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/rule-authoring/topics/negative-scenarios.md",
+      "sha256": "7a8d72a04ddd6202ca4aef6a5c60a19661edb65c76082225cfb5019e834f296f",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/rule-authoring/topics/properties.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "0fd43171474343e6d7f0180753a42f7ec8437a2ba890acd06b762ce22f2bca7a",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/rule-authoring/topics/properties.md",
+      "sha256": "0fd43171474343e6d7f0180753a42f7ec8437a2ba890acd06b762ce22f2bca7a",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/rule-authoring/topics/requirements-linking.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "2517bf80e08a4524f424522de41da6065528406b3a4d5d4686d1c8041ac1cf7c",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/rule-authoring/topics/requirements-linking.md",
+      "sha256": "2517bf80e08a4524f424522de41da6065528406b3a4d5d4686d1c8041ac1cf7c",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/scaffold-from-asyncapi/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "a9887bedb44c5dffc2504ce7da8f3d56e386e5ce79b2d52191daa69d6be21ed5",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/scaffold-from-asyncapi/skill.md",
+      "sha256": "a9887bedb44c5dffc2504ce7da8f3d56e386e5ce79b2d52191daa69d6be21ed5",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/scaffold-from-openapi/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "b34093d3b33227390ae303df67b957f6c921271716abd82a658ab098ef5dd7c6",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/scaffold-from-openapi/skill.md",
+      "sha256": "b34093d3b33227390ae303df67b957f6c921271716abd82a658ab098ef5dd7c6",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/scaffold-from-openapi/topics/reverse-engineer-requirements.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "e3199f77e7cb3cb51f90c514b1df96c70fd14f27b9f7746d6a35ed43e5ed9055",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/scaffold-from-openapi/topics/reverse-engineer-requirements.md",
+      "sha256": "e3199f77e7cb3cb51f90c514b1df96c70fd14f27b9f7746d6a35ed43e5ed9055",
+      "references": []
+    },
+    {
+      "source": "qa-skills/test-case-quality-audit/SKILL.md",
+      "sourceVersion": "snapshot-b992aca0f822",
+      "sourceSha256": "b992aca0f82269835f42cce62429cf656402696fe60741c6c1867265675fb128",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/test-case-quality-audit/skill.md",
+      "sha256": "69d9346a24a90e930a3f98a3bf6a4a02634d9f1e0c4f54b988598a5beb32f1a0",
+      "references": []
+    },
+    {
+      "source": "qa-skills/test-case-quality-audit/SKILL.md",
+      "sourceVersion": "snapshot-b992aca0f822",
+      "sourceSha256": "b992aca0f82269835f42cce62429cf656402696fe60741c6c1867265675fb128",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/test-case-quality-audit/topics/audit-contract.md",
+      "sha256": "60493cf84230fdfdb69746aa66895b928ff03bf240037d61c3075e8f4b1d942a",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/test-flow/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "e533877168096bcbc15e30aa0495783421f58d9c883c7afb9e0c35eab10fdb4f",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/test-flow/skill.md",
+      "sha256": "e533877168096bcbc15e30aa0495783421f58d9c883c7afb9e0c35eab10fdb4f",
+      "references": [
+        "META-INF/karate/skills/test-flow/topics/execution-and-reports.md",
+        "META-INF/karate/skills/test-flow/topics/routing.md"
+      ]
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/test-flow/topics/diagnosis-and-repair.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "2eee812cc8c3ce430c70016af9632cddf9a2594803541d980ca5c3071c78b286",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/test-flow/topics/diagnosis-and-repair.md",
+      "sha256": "2eee812cc8c3ce430c70016af9632cddf9a2594803541d980ca5c3071c78b286",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/test-flow/topics/execution-and-reports.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "54969848ac927e202399bb2c7256a3015d8aa57a7ab8f81bf16d5fdc34a551c3",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/test-flow/topics/execution-and-reports.md",
+      "sha256": "54969848ac927e202399bb2c7256a3015d8aa57a7ab8f81bf16d5fdc34a551c3",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/test-flow/topics/rest-authoring.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "0dd99fdd17573c4b735c295a0596b81b7f48d7c03ed1182883b713cc16cc5cfb",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/test-flow/topics/rest-authoring.md",
+      "sha256": "0dd99fdd17573c4b735c295a0596b81b7f48d7c03ed1182883b713cc16cc5cfb",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/test-flow/topics/routing.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "869a6abc936d38fde716183015243a341069a2043ac0ec72f7e56b7d32eaaf9d",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/test-flow/topics/routing.md",
+      "sha256": "869a6abc936d38fde716183015243a341069a2043ac0ec72f7e56b7d32eaaf9d",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/test-flow/topics/web-authoring.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "01f1c87c35f07c7255ee5504bd298dd8b09e3f84d083559adcbb32ef1bcebb68",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/test-flow/topics/web-authoring.md",
+      "sha256": "01f1c87c35f07c7255ee5504bd298dd8b09e3f84d083559adcbb32ef1bcebb68",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/twin-authoring/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "fa88ff552547486d7232a5d36b790df206df87125ac973cc580dcab2d11c9260",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/twin-authoring/skill.md",
+      "sha256": "fa88ff552547486d7232a5d36b790df206df87125ac973cc580dcab2d11c9260",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/twin-authoring/topics/binding.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "b1e93d6b3d8e602db0eaa3595b230715d3af29d43c601d1016d885afe50468f6",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/twin-authoring/topics/binding.md",
+      "sha256": "b1e93d6b3d8e602db0eaa3595b230715d3af29d43c601d1016d885afe50468f6",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/twin-authoring/topics/findings.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "4d1f5b80c6df94255b08fe8dfd2471b6d7076e6a21a2ac840417eac75dcfb722",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/twin-authoring/topics/findings.md",
+      "sha256": "4d1f5b80c6df94255b08fe8dfd2471b6d7076e6a21a2ac840417eac75dcfb722",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/twin-authoring/topics/live.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "1c4c26a26d6ade71bdaa57c3e97aa3f2659233efc219ca1969377c518c5091b8",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/twin-authoring/topics/live.md",
+      "sha256": "1c4c26a26d6ade71bdaa57c3e97aa3f2659233efc219ca1969377c518c5091b8",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/twin-authoring/topics/plan.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "ce965793e9e41996c742425e0a9e11f2bd985cd0a4eb7edeedc26782584a70ad",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/twin-authoring/topics/plan.md",
+      "sha256": "ce965793e9e41996c742425e0a9e11f2bd985cd0a4eb7edeedc26782584a70ad",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/twin-authoring/topics/play.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "a84088ee465b5a81024a6320cdc6bba9dd5e822242fb2aed15fd52981195692f",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/twin-authoring/topics/play.md",
+      "sha256": "a84088ee465b5a81024a6320cdc6bba9dd5e822242fb2aed15fd52981195692f",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/twin-authoring/topics/required-rows.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "d1759f5b161be733b2540d2242b4e51e46d2a948745d8152bb5e5556d56e6735",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/twin-authoring/topics/required-rows.md",
+      "sha256": "d1759f5b161be733b2540d2242b4e51e46d2a948745d8152bb5e5556d56e6735",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/twin-authoring/topics/sequences.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "47b52e01ecb8b846c36efb0511386d2be881c531190eed704b336748f812d6f5",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/twin-authoring/topics/sequences.md",
+      "sha256": "47b52e01ecb8b846c36efb0511386d2be881c531190eed704b336748f812d6f5",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/skills/websocket/skill.md",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "d1d4fd1367f8916c2e278c19b318d8797cc921c1b89042c8840211cea14ff585",
+      "classification": "normative",
+      "path": "META-INF/karate/skills/websocket/skill.md",
+      "sha256": "d1d4fd1367f8916c2e278c19b318d8797cc921c1b89042c8840211cea14ff585",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/test-flow/analysis-envelope.schema.json",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "f41d6710bcabb39110f386a58e44cbb77774180c460379692dcf1e06457b5139",
+      "classification": "normative",
+      "path": "META-INF/karate/test-flow/analysis-envelope.schema.json",
+      "sha256": "f41d6710bcabb39110f386a58e44cbb77774180c460379692dcf1e06457b5139",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/test-flow/analysis-report.schema.json",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "00f6fdb913e0fcfb175415315701222a18df51867475723ee7b1e4f9f8916ba6",
+      "classification": "normative",
+      "path": "META-INF/karate/test-flow/analysis-report.schema.json",
+      "sha256": "00f6fdb913e0fcfb175415315701222a18df51867475723ee7b1e4f9f8916ba6",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/test-flow/bug-draft.schema.json",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "f4777ca72478e8116005de705658964d0703b8214ec62d461e2a361dce518ed9",
+      "classification": "normative",
+      "path": "META-INF/karate/test-flow/bug-draft.schema.json",
+      "sha256": "f4777ca72478e8116005de705658964d0703b8214ec62d461e2a361dce518ed9",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/test-flow/canonical-case.schema.json",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "e05d0c166f53e3211adfab4d2fed4de7a0a03d5c8be9a7fc0c40932679219401",
+      "classification": "normative",
+      "path": "META-INF/karate/test-flow/canonical-case.schema.json",
+      "sha256": "e05d0c166f53e3211adfab4d2fed4de7a0a03d5c8be9a7fc0c40932679219401",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/test-flow/clarification-report.schema.json",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "594651fde85da1d8d651ce140b7865acb3fefa30c373c9d8af27b2d3b50df1ec",
+      "classification": "normative",
+      "path": "META-INF/karate/test-flow/clarification-report.schema.json",
+      "sha256": "594651fde85da1d8d651ce140b7865acb3fefa30c373c9d8af27b2d3b50df1ec",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/test-flow/source-manifest.schema.json",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "c8e01cb41d0c6227b08e9005551f9fc64b192a900a8aacd24df9bc1aa6172e3a",
+      "classification": "normative",
+      "path": "META-INF/karate/test-flow/source-manifest.schema.json",
+      "sha256": "c8e01cb41d0c6227b08e9005551f9fc64b192a900a8aacd24df9bc1aa6172e3a",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/assets/Prompt测试案例库.md",
+      "sourceVersion": "1.0.0+5f231a50ca93",
+      "sourceSha256": "5f231a50ca9331957597c0d4f797db105c637bf362d7b310e59fd97a14d1212f",
+      "classification": "library",
+      "workflow": "prompt",
+      "path": "META-INF/karate/test-flow/toolbox/assets/Prompt测试案例库.md",
+      "sha256": "7080db71565de24c08bcac7525c80e8c018bff9fd46afa45261794e57480b82a",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/assets/SQL风险库.md",
+      "sourceVersion": "1.0.0+bbc78d128f0c",
+      "sourceSha256": "bbc78d128f0cb4728ea0a42e093c0c501efad2ed5905fdd287a9e319cd292c13",
+      "classification": "library",
+      "workflow": "sql",
+      "path": "META-INF/karate/test-flow/toolbox/assets/SQL风险库.md",
+      "sha256": "fddb842e273663c3ccb5b5fac7f40627c421e28c42a1a094a081caadd64e0d89",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/assets/历史Bug库.md",
+      "sourceVersion": "1.0.0+7d7116b87b37",
+      "sourceSha256": "7d7116b87b37e3a3de0d43bfda809954fa2adfb684794dd64ba01578bdbaa3c5",
+      "classification": "library",
+      "workflow": "bug",
+      "path": "META-INF/karate/test-flow/toolbox/assets/历史Bug库.md",
+      "sha256": "e35497ac600a993b5943504a0608e449594c17d8fe7966cec096e92760893b8e",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/assets/回归规则库.md",
+      "sourceVersion": "1.0.0+5553362a83d3",
+      "sourceSha256": "5553362a83d3e0cf931590595c8bc4eab04514c4e1511a98d375d9f378e54379",
+      "classification": "library",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/assets/回归规则库.md",
+      "sha256": "824cd1dcbf8309784b803122e49ad4bc568df453355fcb3126ee27c86406d250",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/assets/日志规律库.md",
+      "sourceVersion": "1.0.0+956afb148345",
+      "sourceSha256": "956afb1483455abc2716a8b360c552a4f20df339340e087bf349391eb0a87ed8",
+      "classification": "library",
+      "workflow": "log",
+      "path": "META-INF/karate/test-flow/toolbox/assets/日志规律库.md",
+      "sha256": "1618924f96df3fe5a38836be0585fad837a04be76ed365a04d614fcd4274f8ff",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/outputs/Bug分析输出格式.md",
+      "sourceVersion": "1.0.0+26ed012bd523",
+      "sourceSha256": "26ed012bd5238997dc771c6fe36b04cbfd4bccb41a73ff2bb965b811d3755a8c",
+      "classification": "normative",
+      "workflow": "bug",
+      "path": "META-INF/karate/test-flow/toolbox/outputs/Bug分析输出格式.md",
+      "sha256": "07c9e7c4ffd0eeeceab1c4501238b7946bc0b6522fc00c5e86b9bf1cbde00126",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/outputs/Prompt测试报告输出格式.md",
+      "sourceVersion": "1.0.0+15ff504c7389",
+      "sourceSha256": "15ff504c738980cf3b9c85108c411ccc29fc8de132cf355f7b54afd65827c402",
+      "classification": "normative",
+      "workflow": "prompt",
+      "path": "META-INF/karate/test-flow/toolbox/outputs/Prompt测试报告输出格式.md",
+      "sha256": "a3c4e53460208c013b230316dad3bf081a58db4e8facbf29ff1e8c88a8329ee4",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/outputs/SQL分析输出格式.md",
+      "sourceVersion": "1.0.0+69b09a3d6e52",
+      "sourceSha256": "69b09a3d6e52059e96acae9d8b802e13614f82bb49d8f66f3cd82a1d61485f4f",
+      "classification": "normative",
+      "workflow": "sql",
+      "path": "META-INF/karate/test-flow/toolbox/outputs/SQL分析输出格式.md",
+      "sha256": "9e6d7688521b46ffcd0acf5a4763816698127caf7e35c8c87bd7726c65b52214",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/outputs/missing_evidence_checklist.md",
+      "sourceVersion": "1.0.0+fdae46841bc9",
+      "sourceSha256": "fdae46841bc9761725e92aa19e2bd0ec86a1337796b05593f7bd9bf6c31237b6",
+      "classification": "normative",
+      "workflow": "common",
+      "path": "META-INF/karate/test-flow/toolbox/outputs/missing_evidence_checklist.md",
+      "sha256": "5cec2795f582cb1174c8c4cd67438d9dc84ed0428b6490a695281a1ac309b133",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/outputs/回归测试清单输出格式.md",
+      "sourceVersion": "1.0.0+feb39eaf6b68",
+      "sourceSha256": "feb39eaf6b6877f7cbb00ca380cef8d502c5c12b9ac8fa53857d9c09df949d83",
+      "classification": "normative",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/outputs/回归测试清单输出格式.md",
+      "sha256": "7769007e108db4c566ed58fa41b881e40f56b545535716552234943922c900ea",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/outputs/日志排查输出格式.md",
+      "sourceVersion": "1.0.0+3e221269319e",
+      "sourceSha256": "3e221269319eac85f847c22434440ee50f66fe02abc1af8a3e6727d451fb9e02",
+      "classification": "normative",
+      "workflow": "log",
+      "path": "META-INF/karate/test-flow/toolbox/outputs/日志排查输出格式.md",
+      "sha256": "f6cc2406a6cb231981da34129e46a2c5b05d64af51fc75d861be99fb3ce30851",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/prompts/Bug分析助手Prompt.md",
+      "sourceVersion": "1.0.0+1e4dc18feaad",
+      "sourceSha256": "1e4dc18feaad2e380de6f3a32aba4dcecf0474d08395c6a358b9209df0df20a3",
+      "classification": "normative",
+      "workflow": "bug",
+      "path": "META-INF/karate/test-flow/toolbox/prompts/Bug分析助手Prompt.md",
+      "sha256": "564c1655f99b7486753798f1ff29cca8518512f27542f7888c2ddfbe540245f4",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/prompts/Prompt测试助手Prompt.md",
+      "sourceVersion": "1.0.0+c5a4f24d46c1",
+      "sourceSha256": "c5a4f24d46c1ad67ae12235146ae9eb4633e5c628e4c581245ffcdd66dd0e5f3",
+      "classification": "normative",
+      "workflow": "prompt",
+      "path": "META-INF/karate/test-flow/toolbox/prompts/Prompt测试助手Prompt.md",
+      "sha256": "a58ceaf5caa0e1765be1953d482c174ce2bbabf45140dac549c757c2d1e45795",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/prompts/SQL分析助手Prompt.md",
+      "sourceVersion": "1.0.0+9d77b40bb030",
+      "sourceSha256": "9d77b40bb030d3c7720e106da3768b92391db407b7df00a80cdf4850e23ae5ed",
+      "classification": "normative",
+      "workflow": "sql",
+      "path": "META-INF/karate/test-flow/toolbox/prompts/SQL分析助手Prompt.md",
+      "sha256": "33ed335c972262885bf322acc412562bcdc55e530c11234fee3b363cf51be8b8",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/prompts/回归测试助手Prompt.md",
+      "sourceVersion": "1.0.0+9edcd739c444",
+      "sourceSha256": "9edcd739c444376dd0c859add0a265c74dd31ad4c745644cfdf557d2875fe0f2",
+      "classification": "normative",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/prompts/回归测试助手Prompt.md",
+      "sha256": "687ba2a58485cc35d00b94b89f853be23ac841b2fb2a9a76a7241e5e519868de",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/prompts/待测Prompt-Bug分析.md",
+      "sourceVersion": "1.0.0+eebd5566f9c0",
+      "sourceSha256": "eebd5566f9c0f3a1eb3a7bdb6e28227b652ee088e13087a7c795063bc41a3f1f",
+      "classification": "fixture",
+      "workflow": "bug",
+      "path": "META-INF/karate/test-flow/toolbox/prompts/待测Prompt-Bug分析.md",
+      "sha256": "3fe45ca5e360c8b6ebfbac78980ded61cc7ec502fb89b96dfc5b418d141fb0dd",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/prompts/待测Prompt-用例生成.md",
+      "sourceVersion": "1.0.0+d51768854fbd",
+      "sourceSha256": "d51768854fbd0817dd5b27ee2840702d799362b7aedcdbfb75d4fd48d9afe04c",
+      "classification": "fixture",
+      "workflow": "prompt",
+      "path": "META-INF/karate/test-flow/toolbox/prompts/待测Prompt-用例生成.md",
+      "sha256": "099abfec4b4b35d58b8ed1674bf432de9442f7a0b4b447e78ea3ad6119c4cd69",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/prompts/日志排查助手Prompt.md",
+      "sourceVersion": "1.0.0+d1ae40d953bf",
+      "sourceSha256": "d1ae40d953bf2e60afa0ef928aaea11bf43d7fd7b47e540750fce4dd0782eb04",
+      "classification": "normative",
+      "workflow": "log",
+      "path": "META-INF/karate/test-flow/toolbox/prompts/日志排查助手Prompt.md",
+      "sha256": "afc8bf74431d31083ab690495654f83b44ddf54ead271f159795ee62d5bee41f",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/records/运行记录模板.md",
+      "sourceVersion": "1.0.0+88e71f271eca",
+      "sourceSha256": "88e71f271eca602c112876f47d62716a9680706576806e0e5d647d9256f76a20",
+      "classification": "template",
+      "workflow": "none",
+      "path": "META-INF/karate/test-flow/toolbox/records/运行记录模板.md",
+      "sha256": "6824cc97be0f9ab4aab1f4e4d547192611dc9d3ec7ada20802de976147dcb9bf",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/bug-analysis/bug-analysis-workflow.md",
+      "sourceVersion": "1.0.0+32568b79058d",
+      "sourceSha256": "32568b79058d18f45cdb690e5d96f2f7e7140beea2cc6c6f179dcecc67e85d74",
+      "classification": "library",
+      "workflow": "bug",
+      "path": "META-INF/karate/test-flow/toolbox/references/bug-analysis/bug-analysis-workflow.md",
+      "sha256": "fcaab5cf9da764d3784e73bd66549798aaa43f473d73e6cdc59ce686ee57a78f",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/bug-analysis/bug-input-template.md",
+      "sourceVersion": "1.0.0+d7f3544f7801",
+      "sourceSha256": "d7f3544f7801bc05a3e1e494918a37d41f605b65b10c83c2108b219404fc4e1e",
+      "classification": "library",
+      "workflow": "bug",
+      "path": "META-INF/karate/test-flow/toolbox/references/bug-analysis/bug-input-template.md",
+      "sha256": "5d90c97087176c7b3b5612b2eefe4edc0ea6b319164cbfe1df8768d9dc61237a",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/bug-analysis/history-bugs.md",
+      "sourceVersion": "1.0.0+4a657e5f7716",
+      "sourceSha256": "4a657e5f771684633661caa8d4a77951a880d663346188f8d6f315c58b7f7008",
+      "classification": "library",
+      "workflow": "bug",
+      "path": "META-INF/karate/test-flow/toolbox/references/bug-analysis/history-bugs.md",
+      "sha256": "86af8694db6990cba1ac76416defaa5fa16903834098fb3236724a94a3e9a4cc",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/bug-analysis/log-keywords.md",
+      "sourceVersion": "1.0.0+afec21c48f90",
+      "sourceSha256": "afec21c48f9066600fb20f9650a88b221ab73235b1e714d79cb4db20500714d9",
+      "classification": "library",
+      "workflow": "bug",
+      "path": "META-INF/karate/test-flow/toolbox/references/bug-analysis/log-keywords.md",
+      "sha256": "89171bb14d964da4dccffa3d7d9ff3288a19691e47305674e2a89e743b49f0be",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/bug-analysis/module-map.md",
+      "sourceVersion": "1.0.0+060cd44ae8a2",
+      "sourceSha256": "060cd44ae8a2a096aac3079d2a29481e51d8a44d3e534cfca88935c58ee25b05",
+      "classification": "library",
+      "workflow": "bug",
+      "path": "META-INF/karate/test-flow/toolbox/references/bug-analysis/module-map.md",
+      "sha256": "cc578d0f075002777409f34eaa1800e2b3699637bc7dc7f7c9d84d432ae4e43f",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/bug-analysis/risk-levels.md",
+      "sourceVersion": "1.0.0+5bcda3f4d29c",
+      "sourceSha256": "5bcda3f4d29c05f6c97fb4e2d7a57dca82c06f37369555fcbc32c630514f54c4",
+      "classification": "library",
+      "workflow": "bug",
+      "path": "META-INF/karate/test-flow/toolbox/references/bug-analysis/risk-levels.md",
+      "sha256": "1cfe7fcad30177db461ce7d3ecdcc53a5969d4d909effa04a32dd8364ec73c04",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/bug-analysis/sql-snippets.md",
+      "sourceVersion": "1.0.0+1466a081a21b",
+      "sourceSha256": "1466a081a21b47a90e3e4de38126f8b5e351e78b7ad07b659c5e46913fe78538",
+      "classification": "library",
+      "workflow": "bug",
+      "path": "META-INF/karate/test-flow/toolbox/references/bug-analysis/sql-snippets.md",
+      "sha256": "aac85528468985892073449752a97b21a10be01104780be52cdace80fc404338",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/log-analysis/exception_type_map.md",
+      "sourceVersion": "1.0.0+ae51fe950f38",
+      "sourceSha256": "ae51fe950f38ff98798bd7c326c2b1d70d18a0dfea7d51ecae17a3b3fb35e818",
+      "classification": "library",
+      "workflow": "log",
+      "path": "META-INF/karate/test-flow/toolbox/references/log-analysis/exception_type_map.md",
+      "sha256": "2405854c4c8bd27b19bc84803a3e858d24326cbc81b7f7c0f37fdf41361829cc",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/log-analysis/log_keyword_types.md",
+      "sourceVersion": "1.0.0+8befc60f8c13",
+      "sourceSha256": "8befc60f8c13ccc1c242dbdeaee1a3d76a8b557502b8b5bec433135f1decb044",
+      "classification": "library",
+      "workflow": "log",
+      "path": "META-INF/karate/test-flow/toolbox/references/log-analysis/log_keyword_types.md",
+      "sha256": "c472aca6ca642f3ec55e4596728fab461429c8e64a06512f47ecca6da3d198cd",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/log-analysis/log_pattern_history.md",
+      "sourceVersion": "1.0.0+a9a7042f3034",
+      "sourceSha256": "a9a7042f3034f31d45e465e9d1a2bcea740461b7321a86b83b87b95ec476bc50",
+      "classification": "library",
+      "workflow": "log",
+      "path": "META-INF/karate/test-flow/toolbox/references/log-analysis/log_pattern_history.md",
+      "sha256": "34e971dd0d35c6173c50fd4b7bc2aabc43bf9d139e5df151ca112e355de1ce59",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/log-analysis/module_owner_map.md",
+      "sourceVersion": "1.0.0+266e69719ade",
+      "sourceSha256": "266e69719ade6fcb9af495c13a4110f93491a657e58cc15f1c9322d0e7c958c7",
+      "classification": "library",
+      "workflow": "log",
+      "path": "META-INF/karate/test-flow/toolbox/references/log-analysis/module_owner_map.md",
+      "sha256": "81a6d9d4c6a23b8316b118d0207a51088f19a72278c60ece2c4415caeefa20f3",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/log-analysis/service_call_chain.md",
+      "sourceVersion": "1.0.0+5d2491b2440f",
+      "sourceSha256": "5d2491b2440fd771721b2322dc4e14c2d9be0c4e7c22a8fe349cdca4e91d2937",
+      "classification": "library",
+      "workflow": "log",
+      "path": "META-INF/karate/test-flow/toolbox/references/log-analysis/service_call_chain.md",
+      "sha256": "e81988938db38c4cdaa39878ded3b498f6938ebdbfbb8100eef78a8a0fe06d31",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/prompt-test/常见错误对照.md",
+      "sourceVersion": "1.0.0+04c61af6e73e",
+      "sourceSha256": "04c61af6e73e46cf82aeebae7b7fa55a826a1aa199dff977f8c98839d8313a7f",
+      "classification": "library",
+      "workflow": "prompt",
+      "path": "META-INF/karate/test-flow/toolbox/references/prompt-test/常见错误对照.md",
+      "sha256": "269caa6cf39e2570999165e17207d86f2732d561dfc59bc5aa89afb231bc00d4",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/prompt-test/幻觉测试四步法.md",
+      "sourceVersion": "1.0.0+21cf18b01625",
+      "sourceSha256": "21cf18b016254ffa8a29310a42ae7ed7157b30b89618e2045bc3105a3e4c3e06",
+      "classification": "library",
+      "workflow": "prompt",
+      "path": "META-INF/karate/test-flow/toolbox/references/prompt-test/幻觉测试四步法.md",
+      "sha256": "eafb3ee85d6f9277ab65738a81f9fa76a31c87cb13b8806cfa50605735c6ce91",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/prompt-test/测试维度说明.md",
+      "sourceVersion": "1.0.0+08a66f9c08c6",
+      "sourceSha256": "08a66f9c08c65603a0fb8a5ba6094b755a98b132abffc38361790c51913b6307",
+      "classification": "library",
+      "workflow": "prompt",
+      "path": "META-INF/karate/test-flow/toolbox/references/prompt-test/测试维度说明.md",
+      "sha256": "2a6f4c575b9ebc620576b37f90cf7270593acce10a0d947f79a018caaa874c11",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/prompt-test/稳定性检查清单.md",
+      "sourceVersion": "1.0.0+e362fdfc8eb3",
+      "sourceSha256": "e362fdfc8eb395a76b151c0b6fc2b8328b57d05f0af2413fa0a3915135bdcbd9",
+      "classification": "library",
+      "workflow": "prompt",
+      "path": "META-INF/karate/test-flow/toolbox/references/prompt-test/稳定性检查清单.md",
+      "sha256": "a66973d9bbae7f25a6ae881535a80360287f2536b768f836175ca0daae20a9b2",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/regression-test/P0-P3-风险定义.md",
+      "sourceVersion": "1.0.0+16b8c2585a62",
+      "sourceSha256": "16b8c2585a62c6bdd1f833c37490fa60d8be73c90713225974f758beb949ca78",
+      "classification": "library",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/references/regression-test/P0-P3-风险定义.md",
+      "sha256": "a2127f13b7e0c675f6aebd1a4b0990a012349f472fddc30fcd52e1cbd687e77d",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/regression-test/history-bugs-order.md",
+      "sourceVersion": "1.0.0+5f513ea60bf9",
+      "sourceSha256": "5f513ea60bf9b06ba094ed69e11e1951bb2c10b4c4dd4865168d18eb18e39117",
+      "classification": "library",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/references/regression-test/history-bugs-order.md",
+      "sha256": "aed531271cc7857f05959b8c6258dd44f1e0833883c1c540f53aa5a12213424c",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/regression-test/history-bugs-payment.md",
+      "sourceVersion": "1.0.0+1eda465ad468",
+      "sourceSha256": "1eda465ad468f09aa3062a8abfefb069b05036aacf81d19c20cb4fb729e9ac15",
+      "classification": "library",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/references/regression-test/history-bugs-payment.md",
+      "sha256": "ef61edf6621b9fd8709cf672c550a28e9023f48d2f490a4521ee491900c499ba",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/regression-test/module-impact-map.md",
+      "sourceVersion": "1.0.0+6582ed18b91e",
+      "sourceSha256": "6582ed18b91e930c94b6c0e5090142870bf23be41a5738d96e3837da426a2e9a",
+      "classification": "library",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/references/regression-test/module-impact-map.md",
+      "sha256": "99d3f25ac22b7d5ac1a11da47e269bb4887e01e4f1c0517b85ad5150da45f1a6",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/regression-test/业务链路-支付.md",
+      "sourceVersion": "1.0.0+a00cf5045a93",
+      "sourceSha256": "a00cf5045a93bd17c45252de6be5e0b13e3a9e60bb6e386e5455b4803cd1ddca",
+      "classification": "library",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/references/regression-test/业务链路-支付.md",
+      "sha256": "a50f42d3a4ceb5d3bb01ee171562519d7f7eb2daa18dd2e959e9c70d26862e19",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/regression-test/业务链路-订单.md",
+      "sourceVersion": "1.0.0+07ebbd00e781",
+      "sourceSha256": "07ebbd00e781f791b1c0ba0e54193c351cb99b0dbb1e95071f9908b24118185e",
+      "classification": "library",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/references/regression-test/业务链路-订单.md",
+      "sha256": "54ef2c407f8c1ac0987c824176b6ec93cae1982daf4f95cdce4d1f91f5bee464",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/regression-test/回归-风险规则.md",
+      "sourceVersion": "1.0.0+bc69343db6da",
+      "sourceSha256": "bc69343db6da08d148c6a72b0fb0ca4be4062d259160c1d8e3b23f319c8ddb70",
+      "classification": "library",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/references/regression-test/回归-风险规则.md",
+      "sha256": "11e35650b3cb2916402b0767e7179b74c2b761eab27ff7c6dd94f97cc8281d3c",
+      "references": [
+        "META-INF/karate/test-flow/toolbox/references/regression-test/P0-P3-风险定义.md"
+      ]
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/regression-test/输入契约-回归.md",
+      "sourceVersion": "1.0.0+edc07b935401",
+      "sourceSha256": "edc07b93540150b6fcc19fdd211895b764b5c486d2315611b49cb78d18860f01",
+      "classification": "library",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/references/regression-test/输入契约-回归.md",
+      "sha256": "70ad7ed55d1aab11a93bf346f8c06409c30bd3f1f45c10ac8065dd7fad2b1183",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/sql-analysis/api_sql_mapping.md",
+      "sourceVersion": "1.0.0+70a5ad32c9a5",
+      "sourceSha256": "70a5ad32c9a5accbbf386085372865571a9c5df0fedde18ca30b1accf21cd23f",
+      "classification": "fixture",
+      "workflow": "sql",
+      "path": "META-INF/karate/test-flow/toolbox/references/sql-analysis/api_sql_mapping.md",
+      "sha256": "414f7aaeeb1a4f2a47f73c7e789161b1fb407164d9a831a31f52ab7577d726e5",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/sql-analysis/risk_levels.md",
+      "sourceVersion": "1.0.0+aa0c77ae8b26",
+      "sourceSha256": "aa0c77ae8b264f59be5f2df776ba0806d2066818caf92ed51acaa4f522e80349",
+      "classification": "library",
+      "workflow": "sql",
+      "path": "META-INF/karate/test-flow/toolbox/references/sql-analysis/risk_levels.md",
+      "sha256": "b5a8b08c1ac40ef29eb25703de668871440ae8a2ea0b03853dd939490328b997",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/sql-analysis/sql_incident_patterns.md",
+      "sourceVersion": "1.0.0+938b02e563c5",
+      "sourceSha256": "938b02e563c5fd629e54d12ca3aa77c8b23681c9cb7ed0171d9c98fc92720e2a",
+      "classification": "library",
+      "workflow": "sql",
+      "path": "META-INF/karate/test-flow/toolbox/references/sql-analysis/sql_incident_patterns.md",
+      "sha256": "61af126033d8a0dfdcf98f26acbb1ae2606d31d396d95e4c04e6e17c4d42381e",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/sql-analysis/sql_input_contract.yaml",
+      "sourceVersion": "1.0.0+1ed794897f73",
+      "sourceSha256": "1ed794897f73388f7219cfb0c6acc027e26b9a1160a575334cf6a018c7092509",
+      "classification": "library",
+      "workflow": "sql",
+      "path": "META-INF/karate/test-flow/toolbox/references/sql-analysis/sql_input_contract.yaml",
+      "sha256": "51aeeef7c7b87fe9f0e78be8a5b8673b0f0f973885d5ef165d38fbed22cf375c",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/sql-analysis/sql_risk_signals.md",
+      "sourceVersion": "1.0.0+396f9d5cb916",
+      "sourceSha256": "396f9d5cb916b869b0ebb4baf7246ebaa8e9c073703e411f0f99069ef958da3e",
+      "classification": "library",
+      "workflow": "sql",
+      "path": "META-INF/karate/test-flow/toolbox/references/sql-analysis/sql_risk_signals.md",
+      "sha256": "1484b62d667b5012cf4e5507f2ce827a1c517b39f2401d10acc26b016ffa8758",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/sql-analysis/table_data_volume.md",
+      "sourceVersion": "1.0.0+6bde007f7ccd",
+      "sourceSha256": "6bde007f7ccdd56e66f3261ceaa75c0784c04b86edc7e97b45e1bd218017be2f",
+      "classification": "fixture",
+      "workflow": "sql",
+      "path": "META-INF/karate/test-flow/toolbox/references/sql-analysis/table_data_volume.md",
+      "sha256": "9d466088fb7cfa8d4abaefb093c1175861562218adbc78612ccfd515e63fb9cf",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/references/sql-analysis/table_ddl.md",
+      "sourceVersion": "1.0.0+115f1e6a89b3",
+      "sourceSha256": "115f1e6a89b3f4e565206b6fb2e68aa659e783dad9235ef2f43aaf334b2a0355",
+      "classification": "fixture",
+      "workflow": "sql",
+      "path": "META-INF/karate/test-flow/toolbox/references/sql-analysis/table_ddl.md",
+      "sha256": "2ec91b2fb7cf7a926a215f138cddbf741e8221cd970c9eb06bb98b005796af1f",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/system/AI测试工作台总规则.md",
+      "sourceVersion": "1.0.0+f662819a2d9c",
+      "sourceSha256": "f662819a2d9ca0d4a97daf56f94ed78c688df62adb3fd2d5ad648ae35091cdb6",
+      "classification": "normative",
+      "workflow": "common",
+      "path": "META-INF/karate/test-flow/toolbox/system/AI测试工作台总规则.md",
+      "sha256": "ddfd1876ec20777ef677e58e96437237ed5ba29c292e43e47e62845f806c3e08",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/system/test_assistant_system.md",
+      "sourceVersion": "1.0.0+eb2de20c32af",
+      "sourceSha256": "eb2de20c32aff7f1c87673061fc65b77a5c94183e8d99610371fb270533d480b",
+      "classification": "normative",
+      "workflow": "prompt",
+      "path": "META-INF/karate/test-flow/toolbox/system/test_assistant_system.md",
+      "sha256": "3ed615ce3213b69085744bf9db7d20281d5f3b756206c1874927174c9e2e857e",
+      "references": [
+        "META-INF/karate/test-flow/toolbox/templates/team_output_columns.md"
+      ]
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/system/人工复核规则.md",
+      "sourceVersion": "1.0.0+62097ab35687",
+      "sourceSha256": "62097ab35687daef686f33cefec2e7d4e6ac785399ad95994884ad383be8414e",
+      "classification": "normative",
+      "workflow": "common",
+      "path": "META-INF/karate/test-flow/toolbox/system/人工复核规则.md",
+      "sha256": "f610acb879ed6d0d9e02bac6290023a18f3d341916a50975c3a69f1f0b360976",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/system/风险等级规则.md",
+      "sourceVersion": "1.0.0+3c81965951bc",
+      "sourceSha256": "3c81965951bc8c3206d81ba2524cb937244263d59d85e7f2777fbfbaec3d558e",
+      "classification": "normative",
+      "workflow": "common",
+      "path": "META-INF/karate/test-flow/toolbox/system/风险等级规则.md",
+      "sha256": "a4a67dbf820aa3ad190e2d589f05a080938061b8dce6d88106332eef41c43127",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/templates/bug_input.yaml",
+      "sourceVersion": "1.0.0+b7ab03107b47",
+      "sourceSha256": "b7ab03107b47642acd22f78b1249da460d88568f963c0388b66ec0eeb18a963d",
+      "classification": "template",
+      "workflow": "none",
+      "path": "META-INF/karate/test-flow/toolbox/templates/bug_input.yaml",
+      "sha256": "18314400194c870d2a56db4865ef03cb600e2b7392c3dab0e7fe0ba675b45259",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/templates/log_input.yaml",
+      "sourceVersion": "1.0.0+61ccf8b3e4c2",
+      "sourceSha256": "61ccf8b3e4c216bae757e84be9e33ee8069f0c09d54d619e317d82552649a9d2",
+      "classification": "template",
+      "workflow": "none",
+      "path": "META-INF/karate/test-flow/toolbox/templates/log_input.yaml",
+      "sha256": "8b00a112e169d38af7a8fee62cef9749d8a2e1fd7f53411bd0b71c3c472b0583",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/templates/prompt_test_plan.md",
+      "sourceVersion": "1.0.0+f1e81f000341",
+      "sourceSha256": "f1e81f0003411aad2d91fd3b0701c5422ed1c19a70201cb1bb1e08141104c3d9",
+      "classification": "template",
+      "workflow": "none",
+      "path": "META-INF/karate/test-flow/toolbox/templates/prompt_test_plan.md",
+      "sha256": "ef23fa05e7b39940e955c8a4541cd8d33e142a88df2caf3a55342e71ced437f8",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/templates/release_change.md",
+      "sourceVersion": "1.0.0+f4e75001fd37",
+      "sourceSha256": "f4e75001fd376518ae0251af8c8a6d6f00b46f2a2faae887ba8f87ac63053cd3",
+      "classification": "template",
+      "workflow": "none",
+      "path": "META-INF/karate/test-flow/toolbox/templates/release_change.md",
+      "sha256": "2a699e12b656c8dedcfc28ebe9f3cf9945ab67e7e4fe46fe2c34a638a9500a16",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/templates/sql_input.yaml",
+      "sourceVersion": "1.0.0+8dc36a7cf372",
+      "sourceSha256": "8dc36a7cf3722355146707562fddb3a23df8591df21c7cfee4d8d6e5da0a9763",
+      "classification": "template",
+      "workflow": "none",
+      "path": "META-INF/karate/test-flow/toolbox/templates/sql_input.yaml",
+      "sha256": "fc32fb5252a9e871ced2eda1bd2b4ee03d8cefdd8644dc4effa7fcb04268f141",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/templates/team_output_columns.md",
+      "sourceVersion": "1.0.0+a95de4e9b386",
+      "sourceSha256": "a95de4e9b386c4c5c0fb67d8022d39f839a99d25830554b9f4f96b06c737c9a9",
+      "classification": "template",
+      "workflow": "none",
+      "path": "META-INF/karate/test-flow/toolbox/templates/team_output_columns.md",
+      "sha256": "dfad3244e1c2d1e747a08d17ef50f89a257c401bd30ba89cfa5947af93529733",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/workflows/Bug分析工作流.md",
+      "sourceVersion": "1.0.0+5dd47530047d",
+      "sourceSha256": "5dd47530047d68f2e66ad0847ce14e5c70a9805dd89822fb40f371e8b38817b3",
+      "classification": "normative",
+      "workflow": "bug",
+      "path": "META-INF/karate/test-flow/toolbox/workflows/Bug分析工作流.md",
+      "sha256": "81a1b754d4bdb9696dafa34322106427ccc9f1a86276fe5e3a43433d5a52e33b",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/workflows/Prompt测试工作流.md",
+      "sourceVersion": "1.0.0+6776bf386e6a",
+      "sourceSha256": "6776bf386e6a481239ace2be48b38cd88b4d4cd6a821037ecedf21e08075ba31",
+      "classification": "normative",
+      "workflow": "prompt",
+      "path": "META-INF/karate/test-flow/toolbox/workflows/Prompt测试工作流.md",
+      "sha256": "1831ac0af60e577d619250617c804a9ce21072e785c8680ae29e2ed353d6688e",
+      "references": [
+        "META-INF/karate/test-flow/toolbox/outputs/Prompt测试报告输出格式.md",
+        "META-INF/karate/test-flow/toolbox/references/prompt-test/幻觉测试四步法.md",
+        "META-INF/karate/test-flow/toolbox/references/prompt-test/稳定性检查清单.md",
+        "META-INF/karate/test-flow/toolbox/system/AI测试工作台总规则.md",
+        "META-INF/karate/test-flow/toolbox/templates/team_output_columns.md"
+      ]
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/workflows/SQL分析工作流.md",
+      "sourceVersion": "1.0.0+260688f595b6",
+      "sourceSha256": "260688f595b64bd660b6839d2b427573fd8e05381f6181fca4856d805b96615e",
+      "classification": "normative",
+      "workflow": "sql",
+      "path": "META-INF/karate/test-flow/toolbox/workflows/SQL分析工作流.md",
+      "sha256": "813fee286f769566815f91bfe377e3635fbba4dff6405d26030ff3241fda56d5",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/workflows/_template_regression.md",
+      "sourceVersion": "1.0.0+681542f6762d",
+      "sourceSha256": "681542f6762db2d8b9402c5337efaf7ed7f3142ec238de6a83fbf4e343d96991",
+      "classification": "fixture",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/workflows/_template_regression.md",
+      "sha256": "1feb28305066211be42d06fce8949243f66b45e2cd045296533e0c4feb5551ab",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/workflows/regression_testing.md",
+      "sourceVersion": "1.0.0+43d4f4705aab",
+      "sourceSha256": "43d4f4705aab3cc26a4f5812e85f2ebebca0deaf28dfbabaef50a0df5478e584",
+      "classification": "normative",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/workflows/regression_testing.md",
+      "sha256": "afc59e2cd56099183dbe2a455c289a2c7fd9575a2b7537b1e2fb97dd78cfed6c",
+      "references": [
+        "META-INF/karate/test-flow/toolbox/outputs/回归测试清单输出格式.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/P0-P3-风险定义.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/module-impact-map.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/业务链路-支付.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/回归-风险规则.md",
+        "META-INF/karate/test-flow/toolbox/references/regression-test/输入契约-回归.md"
+      ]
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/workflows/回归测试工作流.md",
+      "sourceVersion": "1.0.0+16bac8005b00",
+      "sourceSha256": "16bac8005b00df01665aa7fea6691b09e284795c438278b769b71736748b3b49",
+      "classification": "normative",
+      "workflow": "regression",
+      "path": "META-INF/karate/test-flow/toolbox/workflows/回归测试工作流.md",
+      "sha256": "236db8fe6cc4cc722d45436cbddb9abf78835681e60c130787f5585850d6e94f",
+      "references": [
+        "META-INF/karate/test-flow/toolbox/workflows/regression_testing.md"
+      ]
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/workflows/日志排查工作流.md",
+      "sourceVersion": "1.0.0+535fceb029cb",
+      "sourceSha256": "535fceb029cb132248d5f816be47ff19f3845d610024ff7962d18e113b288293",
+      "classification": "normative",
+      "workflow": "log",
+      "path": "META-INF/karate/test-flow/toolbox/workflows/日志排查工作流.md",
+      "sha256": "386dad64b3ec444d4d6013ce38b38934bbd3a1bfee5852f2991bc06d5dd82429",
+      "references": []
+    },
+    {
+      "source": "ai-test-workflow-toolbox-skill/workflows/联动工作流.md",
+      "sourceVersion": "1.0.0+79e1cd4768b0",
+      "sourceSha256": "79e1cd4768b0748f1979959c0dac03e524ccd2fbffab410c5102ee15675d505e",
+      "classification": "normative",
+      "workflow": "linkage",
+      "path": "META-INF/karate/test-flow/toolbox/workflows/联动工作流.md",
+      "sha256": "688080eeaad6b48ace2f6b5e3f32585cb4bd4df91c5506f554bbf2f9408dd038",
+      "references": []
+    },
+    {
+      "source": "karate-built-in/META-INF/karate/test-flow/viewer/design-report.html",
+      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
+      "sourceSha256": "2a0b2bf34083f6ceda659991b10cd94801b1c4b80f3695de3b918f9521232f72",
+      "classification": "normative",
+      "path": "META-INF/karate/test-flow/viewer/design-report.html",
+      "sha256": "2a0b2bf34083f6ceda659991b10cd94801b1c4b80f3695de3b918f9521232f72",
+      "references": []
+    },
+    {
+      "source": "qa-skills/requirement-test-workbench/assets/mindmap-viewer.html",
+      "sourceVersion": "snapshot-c2663a223e6a",
+      "sourceSha256": "c2663a223e6a81afccec55461ea9a73ece133d9dbf4a452cb8f05ba27d48cb3b",
+      "classification": "normative",
+      "path": "META-INF/karate/test-flow/viewer/mindmap-viewer.html",
+      "sha256": "c2663a223e6a81afccec55461ea9a73ece133d9dbf4a452cb8f05ba27d48cb3b",
+      "references": []
+    }
+  ]
+}
