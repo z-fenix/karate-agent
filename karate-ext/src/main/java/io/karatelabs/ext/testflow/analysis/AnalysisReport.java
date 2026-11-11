@@ -2,6 +2,7 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
+import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisProjection;
 import io.karatelabs.ext.testflow.analysis.log.LogProjection;
 import io.karatelabs.ext.testflow.analysis.regression.HistoricalSearchResult;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionProjection;
@@ -34,6 +35,7 @@ public record AnalysisReport(
    String linkageStatus,
    Map<String, Object> regressionProjection,
    Map<String, Object> logProjection,
+   Map<String, Object> bugProjection,
    String markdown
 ) {
 
@@ -60,6 +62,9 @@ public record AnalysisReport(
       logProjection = logProjection == null
          ? null : java.util.Collections.unmodifiableMap(
             new LinkedHashMap<>(logProjection));
+      bugProjection = bugProjection == null
+         ? null : java.util.Collections.unmodifiableMap(
+            new LinkedHashMap<>(bugProjection));
    }
 
    /**
@@ -81,6 +86,9 @@ public record AnalysisReport(
       }
       if (logProjection != null) {
          document.put("log", logProjection);
+      }
+      if (bugProjection != null) {
+         document.put("bug", bugProjection);
       }
       // Analysis-only reports never carry a business verdict or a release decision.
       document.put("businessTestVerdict", null);
@@ -109,6 +117,19 @@ public record AnalysisReport(
          if (!violations.isEmpty()) {
             throw new IllegalStateException(
                "a workflow=log report violates the typed log gate: " + violations);
+         }
+      }
+      if ("bug".equals(envelope.get("workflow"))) {
+         Map<String, Object> typed = optionalObject(document.get("bug"));
+         if (typed == null) {
+            throw new IllegalStateException(
+               "a workflow=bug report requires the typed bug projection");
+         }
+         BugAnalysisProjection projection = BugAnalysisProjection.fromMap(typed);
+         List<String> violations = projection.contractViolations();
+         if (!violations.isEmpty()) {
+            throw new IllegalStateException(
+               "a workflow=bug report violates the typed bug contract: " + violations);
          }
       }
    }
@@ -152,7 +173,8 @@ public record AnalysisReport(
          string(document.get("markdownPath")), string(document.get("jsonPath")),
          reportDigest, string(document.get("linkageStatus")),
          optionalObject(document.get("regression")),
-         optionalObject(document.get("log")), null);
+         optionalObject(document.get("log")),
+         optionalObject(document.get("bug")), null);
    }
 
    /** The typed log projection, or {@code null} for another workflow. */
@@ -229,6 +251,27 @@ public record AnalysisReport(
       RegressionProjection projection = regression();
       return projection == null
          ? HistoricalSearchResult.notPerformed() : projection.historySearch();
+   }
+
+   /** The typed Bug projection, or {@code null} for another workflow. */
+   public BugAnalysisProjection bug() {
+      return bugProjection == null ? null : BugAnalysisProjection.fromMap(bugProjection);
+   }
+
+   public Map<String, Object> bugDocument() {
+      return bugProjection;
+   }
+
+   /** The formal-gated Bug draft id, or {@code null} when no handoff was authorized. */
+   public String bugId() {
+      BugAnalysisProjection projection = bug();
+      return projection == null ? null : projection.bugId();
+   }
+
+   /** True only for a complete Bug report carrying exactly the ten fixed sections. */
+   public boolean hasTenRequiredSections() {
+      BugAnalysisProjection projection = bug();
+      return projection != null && projection.hasTenRequiredSections();
    }
 
    private static String string(Object value) {

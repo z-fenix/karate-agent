@@ -115,6 +115,34 @@ public final class BugDraftService {
    }
 
    /**
+    * Formal-analysis handoff: creates and persists a draft only when the existing Plan 03 formal
+    * gate accepts the exact approved case, manifest, settled real formal run and diagnosis.
+    *
+    * <p>The ten-section analysis view is retained only in {@code auxiliary}; its historical root
+    * causes, similarity levels and global risk never become the Bug's expected/actual/root-cause
+    * facts or its severity/priority (both stay {@code UNTRIAGED}). A missing/stale T approval,
+    * mock/model/authoring evidence or an incomplete formal bundle returns empty without writing a
+    * Bug.</p>
+    */
+   public Optional<BugDraft> handoffFromAnalysis(Workspace workspace, BugEvidence evidence,
+                                                 BugEvidence.AuxiliaryView view)
+      throws ApprovalRequiredException {
+      Objects.requireNonNull(workspace, "workspace");
+      Objects.requireNonNull(evidence, "evidence");
+      Objects.requireNonNull(view, "view");
+      BugEvidence bound = new BugEvidence(evidence.schema(), evidence.approvedCase(),
+         evidence.manifest(), evidence.formalRun(), evidence.diagnosis(), evidence.evidence(),
+         view, evidence.firstSeen(), evidence.lastSeen(), evidence.regressionHistory(),
+         evidence.suppressionDisclosures(), evidence.automationReference());
+      Optional<BugDraft> created = createTrusted(workspace, bound);
+      if (created.isEmpty()) {
+         return Optional.empty();
+      }
+      save(workspace, created.get());
+      return created;
+   }
+
+   /**
     * Trusted workspace-bound creation: the in-memory gate plus the persisted current T approval,
     * approved manifest/static mapping, exact saved run evidence and required artifact bytes.
     * Caller records alone are never authorization.

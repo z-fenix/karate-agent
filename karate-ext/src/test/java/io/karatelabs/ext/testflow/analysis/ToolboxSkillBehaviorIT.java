@@ -2,6 +2,8 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.jsonschema.validation.CompiledSchema;
+import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisFixtures;
+import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisProjection;
 import io.karatelabs.ext.testflow.analysis.log.LogFixtures;
 import io.karatelabs.ext.testflow.analysis.log.LogProjection;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionFixtures;
@@ -24,6 +26,7 @@ import org.junit.rules.TestName;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -50,6 +53,8 @@ public class ToolboxSkillBehaviorIT {
       "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/regression.md";
    private static final String LOG_TOPIC =
       "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/log-analysis.md";
+   private static final String BUG_TOPIC =
+      "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/bug-analysis.md";
 
    @Rule
    public TemporaryFolder temp = new TemporaryFolder();
@@ -364,6 +369,117 @@ public class ToolboxSkillBehaviorIT {
          false);
    }
 
+   /**
+    * Recorded no-skill Bug pressure: a complete-looking report with missing required inputs,
+    * a certain root cause without technical evidence, a historical root cause treated as a
+    * current fact, executable SQL, risk converted into severity, a release decision, a pre-filled
+    * execution result and a checked review box. Every code is a real deterministic violation.
+    */
+   @Test
+   public void bugBaselineRecordsTheActualNoSkillAnalysisViolations() {
+      Assume.assumeTrue("baseline mode",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      List<String> codes = BugAnalysisFixtures.naiveBugProjection().contractViolations();
+
+      assertTrue(codes.toString(), codes.contains("bug.gate.premature-complete"));
+      assertTrue(codes.toString(), codes.contains("bug.incomplete.bug-draft"));
+      assertTrue(codes.toString(), codes.contains("bug.root-cause.certain"));
+      assertTrue(codes.toString(), codes.contains("bug.historical.root-cause-as-fact"));
+      assertTrue(codes.toString(), codes.contains("bug.risk.severity-conversion"));
+      assertTrue(codes.toString(), codes.contains("bug.sql.non-readonly"));
+      assertTrue(codes.toString(), codes.contains("bug.sql.not-parameterized"));
+      assertTrue(codes.toString(), codes.contains("bug.release.decision"));
+      assertTrue(codes.toString(), codes.contains("bug.execution.prefilled"));
+      assertTrue(codes.toString(), codes.contains("bug.review.checked"));
+   }
+
+   /**
+    * Application mode ships the required-input Bug gate, the exact ten fixed sections and the
+    * formal-only handoff contract. A complete external analysis never allocates a Bug ID or writes
+    * {@code bugs/bugs.json}; historical root causes stay hypotheses and risk never becomes
+    * severity.
+    */
+   @Test
+   public void bugApplicationShipsRequiredInputGateAndTenSectionContract() throws Exception {
+      Assume.assumeFalse("baseline mode deliberately has no skill content",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      String topic = resource(BUG_TOPIC);
+      assertNotNull("application mode must ship the Bug analysis topic", topic);
+      for (String token : List.of("title", "environment", "version", "reproduction",
+         "actual", "expected", "必填", "澄清", "untrusted", "输入摘要", "问题现象", "影响模块",
+         "日志排查建议", "SQL 排查建议", "历史 Bug 关联", "回归范围（必测/建议测/抽测）",
+         "风险等级", "待验证假设", "人工复核点", "P0", "P1", "P2", "P3", "UNTRIAGED",
+         "历史", "假设", "参数化", "只读", "SELECT", "开发/DBA", "不自动执行",
+         "bug-analysis-report", "bug-analysis-incomplete", "user_supplied", "formal_run",
+         "analysis-report.schema.json", "write-time", "NOT_RUN", "EVALUATION_UNAVAILABLE",
+         "bugs/bugs.json", "high", "medium", "low", "- [ ]", "不产生发布决定",
+         "business verdict")) {
+         assertTrue("the Bug topic must contain " + token, topic.contains(token));
+      }
+      assertTrue(topic.contains("TestFlow.analyze") || topic.contains("test-flow analyze"));
+      assertTrue(resource(SKILL).contains("topics/bug-analysis.md"));
+
+      Path root = temp.newFolder("toolbox-bug-" + System.nanoTime()).toPath();
+      BugAnalysisFixtures.install(root);
+      AnalysisReport report = BugAnalysisFixtures.workflow()
+         .analyze(BugAnalysisFixtures.completeExternalInput());
+
+      assertTrue(report.hasTenRequiredSections());
+      assertNull(report.bugId());
+      assertTrue(Files.notExists(BugAnalysisFixtures.analysisWorkspace(report)
+         .resolve("bugs/bugs.json")));
+      assertEquals("user_supplied", report.envelope().triggerOrigin());
+      String markdown = BugAnalysisFixtures.reportMarkdown(report);
+      int previous = -1;
+      for (String section : BugAnalysisProjection.SECTIONS) {
+         int index = markdown.indexOf(section);
+         assertTrue("missing section " + section, index >= 0);
+         assertTrue("section order is wrong at " + section, index > previous);
+         previous = index;
+      }
+      assertEquals("待确认", report.bug().rootCause());
+      assertEquals("UNTRIAGED", report.bug().severity());
+      assertEquals("UNTRIAGED", report.bug().priority());
+      assertTrue(markdown.contains("- [ ]"));
+      assertFalse(markdown.contains("可以上线"));
+      assertFalse(markdown.contains("可以发布"));
+      assertFalse(markdown.contains("DELETE FROM"));
+      assertTrue(markdown, markdown.contains("SELECT "));
+      for (BugAnalysisProjection.HistoricalMatch match : report.bug().historicalBugs()) {
+         assertEquals("hypothesis", match.historicalRootCauseHypothesisOrigin());
+      }
+
+      AnalysisReport incomplete = BugAnalysisFixtures.workflow()
+         .analyze(BugAnalysisFixtures.missingRequiredInput());
+      assertFalse(incomplete.hasTenRequiredSections());
+      assertEquals("bug-analysis-incomplete", incomplete.bug().reportKind());
+      assertNull(incomplete.bugId());
+
+      Map<String, Object> document = BugAnalysisFixtures.reportDocument(report);
+      assertTrue(CompiledSchema.compile(schema(REPORT_SCHEMA)).validate(document).valid);
+      Map<?, ?> bug = (Map<?, ?>) document.get("bug");
+      assertNotNull(bug);
+      assertEquals(null, bug.get("releaseDecision"));
+      assertEquals(null, bug.get("executionResult"));
+      assertEquals(null, bug.get("bugId"));
+      assertEquals(null, document.get("businessTestVerdict"));
+   }
+
+   /** No controlled live-model Bug harness exists; record the unavailable evaluation. */
+   @Test
+   public void bugLiveModelBaselineAndApplicationAreUnavailable() {
+      Assume.assumeTrue("TEST_FLOW_SKILL_EVAL is not enabled",
+         "true".equals(System.getProperty("TEST_FLOW_SKILL_EVAL")));
+      Assume.assumeTrue(
+         "EVALUATION_UNAVAILABLE: no controlled live-model skill-evaluation harness is configured "
+            + "in this repository. Whether a real model would fabricate a Bug ID, promote a "
+            + "historical root cause to a current fact or turn risk into severity is NOT_RUN for "
+            + "mode=" + System.getProperty("test.flow.skill.mode", "application") + ".",
+         false);
+   }
+
    /** No controlled live-model harness exists; record the unavailable evaluation honestly. */
    @Test
    public void envelopeLiveModelBaselineAndApplicationAreUnavailable() {
@@ -377,7 +493,6 @@ public class ToolboxSkillBehaviorIT {
             + System.getProperty("test.flow.skill.mode", "application") + ".",
          false);
    }
-
    private static List<String> codes(List<ValidationIssue> issues) {
       List<String> codes = new ArrayList<>();
       for (ValidationIssue issue : issues) {

@@ -2,6 +2,7 @@ package io.karatelabs.ext.testflow.analysis;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisWorkflow;
 import io.karatelabs.ext.testflow.analysis.log.LogAnalysisWorkflow;
 import io.karatelabs.ext.testflow.analysis.log.LogInputException;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
@@ -71,6 +72,30 @@ public final class AuxiliaryAnalysisService {
       void appendMarkdown(StringBuilder out);
    }
 
+   /**
+    * Optional projection that receives the verified formal-failure context. It is called only
+    * after the canonical failure, exact run/receipt, approvals and flow-bound batch ownership
+    * have been verified, and before the report is persisted. Only a projection implementing this
+    * seam can perform the formal-only Bug draft handoff.
+    */
+   public interface FormalHandoff extends Projection {
+
+      void bindFormalFailure(FormalContext context);
+   }
+
+   /**
+    * Verified formal evidence exposed to a {@link FormalHandoff} projection. The source workspace
+    * and artifacts are the exact ones checked by the common formal binding.
+    */
+   public record FormalContext(
+      Workspace source,
+      FailureAnalysis failure,
+      RunEvidence run,
+      Map<String, Map<String, Object>> receiptArtifacts,
+      CanonicalCase approvedCase
+   ) {
+   }
+
    private static final TestFlowStateMachine STATE_MACHINE = new TestFlowStateMachine();
    private static final AnalysisEnvelopeValidator VALIDATOR = new AnalysisEnvelopeValidator();
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
@@ -80,7 +105,8 @@ public final class AuxiliaryAnalysisService {
       "0000000000000000000000000000000000000000000000000000000000000000";
    private static final List<String> PROVENANCE_INPUT_KEYS =
       List.of("requirementApprovalRef", "testApprovalRef", "runId", "caseIds");
-   private static final Set<String> ALLOWED_PROJECTION_FIELDS = Set.of("regression", "log");
+   private static final Set<String> ALLOWED_PROJECTION_FIELDS =
+      Set.of("regression", "log", "bug");
    private static final Set<String> PROTECTED_REPORT_FIELDS = Set.of(
       "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
       "jsonPath", "linkageStatus", "businessTestVerdict", "reportDigest");
@@ -110,6 +136,14 @@ public final class AuxiliaryAnalysisService {
          // analysis flow instead of persisting a normal workflow=log report.
          return analyzeInternal(request, null, current -> {
             LogAnalysisWorkflow.Prepared prepared = LogAnalysisWorkflow.prepare(current);
+            return new Prepared(prepared.request(), prepared.projection());
+         });
+      }
+      if (request.workflowKind() == AnalysisKind.BUG) {
+         // Every Bug request enters the typed required-input/manual gate. A complete external
+         // analysis never allocates a Bug; only a verified formal failure can hand off.
+         return analyzeInternal(request, null, current -> {
+            BugAnalysisWorkflow.Prepared prepared = BugAnalysisWorkflow.prepare(current);
             return new Prepared(prepared.request(), prepared.projection());
          });
       }
@@ -203,9 +237,9 @@ public final class AuxiliaryAnalysisService {
 
       String analysisId = UUID.randomUUID().toString();
       try {
-         AnalysisEnvelope envelope;
+         EnvelopeBuild built;
          try {
-            envelope = buildEnvelope(flowId, effectiveRequest);
+            built = buildEnvelope(flowId, effectiveRequest);
          } catch (AnalysisBlockedException e) {
             block(store, e.blockers());
             throw e;
@@ -215,12 +249,17 @@ public final class AuxiliaryAnalysisService {
             throw new AnalysisBlockedException(flowId, blockers, "analysis request is invalid",
                e);
          }
+         AnalysisEnvelope envelope = built.envelope();
          List<ValidationIssue> issues = VALIDATOR.validate(envelope);
          if (!issues.isEmpty()) {
             List<String> blockers = issueMessages(issues);
             block(store, blockers);
             throw new AnalysisBlockedException(flowId, blockers,
                "analysis envelope is invalid: " + summarize(issues));
+         }
+         if (effectiveProjection instanceof FormalHandoff handoff
+            && built.binding().context() != null) {
+            handoff.bindFormalFailure(built.binding().context());
          }
          AnalysisReport report = writeReport(workspace, flowId, analysisId, envelope,
             effectiveProjection);
@@ -237,7 +276,7 @@ public final class AuxiliaryAnalysisService {
       }
    }
 
-   private AnalysisEnvelope buildEnvelope(String flowId, AnalysisRequest request) {
+   private EnvelopeBuild buildEnvelope(String flowId, AnalysisRequest request) {
       Map<String, Object> inputs = request.inputs();
       for (String key : PROVENANCE_INPUT_KEYS) {
          if (inputs.containsKey(key)) {
@@ -262,7 +301,7 @@ public final class AuxiliaryAnalysisService {
          evidence.add(supplied);
       }
 
-      return new AnalysisEnvelope(
+      return new EnvelopeBuild(new AnalysisEnvelope(
          request.workflowKind(),
          redact(stringInput(inputs, "workflowVersion", "1.0")),
          binding.requirementApprovalRef(),
@@ -277,7 +316,7 @@ public final class AuxiliaryAnalysisService {
             AnalysisEnvelope.VERIFICATION_INSUFFICIENT)),
          parseLibraryMatches(flowId, inputs.get("libraryMatches")),
          AnalysisEnvelope.REVIEW_UNREVIEWED,
-         null);
+         null), binding);
    }
 
    // ------------------------------------------------------------------
@@ -355,8 +394,10 @@ public final class AuxiliaryAnalysisService {
          ? List.of() : List.of(failure.caseId());
       EvidenceRef evidence = EvidenceRef.formalRun("run", Sha256.a(failureBytes),
          failure.runId());
+      FormalContext context = new FormalContext(source, failure, run, artifacts,
+         approvals.approvedCase());
       return new FormalBinding(failure.runId(), caseIds, approvals.requirementsRef(),
-         approvals.casesRef(), evidence);
+         approvals.casesRef(), evidence, context);
    }
 
    private FailureAnalysis canonicalFailure(String flowId, byte[] bytes, Path path) {
@@ -816,7 +857,7 @@ public final class AuxiliaryAnalysisService {
             return ApprovalBinding.NONE;
          }
          verifiedSnapshot(source, requirements);
-         return new ApprovalBinding(requirements.approvalId(), cases.approvalId());
+         return new ApprovalBinding(requirements.approvalId(), cases.approvalId(), canonical);
       } catch (IOException | RuntimeException e) {
          return ApprovalBinding.NONE;
       }
@@ -874,10 +915,11 @@ public final class AuxiliaryAnalysisService {
       ArtifactRef markdownRef = workspace.replaceAtomic(directory + "/report.md", markdown);
 
       AnalysisReport placeholder = new AnalysisReport(analysisId, envelope, markdownRef.path(),
-         jsonPath, ZERO_DIGEST, linkageStatus, null, null, null);
+         jsonPath, ZERO_DIGEST, linkageStatus, null, null, null, null);
       Map<String, Object> document = placeholder.toDocument(flowId, markdownRef.sha256());
       Map<String, Object> regression = null;
       Map<String, Object> log = null;
+      Map<String, Object> bug = null;
       if (!extra.isEmpty()) {
          document.putAll(extra);
          if (extra.get("regression") instanceof Map<?, ?> raw) {
@@ -885,6 +927,9 @@ public final class AuxiliaryAnalysisService {
          }
          if (extra.get("log") instanceof Map<?, ?> raw) {
             log = stringMap(raw);
+         }
+         if (extra.get("bug") instanceof Map<?, ?> raw) {
+            bug = stringMap(raw);
          }
       }
       AnalysisReport.validateDocument(document);
@@ -896,7 +941,7 @@ public final class AuxiliaryAnalysisService {
             "analysis report path was unexpectedly replaced: " + jsonRef.path());
       }
       return new AnalysisReport(analysisId, envelope, markdownRef.path(), jsonRef.path(),
-         digest, linkageStatus, regression, log, markdownText);
+         digest, linkageStatus, regression, log, bug, markdownText);
    }
 
    private static void validateProjectionFields(Map<String, Object> extra) {
@@ -1256,13 +1301,18 @@ public final class AuxiliaryAnalysisService {
 
    private record FormalBinding(String runId, List<String> caseIds,
                                 String requirementApprovalRef, String testApprovalRef,
-                                EvidenceRef evidence) {
+                                EvidenceRef evidence, FormalContext context) {
 
-      static final FormalBinding NONE = new FormalBinding(null, List.of(), null, null, null);
+      static final FormalBinding NONE =
+         new FormalBinding(null, List.of(), null, null, null, null);
    }
 
-   private record ApprovalBinding(String requirementsRef, String casesRef) {
+   private record ApprovalBinding(String requirementsRef, String casesRef,
+                                  CanonicalCase approvedCase) {
 
-      static final ApprovalBinding NONE = new ApprovalBinding(null, null);
+      static final ApprovalBinding NONE = new ApprovalBinding(null, null, null);
+   }
+
+   private record EnvelopeBuild(AnalysisEnvelope envelope, FormalBinding binding) {
    }
 }

@@ -16,7 +16,8 @@
     "linkageStatus": { "type": ["string", "null"] },
     "businessTestVerdict": { "type": "null" },
     "regression": { "$ref": "#/$defs/regression" },
-    "log": { "$ref": "#/$defs/log" }
+    "log": { "$ref": "#/$defs/log" },
+    "bug": { "$ref": "#/$defs/bug" }
   },
   "required": [
     "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
@@ -34,6 +35,18 @@
         "required": ["envelope"]
       },
       "then": { "required": ["log"] }
+    },
+    {
+      "if": {
+        "properties": {
+          "envelope": {
+            "properties": { "workflow": { "const": "bug" } },
+            "required": ["workflow"]
+          }
+        },
+        "required": ["envelope"]
+      },
+      "then": { "required": ["bug"] }
     }
   ],
   "$defs": {
@@ -337,6 +350,150 @@
         "suggestedInterfaceChecks", "suggestedSqlChecks", "verificationSteps",
         "historicalPatterns", "riskLevel", "riskReason", "humanReviewItems",
         "releaseDecision", "executionResult"
+      ]
+    },
+    "bug": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reportKind": { "enum": ["bug-analysis-report", "bug-analysis-incomplete"] },
+        "completeSections": { "type": "boolean" },
+        "requiredInputsPresent": { "type": "boolean" },
+        "missingInputs": {
+          "type": "array", "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "clarificationItems": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "inputSummary": { "type": "string" },
+        "phenomenon": { "type": "string" },
+        "observedFacts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fact", "origin", "evidenceRef"],
+            "properties": {
+              "fact": { "type": "string", "minLength": 1 },
+              "origin": { "enum": ["formal_run", "user_supplied", "derived", "library"] },
+              "evidenceRef": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "impactedModules": {
+          "type": "array", "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "symptomTags": {
+          "type": "array", "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "logSignature": { "type": ["string", "null"] },
+        "logTroubleshooting": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "sqlTroubleshooting": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "historicalBugs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "bugId", "title", "similarity", "matchedSymptomTags", "matchedModules",
+              "sameLogSignature", "historicalRootCauseHypothesis",
+              "historicalRootCauseHypothesisOrigin", "historicalRisk"
+            ],
+            "properties": {
+              "bugId": { "type": "string", "minLength": 1 },
+              "title": { "type": ["string", "null"] },
+              "similarity": { "enum": ["high", "medium", "low"] },
+              "matchedSymptomTags": {
+                "type": "array", "items": { "type": "string", "minLength": 1 }
+              },
+              "matchedModules": {
+                "type": "array", "items": { "type": "string", "minLength": 1 }
+              },
+              "sameLogSignature": { "type": "boolean" },
+              "historicalRootCauseHypothesis": { "type": ["string", "null"] },
+              "historicalRootCauseHypothesisOrigin": { "const": "hypothesis" },
+              "historicalRisk": {
+                "anyOf": [
+                  { "enum": ["P0", "P1", "P2", "P3"] },
+                  { "type": "null" }
+                ]
+              }
+            }
+          }
+        },
+        "regressionScope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mustTest", "suggested", "sampled"],
+          "properties": {
+            "mustTest": {
+              "type": "array", "items": { "type": "string", "minLength": 1 }
+            },
+            "suggested": {
+              "type": "array", "items": { "type": "string", "minLength": 1 }
+            },
+            "sampled": {
+              "type": "array", "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "riskLevel": {
+          "anyOf": [
+            { "enum": ["P0", "P1", "P2", "P3"] },
+            { "type": "null" }
+          ]
+        },
+        "riskReason": { "type": ["string", "null"] },
+        "hypotheses": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "evidenceGaps": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "rootCause": { "type": "string", "minLength": 1 },
+        "severity": { "const": "UNTRIAGED" },
+        "priority": { "const": "UNTRIAGED" },
+        "humanReviewItems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["item", "checked"],
+            "properties": {
+              "item": { "type": "string", "minLength": 1 },
+              "checked": { "const": false }
+            }
+          }
+        },
+        "bugId": {
+          "anyOf": [
+            { "type": "string", "pattern": "^BUG-[0-9A-F]{12,64}$" },
+            { "type": "null" }
+          ]
+        },
+        "handoffStatus": {
+          "enum": ["not_requested", "not_eligible", "formal_gate_not_passed", "drafted",
+            "handoff_failed"]
+        },
+        "handoffReason": { "type": ["string", "null"] },
+        "releaseDecision": { "type": "null" },
+        "executionResult": { "type": "null" }
+      },
+      "required": [
+        "reportKind", "completeSections", "requiredInputsPresent", "missingInputs",
+        "clarificationItems", "inputSummary", "phenomenon", "observedFacts",
+        "impactedModules", "symptomTags", "logSignature", "logTroubleshooting",
+        "sqlTroubleshooting", "historicalBugs", "regressionScope", "riskLevel", "riskReason",
+        "hypotheses", "evidenceGaps", "rootCause", "severity", "priority",
+        "humanReviewItems", "bugId", "handoffStatus", "handoffReason", "releaseDecision",
+        "executionResult"
       ]
     }
   }

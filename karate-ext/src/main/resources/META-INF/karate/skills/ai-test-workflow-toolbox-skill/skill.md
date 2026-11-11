@@ -113,6 +113,9 @@ The log workflow's required `raw_log`, deterministic three-category signal gate,
 sections, trace-id discipline and suggestion-only ELK/APM/SQL queries are detailed in
 `topics/log-analysis.md`.
 
+The Bug workflow's required-input/manual-clarification gate, fixed ten sections, deterministic
+historical similarity and formal-only Bug handoff are detailed in `topics/bug-analysis.md`.
+
 ## Honest evaluation
 
 Template values (trace IDs, table volumes, DDL, API responses, sample severity) must never be
