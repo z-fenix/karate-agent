@@ -41,6 +41,10 @@ public record ReviewRequest(
             "expectedReportDigest must be 64 lowercase hexadecimal characters");
       }
       Objects.requireNonNull(comments, "comments");
+      comments = comments.trim();
+      if (comments.isEmpty()) {
+         throw new IllegalArgumentException("review comments must not be blank");
+      }
       if (comments.length() > MAX_COMMENTS_LENGTH) {
          throw new IllegalArgumentException(
             "review comments must not exceed " + MAX_COMMENTS_LENGTH + " characters");

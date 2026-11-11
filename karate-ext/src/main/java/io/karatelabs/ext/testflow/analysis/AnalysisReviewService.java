@@ -131,14 +131,21 @@ public final class AnalysisReviewService {
       Map<String, Object> document;
       try {
          document = parseObject(json);
+         AnalysisReport.validateDocument(document);
       } catch (RuntimeException e) {
          throw new AnalysisReviewStaleException(analysisId,
-            "analysis report is not a readable JSON object", e);
+            "analysis report is not a schema-valid persisted report", e);
       }
-      String expectedMarkdown = "analyses/" + analysisId + "/report.md";
-      if (!expectedMarkdown.equals(string(document.get("markdownPath")))) {
+      if (!analysisId.equals(string(document.get("analysisId")))) {
          throw new AnalysisReviewStaleException(analysisId,
-            "analysis report Markdown path is not the committed artifact");
+            "analysis report identity does not match the requested analysis");
+      }
+      String expectedJson = "analyses/" + analysisId + "/report.json";
+      String expectedMarkdown = "analyses/" + analysisId + "/report.md";
+      if (!expectedJson.equals(string(document.get("jsonPath")))
+         || !expectedMarkdown.equals(string(document.get("markdownPath")))) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "analysis report paths are not the committed artifact paths");
       }
       Object recordedMarkdownDigest = document.get("markdownSha256");
       if (!(recordedMarkdownDigest instanceof String expected)
@@ -159,9 +166,12 @@ public final class AnalysisReviewService {
       TestFlowSnapshot flow = new FlowStore(workspace).load();
       Object rawPointer = flow.data().get("analysis");
       if (!(rawPointer instanceof Map<?, ?> pointer)
-         || !analysisId.equals(string(pointer.get("analysisId")))) {
+         || !analysisId.equals(string(pointer.get("analysisId")))
+         || !digest.equals(string(pointer.get("reportDigest")))
+         || !expectedJson.equals(string(pointer.get("jsonPath")))
+         || !expectedMarkdown.equals(string(pointer.get("markdownPath")))) {
          throw new AnalysisReviewStaleException(analysisId,
-            "analysis report is not committed by the flow pointer");
+            "analysis report is not committed by the exact flow pointer digest and paths");
       }
       return new Binding(digest);
    }

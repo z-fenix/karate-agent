@@ -20,7 +20,9 @@ import io.karatelabs.ext.testflow.diagnosis.DiagnosisRequest;
 import io.karatelabs.ext.testflow.diagnosis.FailureAnalysis;
 import io.karatelabs.ext.testflow.diagnosis.FailureClassification;
 import io.karatelabs.ext.testflow.execution.ExecutionEvidenceLinker;
+import io.karatelabs.ext.testflow.execution.FormalRunBatch;
 import io.karatelabs.ext.testflow.execution.RunEvidence;
+import io.karatelabs.ext.testflow.execution.RunRecord;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -28,12 +30,10 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import tools.jackson.databind.json.JsonMapper;
@@ -65,13 +65,6 @@ public final class AuxiliaryAnalysisService {
       "0000000000000000000000000000000000000000000000000000000000000000";
    private static final List<String> PROVENANCE_INPUT_KEYS =
       List.of("requirementApprovalRef", "testApprovalRef", "runId", "caseIds");
-   private static final Set<TestFlowState> PRE_FORMAL_STATES = EnumSet.of(
-      TestFlowState.NEW, TestFlowState.INTAKING, TestFlowState.CLARIFYING,
-      TestFlowState.AWAITING_REQUIREMENTS_APPROVAL, TestFlowState.DESIGNING,
-      TestFlowState.REGRESSION_SCOPING, TestFlowState.AUDITING,
-      TestFlowState.AWAITING_CASE_REVIEW, TestFlowState.AWAITING_CASE_APPROVAL,
-      TestFlowState.AUTHORING, TestFlowState.VALIDATING_AUTHORING,
-      TestFlowState.STATIC_VERIFYING, TestFlowState.PROMPT_TESTING);
 
    private final Path projectRoot;
 
@@ -88,7 +81,20 @@ public final class AuxiliaryAnalysisService {
       Objects.requireNonNull(request, "request");
       String flowId = request.flowId() == null
          ? "analysis-" + UUID.randomUUID() : request.flowId();
-      Workspace workspace = Workspace.createAnalysis(projectRoot, flowId);
+      Path flowFile = projectRoot.resolve(Workspace.TEST_FLOWS_DIR).resolve(flowId)
+         .resolve(FlowStore.FLOW_FILE);
+      Workspace workspace;
+      if (Files.isRegularFile(flowFile)) {
+         workspace = Workspace.open(projectRoot, flowId);
+         TestFlowSnapshot existing = new FlowStore(workspace).load();
+         if (existing.mode() != TestFlowMode.ANALYSIS) {
+            // Never create analysis-only directories in a main-flow workspace.
+            throw new IllegalArgumentException(
+               "flow " + flowId + " is not an analysis-only flow");
+         }
+      } else {
+         workspace = Workspace.createAnalysis(projectRoot, flowId);
+      }
       FlowStore store = new FlowStore(workspace);
       try {
          return store.withLock(() -> analyzeLocked(workspace, store, request, flowId));
@@ -250,11 +256,6 @@ public final class AuxiliaryAnalysisService {
          throw blocked(flowId, "formal.failure.source.mode",
             "formalFailureRef source is not a main requirement-to-automation flow");
       }
-      if (PRE_FORMAL_STATES.contains(sourceFlow.state())) {
-         throw blocked(flowId, "formal.failure.state",
-            "source main flow is " + sourceFlow.state()
-               + " and cannot legitimately own a formal failure");
-      }
       Path failurePath = source.resolve(relative);
       if (Files.isSymbolicLink(failurePath)
          || !Files.isRegularFile(failurePath, LinkOption.NOFOLLOW_LINKS)) {
@@ -269,9 +270,10 @@ public final class AuxiliaryAnalysisService {
             "cannot read the bound formal failure artifact: " + relative);
       }
       FailureAnalysis failure = canonicalFailure(flowId, failureBytes, failurePath);
-      verifyRunEvidence(flowId, source, failure);
+      verifyFormalOwnershipHistory(flowId, source, failure);
+      RunEvidence run = verifyRunEvidence(flowId, source, failure);
       Map<String, Map<String, Object>> artifacts =
-         verifyReceipt(flowId, source, failure);
+         verifyReceipt(flowId, source, failure, run);
       verifyFailureEvidence(flowId, source, failure, artifacts);
       ApprovalBinding approvals = exactApprovals(flowId, source, failure);
 
@@ -346,7 +348,68 @@ public final class AuxiliaryAnalysisService {
       }
    }
 
-   private void verifyRunEvidence(String flowId, Workspace source, FailureAnalysis failure) {
+   /**
+    * Durable exact-run ownership: the source flow must contain the production-written formal batch
+    * history for this exact run/case. A current-state enum cannot express ownership because flows
+    * legitimately re-enter CLARIFYING/audit states after a formal run; conversely a pre-formal flow
+    * with merely copied failure/run/receipt files has no such batch record. Deleting or tampering a
+    * batch file fails closed because only a canonical formal batch entry with the exact run id,
+    * case id, settled terminal failed status, observed evidence and exact evidence ref counts.
+    */
+   private void verifyFormalOwnershipHistory(String flowId, Workspace source,
+                                             FailureAnalysis failure) {
+      Path directory = source.resolve("execution/formal/batches");
+      if (!Files.isDirectory(directory)) {
+         throw blocked(flowId, "formal.failure.ownership",
+            "the source flow has no production-written formal batch history");
+      }
+      boolean exact = false;
+      try (var stream = Files.list(directory)) {
+         for (Path file : stream
+            .filter(path -> path.getFileName().toString().endsWith(".json"))
+            .sorted().toList()) {
+            if (Files.isSymbolicLink(file)
+               || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+               throw blocked(flowId, "formal.failure.ownership",
+                  "formal batch history contains a non-regular artifact");
+            }
+            Map<String, Object> batch;
+            try {
+               batch = parseObject(Files.readAllBytes(file));
+            } catch (IOException | RuntimeException e) {
+               throw blocked(flowId, "formal.failure.ownership",
+                  "formal batch history is unreadable or not canonical");
+            }
+            if (!FormalRunBatch.SCHEMA.equals(string(batch.get("schema")))
+               || !FormalRunBatch.RUN_TYPE.equals(string(batch.get("runType")))) {
+               throw blocked(flowId, "formal.failure.ownership",
+                  "formal batch history is not a canonical formal batch");
+            }
+            for (Map<String, Object> run : objects(batch.get("runs"))) {
+               if (!failure.runId().equals(string(run.get("runId")))
+                  || !failure.caseId().equals(string(run.get("caseId")))) {
+                  continue;
+               }
+               if (Boolean.TRUE.equals(run.get("settled"))
+                  && "failed".equals(string(run.get("terminalStatus")))
+                  && Boolean.TRUE.equals(run.get("observed"))
+                  && runEvidencePath(failure.runId()).equals(string(run.get("evidenceRef")))) {
+                  exact = true;
+               }
+            }
+         }
+      } catch (IOException e) {
+         throw blocked(flowId, "formal.failure.ownership",
+            "cannot read the formal batch history");
+      }
+      if (!exact) {
+         throw blocked(flowId, "formal.failure.ownership",
+            "no production-written formal batch owns this exact failed run");
+      }
+   }
+
+   private RunEvidence verifyRunEvidence(String flowId, Workspace source,
+                                         FailureAnalysis failure) {
       Path path = source.resolve(runEvidencePath(failure.runId()));
       if (Files.isSymbolicLink(path)
          || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
@@ -379,10 +442,26 @@ public final class AuxiliaryAnalysisService {
          throw blocked(flowId, "formal.failure.run",
             "the bound run has no real SUT/provider evidence");
       }
+      boolean selected = run.selectedUnits().stream()
+         .anyMatch(unit -> failure.caseId().equals(unit.caseId()));
+      boolean executed = run.executedUnits().stream()
+         .anyMatch(unit -> failure.caseId().equals(unit.caseId()) && unit.executed());
+      boolean failedAssertion = run.assertions().stream().anyMatch(outcome ->
+         failure.caseId().equals(outcome.caseId())
+            && outcome.actualAssertion()
+            && RunEvidence.STATUS_FAILED.equals(outcome.status())
+            && (failure.failedAssertionId().isBlank()
+               || failure.failedAssertionId().equals(outcome.assertionId())));
+      if (!selected || !executed || !failedAssertion) {
+         throw blocked(flowId, "formal.failure.run",
+            "the exact run does not select/execute the failed case and assertion");
+      }
+      return run;
    }
 
    private Map<String, Map<String, Object>> verifyReceipt(String flowId, Workspace source,
-                                                           FailureAnalysis failure) {
+                                                           FailureAnalysis failure,
+                                                           RunEvidence run) {
       String relative = "execution/formal/" + failure.runId() + ".json";
       Path path = source.resolve(relative);
       if (Files.isSymbolicLink(path)
@@ -415,10 +494,26 @@ public final class AuxiliaryAnalysisService {
       Map<String, Object> target = map(receipt.get("target"));
       String environment = string(target.get("environment"));
       String provider = string(target.get("provider"));
+      if (!RunRecord.TYPE_SUITE.equals(string(receipt.get("runType")))) {
+         throw blocked(flowId, "formal.failure.receipt",
+            "the exact formal receipt is not a formal suite run");
+      }
+      Map<String, Object> configuration = map(receipt.get("configuration"));
+      String mockPolicy = string(configuration.get("mockPolicy"));
+      if (mockPolicy != null && !mockPolicy.isBlank()
+         && !"none".equalsIgnoreCase(mockPolicy)
+         && !"no-external-mocks".equalsIgnoreCase(mockPolicy)) {
+         throw blocked(flowId, "formal.failure.receipt",
+            "the exact formal receipt authorizes mocks: " + mockPolicy);
+      }
       if (environment == null || environment.isBlank()
          || provider == null || provider.isBlank() || isMockOrOracle(provider)) {
          throw blocked(flowId, "formal.failure.receipt",
             "the exact formal receipt has no real SUT/provider evidence");
+      }
+      if (!sameTarget(target, run.target())) {
+         throw blocked(flowId, "formal.failure.receipt",
+            "the exact formal receipt target does not match the exact run evidence target");
       }
       if (!runEvidencePath(failure.runId()).equals(string(receipt.get("evidenceRef")))) {
          throw blocked(flowId, "formal.failure.receipt",
@@ -681,9 +776,9 @@ public final class AuxiliaryAnalysisService {
                "analysis inputs.evidenceRefs must contain objects");
          }
          Map<String, Object> values = stringMap(map);
+         String origin = redactNullable(string(values.get("origin")));
          if (string(values.get("ref")) == null || string(values.get("ref")).isBlank()
-            || string(values.get("origin")) == null
-            || string(values.get("origin")).isBlank()) {
+            || origin == null || origin.isBlank()) {
             throw blocked(flowId, "analysis.inputs.evidence",
                "each evidence ref requires a ref and origin");
          }
@@ -692,7 +787,7 @@ public final class AuxiliaryAnalysisService {
             parents.add(redact(parent));
          }
          evidence.add(new EvidenceRef(redact(string(values.get("ref"))),
-            string(values.get("origin")), string(values.get("sha256")),
+            origin, string(values.get("sha256")),
             redactNullable(string(values.get("runId"))),
             redactNullable(string(values.get("analysisId"))), parents));
       }
@@ -832,6 +927,21 @@ public final class AuxiliaryAnalysisService {
       String value = provider == null ? "" : provider.toLowerCase(java.util.Locale.ROOT);
       return value.contains("mock") || value.contains("model") || value.contains("oracle")
          || value.contains("stub") || value.contains("fake");
+   }
+
+   private static boolean sameTarget(Map<String, Object> receiptTarget,
+                                     RunEvidence.TargetEvidence target) {
+      if (target == null) {
+         return false;
+      }
+      return java.util.Objects.equals(string(receiptTarget.get("environment")),
+            target.environment())
+         && java.util.Objects.equals(string(receiptTarget.get("provider")), target.provider())
+         && java.util.Objects.equals(string(receiptTarget.get("url")), target.url())
+         && java.util.Objects.equals(receiptTarget.get("navigationReached"),
+            target.navigationReached())
+         && java.util.Objects.equals(string(receiptTarget.get("reachedUrl")),
+            target.reachedUrl());
    }
 
    private static Map<String, Object> parseObject(byte[] bytes) {

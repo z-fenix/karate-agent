@@ -218,12 +218,12 @@ public class AnalysisReviewServiceTest {
    }
 
    @Test
-   public void aValidReReviewAfterContentChangeUsesTheCurrentDigest() {
+   public void aValidReReviewAfterAnAuthoritativeRewriteUsesTheCurrentDigest() {
       String analysisId = analysis.report().analysisId();
       ReviewRecord first = AnalysisFixtures.reviews().review(ReviewFixtures.valid());
       assertEquals("reviewed", first.reviewStatus());
 
-      AnalysisFixtures.changeReportBody(analysisId);
+      AnalysisFixtures.rewriteReportAuthoritatively(analysisId);
       ReviewRecord stale = AnalysisFixtures.reviews().status(analysisId);
       assertEquals("unreviewed", stale.reviewStatus());
       assertNull(stale.reviewerRef());
@@ -235,6 +235,63 @@ public class AnalysisReviewServiceTest {
       assertEquals(ReviewFixtures.REVIEWER, second.reviewerRef());
       assertEquals("reviewed",
          AnalysisFixtures.reviews().status(analysisId).reviewStatus());
+   }
+
+   @Test
+   public void pointerDigestAndPathMismatchesNeverBind() {
+      String analysisId = analysis.report().analysisId();
+      AnalysisFixtures.reviews().review(ReviewFixtures.valid());
+
+      AnalysisFixtures.mutateFlowPointer(analysisId, pointer ->
+         pointer.put("reportDigest", ReviewFixtures.staleDigest()));
+      assertEquals("unreviewed",
+         AnalysisFixtures.reviews().status(analysisId).reviewStatus());
+      assertThrows(AnalysisReviewStaleException.class,
+         () -> AnalysisFixtures.reviews().review(ReviewFixtures.valid()));
+
+      AnalysisFixtures.mutateFlowPointer(analysisId, pointer -> {
+         pointer.put("reportDigest", analysis.report().reportDigest());
+         pointer.put("jsonPath", "analyses/" + analysisId + "/other.json");
+      });
+      assertEquals("unreviewed",
+         AnalysisFixtures.reviews().status(analysisId).reviewStatus());
+
+      AnalysisFixtures.mutateFlowPointer(analysisId, pointer -> {
+         pointer.put("jsonPath", "analyses/" + analysisId + "/report.json");
+         pointer.put("markdownPath", "analyses/" + analysisId + "/other.md");
+      });
+      assertEquals("unreviewed",
+         AnalysisFixtures.reviews().status(analysisId).reviewStatus());
+   }
+
+   @Test
+   public void aSchemaInvalidButConsistentlyHashedReportIsNotReviewable() {
+      String analysisId = analysis.report().analysisId();
+      AnalysisFixtures.tamperReportSchemaConsistently(analysisId);
+      String currentDigest = Sha256.a(readBytes(AnalysisFixtures.reportPath(analysisId)));
+
+      assertEquals("unreviewed",
+         AnalysisFixtures.reviews().status(analysisId).reviewStatus());
+      assertThrows(AnalysisReviewStaleException.class,
+         () -> AnalysisFixtures.reviews().review(new ReviewRequest(analysisId,
+            ReviewFixtures.REVIEWER, currentDigest, ReviewFixtures.COMMENTS,
+            ReviewFixtures.SOURCE)));
+   }
+
+   @Test
+   public void storedCommentsAndReviewerRemainValidOnRead() {
+      ReviewRecord review = AnalysisFixtures.reviews().review(ReviewFixtures.valid());
+      String analysisId = review.analysisId();
+
+      AnalysisFixtures.mutateReviewRecord(analysisId, value -> value.put("comments", "  "));
+      assertEquals("unreviewed", AnalysisFixtures.reviews().status(analysisId).reviewStatus());
+
+      AnalysisFixtures.mutateReviewRecord(analysisId, value -> value.put("comments",
+         "x".repeat(4001)));
+      assertEquals("unreviewed", AnalysisFixtures.reviews().status(analysisId).reviewStatus());
+
+      AnalysisFixtures.mutateReviewRecord(analysisId, value -> value.put("reviewerRef", "model"));
+      assertEquals("unreviewed", AnalysisFixtures.reviews().status(analysisId).reviewStatus());
    }
 
    @Test

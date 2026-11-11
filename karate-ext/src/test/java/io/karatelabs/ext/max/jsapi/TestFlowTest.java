@@ -246,6 +246,40 @@ public class TestFlowTest {
    }
 
    @Test
+   public void reviewWithoutRealCommentsIsAClientError() throws Exception {
+      Path root = temp.newFolder("analysis-comments").toPath();
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+      JavaCallable analyze = (JavaCallable) api.jsGet("analyze");
+      Map<String, Object> analyzed = asMap(analyze.call(null, Map.of(
+         "flowId", "comments-api",
+         "workflowKind", "log",
+         "triggerOrigin", "user_supplied",
+         "inputs", Map.of(
+            "workflowVersion", "1.0",
+            "environment", "staging",
+            "version", "2.1.0",
+            "verificationStatus", "insufficient_evidence",
+            "evidenceRefs", List.of(),
+            "libraryMatches", List.of()))));
+      JavaCallable review = (JavaCallable) api.jsGet("review");
+
+      Map<String, Object> missing = asMap(review.call(null, Map.of(
+         "analysisId", analyzed.get("analysisId"),
+         "reviewerRef", "reviewer-1",
+         "expectedReportDigest", analyzed.get("reportDigest"))));
+      assertEquals(400, ((Number) missing.get("status")).intValue());
+      assertEquals("BAD_REQUEST", missing.get("code"));
+
+      Map<String, Object> blank = asMap(review.call(null, Map.of(
+         "analysisId", analyzed.get("analysisId"),
+         "reviewerRef", "reviewer-1",
+         "expectedReportDigest", analyzed.get("reportDigest"),
+         "comments", "   ")));
+      assertEquals(400, ((Number) blank.get("status")).intValue());
+      assertEquals("BAD_REQUEST", blank.get("code"));
+   }
+
+   @Test
    public void analyzeSuccessOutputRedactsCallerValues() throws Exception {
       Path root = temp.newFolder("analysis-redact").toPath();
       TestFlow api = new TestFlow(TestFlowService.at(root));

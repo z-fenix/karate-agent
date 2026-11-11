@@ -467,6 +467,14 @@ public class TestFlowCommandTest {
    @Test
    public void existingMainFlowAnalysisIdIsRejectedWithoutSideEffects() throws Exception {
       ApprovalFixtures.install(root);
+      Path flow = root.resolve("test-flows/flow-1");
+      for (String relative : List.of("analyses", "reports")) {
+         Path directory = flow.resolve(relative);
+         if (Files.isDirectory(directory) && isEmptyDirectory(directory)) {
+            Files.delete(directory);
+         }
+      }
+      List<String> before = directoryNames(flow);
       TestFlowCommand command = command(TestFlowService.at(root));
       command.operation = "analyze";
       command.flowId = "flow-1";
@@ -474,6 +482,37 @@ public class TestFlowCommandTest {
       command.triggerOrigin = "user_supplied";
       command.analysisInputFile = writeAnalysisInput();
 
+      assertEquals(TestFlowCommand.EXIT_USAGE, command.run());
+      assertEquals("BAD_REQUEST", json(err).get("code"));
+      assertEquals(before, directoryNames(flow));
+      for (String relative : List.of("analyses", "reports")) {
+         assertFalse(Files.exists(flow.resolve(relative)));
+      }
+   }
+
+   @Test
+   public void reviewWithoutRealCommentsIsAClientError() throws Exception {
+      AnalysisFixtures.install(root);
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "analyze";
+      command.flowId = "comments-cli";
+      command.workflowKind = "log";
+      command.triggerOrigin = "user_supplied";
+      command.analysisInputFile = writeAnalysisInput();
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      Map<String, Object> analyzed = json(out);
+
+      clear();
+      command.operation = "review";
+      command.analysisId = (String) analyzed.get("analysisId");
+      command.reviewer = "reviewer-1";
+      command.expectedReportDigest = (String) analyzed.get("reportDigest");
+      command.comments = null;
+      assertEquals(TestFlowCommand.EXIT_USAGE, command.run());
+      assertEquals("BAD_REQUEST", json(err).get("code"));
+
+      clear();
+      command.comments = "   ";
       assertEquals(TestFlowCommand.EXIT_USAGE, command.run());
       assertEquals("BAD_REQUEST", json(err).get("code"));
    }
@@ -502,7 +541,8 @@ public class TestFlowCommandTest {
 
       AnalysisFixtures.changeReportBody(analysisId);
       clear();
-      assertEquals(TestFlowCommand.EXIT_ERROR, command.run());
+      // Documented client-conflict exit code (EXIT_CONFLICT).
+      assertEquals(5, command.run());
       assertEquals(409, ((Number) json(err).get("status")).intValue());
       assertEquals("ANALYSIS_REVIEW_STALE", json(err).get("code"));
    }
@@ -561,6 +601,22 @@ public class TestFlowCommandTest {
    private void clear() {
       out.reset();
       err.reset();
+   }
+
+   private static boolean isEmptyDirectory(Path directory) throws IOException {
+      try (var stream = Files.list(directory)) {
+         return stream.findAny().isEmpty();
+      }
+   }
+
+   private static List<String> directoryNames(Path root) throws IOException {
+      List<String> names = new ArrayList<>();
+      try (var stream = Files.list(root)) {
+         stream.filter(Files::isDirectory)
+            .forEach(path -> names.add(path.getFileName().toString()));
+      }
+      names.sort(String::compareTo);
+      return names;
    }
 
    private void writeDocument() throws IOException {      Path document = root.resolve("docs/prd.md");

@@ -65,13 +65,16 @@ upgrades its origin. The trusted adapter never mutates the source main flow.
 ## Review is digest-bound and grants nothing
 
 Every report starts with `reviewStatus=unreviewed` and unselected review boxes. A human review
-records the exact `reportDigest` the reviewer read, bounded `comments` and the explicit external
-`source` (`cli` or `jsapi`; `mcp` is reserved). The digest binds both the persisted `report.json`
-and the exact persisted `report.md`: `review` and `status` re-read the regular non-symlink Markdown
-and verify its SHA-256 against `report.json.markdownSha256`. Editing either file makes the review
-stale; reviewing with a stale binding fails closed with `ANALYSIS_REVIEW_STALE` (HTTP 409). All
-caller values and comments are redacted before persistence; Markdown cells HTML-escape `&`, `<`,
-`>` in addition to breaking newlines and table separators.
+records the exact `reportDigest` the reviewer read, nonblank bounded `comments` and the explicit
+external `source` (`cli` or `jsapi`; `mcp` is reserved). Missing or blank comments are a client
+error; the CLI returns exit `5` for a stale-review conflict. The digest binds both the persisted
+`report.json` and the exact persisted `report.md`: `review` and `status` re-read the regular
+non-symlink Markdown, verify its SHA-256 against `report.json.markdownSha256`, validate the
+persisted sidecar against the shipped schemas and require the committed flow pointer's exact
+report digest, JSON path and Markdown path. Editing either file or replacing a report while
+leaving a stale pointer makes the review stale; reviewing with a stale binding fails closed with
+`ANALYSIS_REVIEW_STALE` (HTTP 409). All caller values and comments are redacted before persistence;
+Markdown cells HTML-escape `&`, `<`, `>` in addition to breaking newlines and table separators.
 
 `reviewed` only means a human reviewed the local analysis. It grants no side-effect permission:
 `canExecute=false`, `canPublish=false`, tracker writes are forbidden, database access and SQL

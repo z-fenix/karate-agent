@@ -28,6 +28,8 @@ public record ReviewRecord(
 
    public static final String SCHEMA = "karate-test-flow-analysis-review/v1";
    private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
+   private static final java.util.Set<String> INTERNAL_REVIEWERS = java.util.Set.of(
+      "stage", "model", "llm", "agent", "system", "document", "flow");
 
    public ReviewRecord {
       Objects.requireNonNull(analysisId, "analysisId");
@@ -91,6 +93,10 @@ public record ReviewRecord(
          throw new IllegalStateException("unknown analysis review status: " + status);
       }
       String reviewer = requiredString(map, "reviewerRef");
+      if (INTERNAL_REVIEWERS.contains(reviewer.trim().toLowerCase(java.util.Locale.ROOT))) {
+         throw new IllegalStateException(
+            "a stage/model identity cannot be a stored human reviewer");
+      }
       String reviewedAt = requiredString(map, "reviewedAt");
       try {
          Instant.parse(reviewedAt);
@@ -99,6 +105,12 @@ public record ReviewRecord(
       }
       if (!map.containsKey("comments") || !(map.get("comments") instanceof String comments)) {
          throw new IllegalStateException("analysis review is missing its comments field");
+      }
+      comments = comments.trim();
+      if (comments.isEmpty()
+         || comments.length() > ReviewRequest.MAX_COMMENTS_LENGTH) {
+         throw new IllegalStateException(
+            "analysis review comments are blank or exceed the bounded length");
       }
       String source = requiredString(map, "source");
       if (!ReviewRequest.SOURCES.contains(source)) {

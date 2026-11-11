@@ -284,8 +284,8 @@ public class AnalysisFlowTest {
 
    @Test
    public void sourceFlowMustBePostFormalMainAndArtifactsMustNotEscape() {
-      AnalysisFixtures.installMainFlowWithFormalFailureAt(TestFlowState.CLARIFYING);
-      assertBlocked("formal.failure.state");
+      AnalysisFixtures.installPreFormalWithCopiedArtifacts(TestFlowState.CLARIFYING);
+      assertBlocked("formal.failure.ownership");
 
       AnalysisFixtures.installAnalysisFlowWithLookalikeFailure();
       AnalysisBlockedException analysisSource = assertThrows(AnalysisBlockedException.class,
@@ -530,6 +530,157 @@ public class AnalysisFlowTest {
 
       assertEquals(result.report().analysisId(), review.analysisId());
       assertEquals("reviewed", service.reviewStatus(result.report().analysisId()).reviewStatus());
+   }
+
+   @Test
+   public void preFormalCaseRevisingWithoutDurableFormalOwnershipIsRejected() {
+      AnalysisFixtures.installPreFormalWithCopiedArtifacts(TestFlowState.CASE_REVISING);
+      assertBlocked("formal.failure.ownership");
+   }
+
+   @Test
+   public void preFormalBlockedWithoutDurableFormalOwnershipIsRejected() {
+      AnalysisFixtures.installPreFormalWithCopiedArtifacts(TestFlowState.BLOCKED);
+      assertBlocked("formal.failure.ownership");
+   }
+
+   @Test
+   public void preFormalFailedWithoutDurableFormalOwnershipIsRejected() {
+      AnalysisFixtures.installPreFormalWithCopiedArtifacts(TestFlowState.FAILED);
+      assertBlocked("formal.failure.ownership");
+   }
+
+   @Test
+   public void postFormalReturnedToClarifyingRemainsAnalyzableFromDurableHistory() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+      AnalysisFixtures.returnMainFlowTo(TestFlowState.CLARIFYING);
+      assertEquals(TestFlowState.CLARIFYING, AnalysisFixtures.mainFlowState());
+
+      AnalysisResult result = AnalysisFixtures.analyses()
+         .analyze(AnalysisFixtures.formalFailureRequest());
+      assertEquals(TestFlowState.CLARIFYING, AnalysisFixtures.mainFlowState());
+      assertEquals(AnalysisFixtures.RUN_ID, result.report().envelope().runId());
+      assertEquals(List.of(AnalysisFixtures.CASE_ID), result.report().envelope().caseIds());
+      assertEquals("formal_run", result.report().envelope().evidence("run").origin());
+   }
+
+   @Test
+   public void deletingTheProductionFormalBatchFailsOwnershipClosed() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+      AnalysisFixtures.deleteBatch();
+      assertBlocked("formal.failure.ownership");
+   }
+
+   @Test
+   public void tamperingTheProductionFormalBatchFailsOwnershipClosed() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+      AnalysisFixtures.rewriteBatch(value -> {
+         List<Map<String, Object>> runs = (List<Map<String, Object>>) value.get("runs");
+         runs.get(0).put("observed", false);
+      });
+      assertBlocked("formal.failure.ownership");
+   }
+
+   @Test
+   public void invalidCallerOriginIsNeverPersistedRawInBlockedState() {
+      String secret = "SECRETVALUE12345";
+      AnalysisBlockedException blocked = assertThrows(AnalysisBlockedException.class,
+         () -> AnalysisFixtures.analyses().analyze(
+            AnalysisFixtures.invalidOriginRequest(secret)));
+
+      String flowJson = read(Workspace.open(projectRoot, blocked.flowId())
+         .resolve(FlowStore.FLOW_FILE));
+      assertFalse(flowJson, flowJson.contains(secret));
+      assertFalse(blocked.getMessage(), blocked.getMessage().contains(secret));
+      assertFalse(blocked.blockers().toString(), blocked.blockers().toString().contains(secret));
+      assertTrue(flowJson, flowJson.contains("‹masked›"));
+      assertTrue(flowJson, flowJson.contains("evidence.origin.invalid"));
+   }
+
+   @Test
+   public void runTargetRunTypeMockPolicyAndCaseAssertionMembershipMustMatchTheReceipt() {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value ->
+         ((Map<String, Object>) value.get("target")).put("environment", "performance"));
+      assertBlocked("formal.failure.receipt");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.rewriteReceipt(value -> value.put("runType", "dry-run"));
+      assertBlocked("formal.failure.receipt");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.rewriteReceipt(value ->
+         ((Map<String, Object>) value.get("configuration")).put("mockPolicy", "allow-mocks"));
+      assertBlocked("formal.failure.receipt");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value ->
+         value.put("selectedUnits", List.of()));
+      assertBlocked("formal.failure.run");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value ->
+         value.put("executedUnits", List.of()));
+      assertBlocked("formal.failure.run");
+
+      AnalysisFixtures.restoreCanonicalArtifacts();
+      AnalysisFixtures.updateRunEvidenceAndReceipt(value -> {
+         List<Map<String, Object>> assertions = (List<Map<String, Object>>) value.get("assertions");
+         assertions.get(0).put("assertionId", "OTHER-ASSERTION");
+      });
+      assertBlocked("formal.failure.run");
+   }
+
+   @Test
+   public void existingMainFlowIdCreatesNoAnalysisDirectories() throws Exception {
+      AnalysisFixtures.installMainFlowWithFormalFailure();
+      Workspace main = Workspace.open(projectRoot, AnalysisFixtures.MAIN_FLOW_ID);
+      for (String relative : List.of("source", "analyses", "reports", "journal")) {
+         Path directory = main.resolve(relative);
+         if (Files.isDirectory(directory) && isEmptyDirectory(directory)) {
+            Files.delete(directory);
+         }
+      }
+      List<String> before = directoryNames(main.root());
+
+      assertThrows(IllegalArgumentException.class, () -> AnalysisFixtures.analyses().analyze(
+         AnalysisFixtures.standaloneLogRequest(AnalysisFixtures.MAIN_FLOW_ID)));
+
+      assertEquals(before, directoryNames(main.root()));
+      for (String relative : List.of("source", "analyses", "reports", "journal")) {
+         assertFalse("analysis directory must not be created in a main flow: " + relative,
+            Files.exists(main.resolve(relative)));
+      }
+   }
+
+   @Test
+   public void observedVerificationRequiresCurrentNonLibraryEvidence() {
+      AnalysisEnvelopeValidator validator = new AnalysisEnvelopeValidator();
+      AnalysisEnvelope libraryOnly = new AnalysisEnvelope(AnalysisKind.LOG, "1.0", null, null,
+         null, List.of(), "staging", "2.1.0", "user_supplied",
+         List.of(AnalysisFixtures.ref("history", "library", AnalysisFixtures.HISTORY_SHA,
+            null, "history-1", List.of())),
+         "observed", List.of(AnalysisFixtures.library("ORDER-RULES", "3.2.0", "history")),
+         "unreviewed", null);
+      List<String> codes = codes(validator.validate(libraryOnly));
+      assertTrue(codes.toString(), codes.contains("verification.observed.current-evidence.missing"));
+   }
+
+   private static boolean isEmptyDirectory(Path directory) throws IOException {
+      try (Stream<Path> stream = Files.list(directory)) {
+         return stream.findAny().isEmpty();
+      }
+   }
+
+   private static List<String> directoryNames(Path root) throws IOException {
+      List<String> names = new ArrayList<>();
+      try (Stream<Path> stream = Files.list(root)) {
+         stream.filter(Files::isDirectory)
+            .forEach(path -> names.add(path.getFileName().toString()));
+      }
+      names.sort(String::compareTo);
+      return names;
    }
 
    private void installFreshCanonicalMainFlow() {

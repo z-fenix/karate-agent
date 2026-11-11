@@ -83,6 +83,13 @@ public final class AnalysisEnvelopeValidator {
          issues.add(ValidationIssue.of("verification.observed.evidence.missing",
             "an observed claim requires at least one evidence ref; empty evidence may only be "
                + "inferred, pending_verification or insufficient_evidence"));
+      } else if (AnalysisEnvelope.VERIFICATION_OBSERVED.equals(envelope.verificationStatus())
+         && envelope.evidenceRefs().stream().noneMatch(evidence ->
+            EvidenceRef.ORIGIN_FORMAL_RUN.equals(evidence.origin())
+               || EvidenceRef.ORIGIN_USER_SUPPLIED.equals(evidence.origin()))) {
+         issues.add(ValidationIssue.of("verification.observed.current-evidence.missing",
+            "an observed claim requires a formal_run or user_supplied evidence ref; "
+               + "derived/library hypotheses cannot support observed status"));
       }
    }
 

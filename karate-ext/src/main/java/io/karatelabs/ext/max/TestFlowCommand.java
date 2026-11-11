@@ -50,6 +50,10 @@ import picocli.CommandLine.Parameters;
  * inferred from model or document text. Export re-reads saved evidence and never reruns a test or
  * adds an approval. Analyze runs one analysis-only workflow without a model/network/SQL/tracker
  * action; review is digest-bound and grants no side-effect permission.</p>
+ *
+ * <p>Exit codes: {@code 0} success, {@code 1} error, {@code 2} usage/contract error, {@code 3}
+ * blocked flow/analysis, {@code 4} approval required, {@code 5} client conflict such as a stale
+ * analysis review (HTTP 409 {@code ANALYSIS_REVIEW_STALE}).</p>
  */
 @Command(
    name = "test-flow",
@@ -64,6 +68,7 @@ public class TestFlowCommand implements Callable<Integer> {
    static final int EXIT_USAGE = 2;
    static final int EXIT_BLOCKED = 3;
    static final int EXIT_APPROVAL_REQUIRED = 4;
+   static final int EXIT_CONFLICT = 5;
 
    @Parameters(
       index = "0",
@@ -267,7 +272,7 @@ public class TestFlowCommand implements Callable<Integer> {
       } catch (AnalysisBlockedException e) {
          return blockedAnalysis(e);
       } catch (AnalysisReviewStaleException e) {
-         return failure(EXIT_ERROR, 409, "ANALYSIS_REVIEW_STALE", e);
+         return failure(EXIT_CONFLICT, 409, "ANALYSIS_REVIEW_STALE", e);
       } catch (IllegalArgumentException e) {
          return failure(EXIT_USAGE, 400, "BAD_REQUEST", e);
       } catch (SecurityException e) {
