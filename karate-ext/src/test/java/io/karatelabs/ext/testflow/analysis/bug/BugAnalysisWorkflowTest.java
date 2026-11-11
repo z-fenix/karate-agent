@@ -420,8 +420,8 @@ public class BugAnalysisWorkflowTest {
    public void nonBugWorkflowsStillRequireNonblankTargetFields() {
       Map<String, Object> inputs = BugAnalysisFixtures.baseInputs();
       inputs.remove("environment");
-      AnalysisRequest request = new AnalysisRequest("sql-missing-target", AnalysisKind.SQL,
-         inputs, "user_supplied", null);
+      AnalysisRequest request = new AnalysisRequest("prompt-missing-target",
+         AnalysisKind.PROMPT, inputs, "user_supplied", null);
 
       AnalysisBlockedException blocked = assertThrows(AnalysisBlockedException.class,
          () -> AnalysisFixtures.analyses().analyze(request));

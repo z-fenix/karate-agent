@@ -826,6 +826,8 @@ public class TestFlowCommandTest {
          "workflowVersion", "1.0",
          "environment", environment,
          "version", "2.1.0",
+         "sql", "SELECT id FROM orders WHERE id = 1",
+         "has_explain", false,
          "verificationStatus", "insufficient_evidence",
          "evidenceRefs", List.of(),
          "libraryMatches", List.of())).toStringPretty(), StandardCharsets.UTF_8);
@@ -859,6 +861,8 @@ public class TestFlowCommandTest {
       Files.writeString(input, Json.of(Map.of(
          "workflowVersion", "1.0",
          "version", "2.1.0",
+         "sql", "SELECT id FROM orders WHERE id = 1",
+         "has_explain", false,
          "verificationStatus", "insufficient_evidence",
          "evidenceRefs", List.of(),
          "libraryMatches", List.of())).toStringPretty(), StandardCharsets.UTF_8);

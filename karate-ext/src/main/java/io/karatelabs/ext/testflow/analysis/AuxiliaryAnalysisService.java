@@ -7,6 +7,8 @@ import io.karatelabs.ext.testflow.analysis.bug.BugInputException;
 import io.karatelabs.ext.testflow.analysis.log.LogAnalysisWorkflow;
 import io.karatelabs.ext.testflow.analysis.log.LogInputException;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
+import io.karatelabs.ext.testflow.analysis.sql.SqlAnalysisWorkflow;
+import io.karatelabs.ext.testflow.analysis.sql.SqlInputException;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.bug.BugDraftService;
 import io.karatelabs.ext.testflow.core.ApprovalDigest;
@@ -116,7 +118,7 @@ public final class AuxiliaryAnalysisService {
    private static final List<String> PROVENANCE_INPUT_KEYS =
       List.of("requirementApprovalRef", "testApprovalRef", "runId", "caseIds");
    private static final Set<String> ALLOWED_PROJECTION_FIELDS =
-      Set.of("regression", "log", "bug");
+      Set.of("regression", "log", "bug", "sql");
    private static final Set<String> PROTECTED_REPORT_FIELDS = Set.of(
       "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
       "jsonPath", "linkageStatus", "businessTestVerdict", "reportDigest");
@@ -154,6 +156,14 @@ public final class AuxiliaryAnalysisService {
          // analysis never allocates a Bug; only a verified formal failure can hand off.
          return analyzeInternal(request, null, current -> {
             BugAnalysisWorkflow.Prepared prepared = BugAnalysisWorkflow.prepare(current);
+            return new Prepared(prepared.request(), prepared.projection());
+         });
+      }
+      if (request.workflowKind() == AnalysisKind.SQL) {
+         // Every SQL request enters the typed static gate: missing/malformed SQL or evidence
+         // inputs block the exact analysis flow instead of persisting a common-only report.
+         return analyzeInternal(request, null, current -> {
+            SqlAnalysisWorkflow.Prepared prepared = SqlAnalysisWorkflow.prepare(current);
             return new Prepared(prepared.request(), prepared.projection());
          });
       }
@@ -239,7 +249,8 @@ public final class AuxiliaryAnalysisService {
             String code = e instanceof LogInputException typed
                ? typed.code()
                : e instanceof BugInputException bugTyped
-                  ? bugTyped.code() : "analysis.request.invalid";
+                  ? bugTyped.code() : e instanceof SqlInputException sqlTyped
+                     ? sqlTyped.code() : "analysis.request.invalid";
             List<String> blockers = List.of(code + ": " + redact(message(e)));
             block(store, blockers);
             throw new AnalysisBlockedException(flowId, blockers, "analysis request is invalid",
@@ -929,11 +940,12 @@ public final class AuxiliaryAnalysisService {
       ArtifactRef markdownRef = workspace.replaceAtomic(directory + "/report.md", markdown);
 
       AnalysisReport placeholder = new AnalysisReport(analysisId, envelope, markdownRef.path(),
-         jsonPath, ZERO_DIGEST, linkageStatus, null, null, null, null);
+         jsonPath, ZERO_DIGEST, linkageStatus, null, null, null, null, null);
       Map<String, Object> document = placeholder.toDocument(flowId, markdownRef.sha256());
       Map<String, Object> regression = null;
       Map<String, Object> log = null;
       Map<String, Object> bug = null;
+      Map<String, Object> sql = null;
       if (!extra.isEmpty()) {
          document.putAll(extra);
          if (extra.get("regression") instanceof Map<?, ?> raw) {
@@ -945,6 +957,9 @@ public final class AuxiliaryAnalysisService {
          if (extra.get("bug") instanceof Map<?, ?> raw) {
             bug = stringMap(raw);
          }
+         if (extra.get("sql") instanceof Map<?, ?> raw) {
+            sql = stringMap(raw);
+         }
       }
       AnalysisReport.validateDocument(document);
       byte[] json = pretty(document);
@@ -955,7 +970,7 @@ public final class AuxiliaryAnalysisService {
             "analysis report path was unexpectedly replaced: " + jsonRef.path());
       }
       return new AnalysisReport(analysisId, envelope, markdownRef.path(), jsonRef.path(),
-         digest, linkageStatus, regression, log, bug, markdownText);
+         digest, linkageStatus, regression, log, bug, sql, markdownText);
    }
 
    private static void validateProjectionFields(Map<String, Object> extra) {

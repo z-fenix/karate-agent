@@ -116,6 +116,9 @@ sections, trace-id discipline and suggestion-only ELK/APM/SQL queries are detail
 The Bug workflow's required-input/manual-clarification gate, fixed ten sections, deterministic
 historical similarity and formal-only Bug handoff are detailed in `topics/bug-analysis.md`.
 
+The SQL workflow's static-only signal detection, evidence-gated P0–P2 risk, eight fixed sections
+and no-execution/no-index-application contract are detailed in `topics/sql-analysis.md`.
+
 ## Honest evaluation
 
 Template values (trace IDs, table volumes, DDL, API responses, sample severity) must never be

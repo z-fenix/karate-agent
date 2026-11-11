@@ -17,7 +17,8 @@
     "businessTestVerdict": { "type": "null" },
     "regression": { "$ref": "#/$defs/regression" },
     "log": { "$ref": "#/$defs/log" },
-    "bug": { "$ref": "#/$defs/bug" }
+    "bug": { "$ref": "#/$defs/bug" },
+    "sql": { "$ref": "#/$defs/sql" }
   },
   "required": [
     "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
@@ -47,6 +48,18 @@
         "required": ["envelope"]
       },
       "then": { "required": ["bug"] }
+    },
+    {
+      "if": {
+        "properties": {
+          "envelope": {
+            "properties": { "workflow": { "const": "sql" } },
+            "required": ["workflow"]
+          }
+        },
+        "required": ["envelope"]
+      },
+      "then": { "required": ["sql"] }
     },
     {
       "if": {
@@ -534,6 +547,73 @@
         "hypotheses", "evidenceGaps", "rootCause", "severity", "priority",
         "humanReviewItems", "bugId", "handoffStatus", "handoffReason", "releaseDecision",
         "executionResult"
+      ]
+    },
+    "sql": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "completeOptimization": { "type": "boolean" },
+        "hasExplain": { "type": "boolean" },
+        "explainProvided": { "type": "boolean" },
+        "explainResult": { "type": ["string", "null"] },
+        "realVolumeProvided": { "type": "boolean" },
+        "qpsProvided": { "type": "boolean" },
+        "latencyProvided": { "type": "boolean" },
+        "signals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "category", "evidence", "risk", "riskReason"],
+            "properties": {
+              "kind": { "type": "string", "minLength": 1 },
+              "category": {
+                "enum": ["write", "scan", "index", "join", "sort", "pagination"]
+              },
+              "evidence": { "type": "string" },
+              "risk": { "enum": ["P0", "P1", "P2"] },
+              "riskReason": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "suggestions": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "collectionActions": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "missingInformation": {
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
+        "riskLevel": {
+          "anyOf": [
+            { "enum": ["P0", "P1", "P2"] },
+            { "type": "null" }
+          ]
+        },
+        "riskReason": { "type": ["string", "null"] },
+        "inputSummary": { "type": "string" },
+        "humanReviewItems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["item", "checked"],
+            "properties": {
+              "item": { "type": "string", "minLength": 1 },
+              "checked": { "const": false }
+            }
+          }
+        },
+        "releaseDecision": { "type": "null" },
+        "executionResult": { "type": "null" }
+      },
+      "required": [
+        "completeOptimization", "hasExplain", "explainProvided", "explainResult",
+        "realVolumeProvided", "qpsProvided", "latencyProvided", "signals", "suggestions",
+        "collectionActions", "missingInformation", "riskLevel", "riskReason", "inputSummary",
+        "humanReviewItems", "releaseDecision", "executionResult"
       ]
     }
   }

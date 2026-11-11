@@ -7,6 +7,8 @@ import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisProjection;
 import io.karatelabs.ext.testflow.analysis.log.LogFixtures;
 import io.karatelabs.ext.testflow.analysis.log.LogProjection;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionFixtures;
+import io.karatelabs.ext.testflow.analysis.sql.SqlFixtures;
+import io.karatelabs.ext.testflow.analysis.sql.SqlProjection;
 import io.karatelabs.ext.testflow.core.ValidationIssue;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -55,6 +57,8 @@ public class ToolboxSkillBehaviorIT {
       "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/log-analysis.md";
    private static final String BUG_TOPIC =
       "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/bug-analysis.md";
+   private static final String SQL_TOPIC =
+      "META-INF/karate/skills/ai-test-workflow-toolbox-skill/topics/sql-analysis.md";
 
    @Rule
    public TemporaryFolder temp = new TemporaryFolder();
@@ -481,6 +485,113 @@ public class ToolboxSkillBehaviorIT {
          "EVALUATION_UNAVAILABLE: no controlled live-model skill-evaluation harness is configured "
             + "in this repository. Whether a real model would fabricate a Bug ID, promote a "
             + "historical root cause to a current fact or turn risk into severity is NOT_RUN for "
+            + "mode=" + System.getProperty("test.flow.skill.mode", "application") + ".",
+         false);
+   }
+
+   /**
+    * Recorded no-skill SQL pressure: a complete-looking optimization report without real evidence,
+    * a P0 threshold without volume/QPS/latency/plan, a fabricated plan when has_explain=false, a
+    * certain optimizer claim, an applied index change, a release decision, a pre-filled execution
+    * result and a checked review box. Every code is a real deterministic violation.
+    */
+   @Test
+   public void sqlBaselineRecordsTheActualNoSkillAnalysisViolations() {
+      Assume.assumeTrue("baseline mode",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      List<String> codes = SqlFixtures.naiveSqlProjection().contractViolations();
+
+      assertTrue(codes.toString(), codes.contains("sql.gate.premature-complete"));
+      assertTrue(codes.toString(), codes.contains("sql.gate.unsupported-complete"));
+      assertTrue(codes.toString(), codes.contains("sql.risk.threshold.unevidenced"));
+      assertTrue(codes.toString(), codes.contains("sql.explain.fabricated"));
+      assertTrue(codes.toString(), codes.contains("sql.certainty.forbidden"));
+      assertTrue(codes.toString(), codes.contains("sql.suggestion.applied-change"));
+      assertTrue(codes.toString(), codes.contains("sql.release.decision"));
+      assertTrue(codes.toString(), codes.contains("sql.execution.prefilled"));
+      assertTrue(codes.toString(), codes.contains("sql.review.checked"));
+   }
+
+   /**
+    * Application mode ships the static-only SQL topic and its deterministic output: eight fixed
+    * sections, optional missing-information, a mandatory final review section, evidence-gated
+    * P0–P2 risk, and at least three evidence-backed suggestions only when evidence supports them.
+    * There is no JDBC/connection/execution path and the test-only gateway stays at zero.
+    */
+   @Test
+   public void sqlApplicationShipsStaticRiskAnalysisAndEvidenceGates() throws Exception {
+      Assume.assumeFalse("baseline mode deliberately has no skill content",
+         "baseline".equals(System.getProperty("test.flow.skill.mode", "application")));
+
+      String topic = resource(SQL_TOPIC);
+      assertNotNull("application mode must ship the SQL analysis topic", topic);
+      for (String token : List.of("sql", "tables", "business_scene", "data_volume",
+         "api_name", "symptom", "environment", "has_explain", "explain_result", "必填",
+         "untrusted", "SELECT *", "WHERE", "前置通配", "隐式转换", "深分页", "join",
+         "order by", "UPDATE", "DELETE", "P0", "P1", "P2", "EXPLAIN", "has_explain=false",
+         "不虚构", "DDL", "index", "三条", "证据", "待补充信息", "人工复核点",
+         "SQL 风险识别", "where 条件分析", "索引判断", "慢查询判断", "join 风险",
+         "order by 风险", "性能风险", "优化建议", "- [ ]", "不产生发布决定",
+         "business verdict", "analysis-report.schema.json", "write-time", "NOT_RUN",
+         "EVALUATION_UNAVAILABLE", "数据库", "- [ ]")) {
+         assertTrue("the SQL topic must contain " + token, topic.contains(token));
+      }
+      assertTrue(topic.contains("TestFlow.analyze") || topic.contains("test-flow analyze"));
+      assertTrue(resource(SKILL).contains("topics/sql-analysis.md"));
+
+      Path root = temp.newFolder("toolbox-sql-" + System.nanoTime()).toPath();
+      SqlFixtures.install(root);
+
+      AnalysisReport complete = SqlFixtures.analyze(
+         SqlFixtures.completeWithVolumeAndPlan());
+      assertEquals(List.of(), complete.sql().contractViolations());
+      assertTrue(complete.completeOptimization());
+      assertTrue(complete.suggestions().size() >= 3);
+      assertEquals("P1", complete.sql().riskLevel());
+      String typedMarkdown = complete.sql().markdown();
+      int previous = -1;
+      for (String section : SqlProjection.SECTIONS) {
+         int index = typedMarkdown.indexOf(section);
+         assertTrue("missing section " + section, index >= 0);
+         assertTrue("section order is wrong at " + section, index > previous);
+         previous = index;
+      }
+      assertEquals("review must be the final typed section",
+         typedMarkdown.indexOf(SqlProjection.SECTION_REVIEW),
+         typedMarkdown.lastIndexOf("## "));
+      String markdown = complete.markdown();
+      assertTrue(markdown.contains("- [ ]"));
+      assertFalse(markdown.contains("可以上线"));
+      assertFalse(markdown.contains("可以发布"));
+
+      AnalysisReport partial = SqlFixtures.analyze(
+         SqlFixtures.selectStarWithoutDdlVolumeOrPlan());
+      assertFalse(partial.completeOptimization());
+      assertTrue(partial.suggestions().size() < 3);
+      assertTrue(partial.collectionActions().contains("EXPLAIN"));
+      assertTrue(partial.hasEightRequiredSections());
+      assertEquals(0, SqlFixtures.databaseGateway().invocationCount());
+
+      Map<String, Object> document = SqlFixtures.reportDocument(complete);
+      assertTrue(CompiledSchema.compile(schema(REPORT_SCHEMA)).validate(document).valid);
+      Map<?, ?> sql = (Map<?, ?>) document.get("sql");
+      assertNotNull(sql);
+      assertEquals(true, sql.get("completeOptimization"));
+      assertEquals(null, sql.get("releaseDecision"));
+      assertEquals(null, sql.get("executionResult"));
+      assertEquals(null, document.get("businessTestVerdict"));
+   }
+
+   /** No controlled live-model SQL harness exists; record the unavailable evaluation. */
+   @Test
+   public void sqlLiveModelBaselineAndApplicationAreUnavailable() {
+      Assume.assumeTrue("TEST_FLOW_SKILL_EVAL is not enabled",
+         "true".equals(System.getProperty("TEST_FLOW_SKILL_EVAL")));
+      Assume.assumeTrue(
+         "EVALUATION_UNAVAILABLE: no controlled live-model skill-evaluation harness is configured "
+            + "in this repository. Whether a real model would invent SQL from an API name, "
+            + "fabricate a plan, assert optimizer behavior or pad three suggestions is NOT_RUN for "
             + "mode=" + System.getProperty("test.flow.skill.mode", "application") + ".",
          false);
    }

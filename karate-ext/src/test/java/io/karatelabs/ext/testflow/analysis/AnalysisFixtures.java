@@ -149,7 +149,7 @@ public final class AnalysisFixtures {
          "<img src=x onerror=alert('x')>&", "user_supplied", LOG_SHA, null, null, List.of())));
       inputs.put("libraryMatches", List.of(libraryMatch("<script>alert(1)</script>",
          "3.2.0 token=abc12345", "<img src=x onerror=alert('x')>&")));
-      return new AnalysisRequest(null, AnalysisKind.SQL, inputs, "user_supplied", null);
+      return new AnalysisRequest(null, AnalysisKind.PROMPT, inputs, "user_supplied", null);
    }
 
    /** Caller-supplied invalid origin carrying a secret; must never persist raw. */

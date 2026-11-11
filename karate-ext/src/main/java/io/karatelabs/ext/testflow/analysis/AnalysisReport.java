@@ -6,6 +6,7 @@ import io.karatelabs.ext.testflow.analysis.bug.BugAnalysisProjection;
 import io.karatelabs.ext.testflow.analysis.log.LogProjection;
 import io.karatelabs.ext.testflow.analysis.regression.HistoricalSearchResult;
 import io.karatelabs.ext.testflow.analysis.regression.RegressionProjection;
+import io.karatelabs.ext.testflow.analysis.sql.SqlProjection;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -36,6 +37,7 @@ public record AnalysisReport(
    Map<String, Object> regressionProjection,
    Map<String, Object> logProjection,
    Map<String, Object> bugProjection,
+   Map<String, Object> sqlProjection,
    String markdown
 ) {
 
@@ -65,6 +67,9 @@ public record AnalysisReport(
       bugProjection = bugProjection == null
          ? null : java.util.Collections.unmodifiableMap(
             new LinkedHashMap<>(bugProjection));
+      sqlProjection = sqlProjection == null
+         ? null : java.util.Collections.unmodifiableMap(
+            new LinkedHashMap<>(sqlProjection));
    }
 
    /**
@@ -89,6 +94,9 @@ public record AnalysisReport(
       }
       if (bugProjection != null) {
          document.put("bug", bugProjection);
+      }
+      if (sqlProjection != null) {
+         document.put("sql", sqlProjection);
       }
       // Analysis-only reports never carry a business verdict or a release decision.
       document.put("businessTestVerdict", null);
@@ -137,6 +145,19 @@ public record AnalysisReport(
                "a workflow=bug report violates the typed bug contract: " + violations);
          }
       }
+      if ("sql".equals(envelope.get("workflow"))) {
+         Map<String, Object> typed = optionalObject(document.get("sql"));
+         if (typed == null) {
+            throw new IllegalStateException(
+               "a workflow=sql report requires the typed SQL projection");
+         }
+         SqlProjection projection = SqlProjection.fromMap(typed);
+         List<String> violations = projection.contractViolations();
+         if (!violations.isEmpty()) {
+            throw new IllegalStateException(
+               "a workflow=sql report violates the typed SQL contract: " + violations);
+         }
+      }
    }
 
    private static void validateWith(String resource, Object value, String label) {
@@ -179,7 +200,8 @@ public record AnalysisReport(
          reportDigest, string(document.get("linkageStatus")),
          optionalObject(document.get("regression")),
          optionalObject(document.get("log")),
-         optionalObject(document.get("bug")), null);
+         optionalObject(document.get("bug")),
+         optionalObject(document.get("sql")), null);
    }
 
    /** The typed log projection, or {@code null} for another workflow. */
@@ -208,8 +230,13 @@ public record AnalysisReport(
    }
 
    public java.util.List<String> missingInformation() {
-      LogProjection projection = log();
-      return projection == null ? java.util.List.of() : projection.missingInformation();
+      LogProjection logProjection = log();
+      if (logProjection != null) {
+         return logProjection.missingInformation();
+      }
+      SqlProjection sqlProjection = sql();
+      return sqlProjection == null ? java.util.List.of()
+         : sqlProjection.missingInformation();
    }
 
    public String rootCauseService() {
@@ -277,6 +304,44 @@ public record AnalysisReport(
    public boolean hasTenRequiredSections() {
       BugAnalysisProjection projection = bug();
       return projection != null && projection.hasTenRequiredSections();
+   }
+
+   /** The typed static SQL projection, or {@code null} for another workflow. */
+   public SqlProjection sql() {
+      return sqlProjection == null ? null : SqlProjection.fromMap(sqlProjection);
+   }
+
+   public Map<String, Object> sqlDocument() {
+      return sqlProjection;
+   }
+
+   /** The deterministic static SQL signal kinds for this report, or an empty list. */
+   public List<String> signals() {
+      SqlProjection projection = sql();
+      return projection == null ? List.of() : projection.signalNames();
+   }
+
+   /** Evidence-backed optimization suggestions; fewer than three means a partial analysis. */
+   public List<String> suggestions() {
+      SqlProjection projection = sql();
+      return projection == null ? List.of() : projection.suggestions();
+   }
+
+   /** Evidence-collection actions (never executed); includes {@code EXPLAIN} when no plan exists. */
+   public List<String> collectionActions() {
+      SqlProjection projection = sql();
+      return projection == null ? List.of() : projection.collectionActions();
+   }
+
+   public boolean completeOptimization() {
+      SqlProjection projection = sql();
+      return projection != null && projection.completeOptimization();
+   }
+
+   /** True when the typed SQL report carries the eight fixed sections plus final review. */
+   public boolean hasEightRequiredSections() {
+      SqlProjection projection = sql();
+      return projection != null && projection.hasEightSections();
    }
 
    private static void validateTarget(Map<String, Object> envelope, String name,

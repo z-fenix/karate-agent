@@ -296,6 +296,8 @@ public class TestFlowTest {
             "workflowVersion", "1.0",
             "environment", "staging",
             "version", "2.1.0",
+            "sql", "SELECT id FROM orders WHERE id = 1",
+            "has_explain", false,
             "verificationStatus", "insufficient_evidence",
             "evidenceRefs", List.of(),
             "libraryMatches", List.of()))));
@@ -334,6 +336,8 @@ public class TestFlowTest {
          "inputs", Map.of(
             "workflowVersion", "1.0",
             "version", "2.1.0",
+            "sql", "SELECT id FROM orders WHERE id = 1",
+            "has_explain", false,
             "verificationStatus", "insufficient_evidence",
             "evidenceRefs", List.of(),
             "libraryMatches", List.of()))));
@@ -350,6 +354,8 @@ public class TestFlowTest {
          "inputs", Map.of(
             "workflowVersion", "1.0",
             "version", "2.1.0",
+            "sql", "SELECT id FROM orders WHERE id = 1",
+            "has_explain", false,
             "verificationStatus", "insufficient_evidence",
             "evidenceRefs", List.of(),
             "libraryMatches", List.of()))));
@@ -362,6 +368,8 @@ public class TestFlowTest {
          "inputs", Map.of(
             "workflowVersion", "1.0",
             "version", "2.1.0",
+            "sql", "SELECT id FROM orders WHERE id = 1",
+            "has_explain", false,
             "verificationStatus", "insufficient_evidence",
             "evidenceRefs", List.of(),
             "libraryMatches", List.of()))));
@@ -470,6 +478,8 @@ public class TestFlowTest {
             "workflowVersion", "1.0",
             "environment", "staging",
             "version", "2.1.0",
+            "sql", "SELECT id FROM orders WHERE id = 1",
+            "has_explain", false,
             "verificationStatus", "insufficient_evidence",
             "evidenceRefs", List.of(),
             "libraryMatches", List.of()))));
@@ -501,6 +511,8 @@ public class TestFlowTest {
             "workflowVersion", "1.0",
             "environment", "staging",
             "version", "2.1.0",
+            "sql", "SELECT id FROM orders WHERE id = 1",
+            "has_explain", false,
             "verificationStatus", "insufficient_evidence",
             "evidenceRefs", List.of(),
             "libraryMatches", List.of()))));
@@ -535,6 +547,8 @@ public class TestFlowTest {
             "workflowVersion", "1.0",
             "environment", "staging api_key=SECRETVALUE12345",
             "version", "2.1.0",
+            "sql", "SELECT id FROM orders WHERE id = 1",
+            "has_explain", false,
             "verificationStatus", "inferred",
             "evidenceRefs", List.of(),
             "libraryMatches", List.of()))));
