@@ -59,9 +59,47 @@ public final class RegressionWorkflow {
       Map<String, Object> inputs = new LinkedHashMap<>(request.inputs());
       inputs.put("verificationStatus", plan.verificationStatus());
       inputs.put("evidenceRefs", plan.evidenceRefs());
+      addHistoryLibraryMatches(inputs, plan.projection());
       AnalysisRequest prepared = new AnalysisRequest(request.flowId(), AnalysisKind.REGRESSION,
          inputs, request.triggerOrigin(), request.formalFailureRef());
       return new Prepared(prepared, new ProjectionAdapter(plan.projection()));
+   }
+
+   /**
+    * The common envelope's libraryMatches are populated honestly from the persisted historical
+    * search hits; they are references/hypotheses, not current-defect evidence.
+    */
+   private static void addHistoryLibraryMatches(Map<String, Object> inputs,
+                                                RegressionProjection projection) {
+      Object raw = inputs.get("libraryMatches");
+      if (raw != null && !(raw instanceof List)) {
+         return;
+      }
+      List<Map<String, Object>> matches = new ArrayList<>();
+      Set<String> ids = new LinkedHashSet<>();
+      if (raw instanceof List<?> list) {
+         for (Object element : list) {
+            if (element instanceof Map<?, ?> map) {
+               Map<String, Object> row = new LinkedHashMap<>();
+               map.forEach((key, value) -> row.put(String.valueOf(key), value));
+               matches.add(row);
+               if (row.get("libraryId") instanceof String id) {
+                  ids.add(id);
+               }
+            }
+         }
+      }
+      for (HistoricalSearchResult.Match match : projection.historySearch().matches()) {
+         String libraryId = "historical-bug/" + match.bugId();
+         if (ids.add(libraryId)) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("libraryId", libraryId);
+            row.put("libraryVersion", "persisted");
+            row.put("matchedEvidenceRef", "change");
+            matches.add(row);
+         }
+      }
+      inputs.put("libraryMatches", matches);
    }
 
    private static Plan plan(RegressionInput input) {
@@ -86,16 +124,17 @@ public final class RegressionWorkflow {
       RegressionInput clean = new RegressionInput(input.flowId(), releaseNote,
          requirementChange, apiPath, bugFixDescription, changeType, directModules,
          impactedModules, scenarios, bugs, input.environment(), input.version(),
-         input.triggerOrigin(), input.formalFailureRef(), input.evidenceRefs());
+         input.triggerOrigin(), input.formalFailureRef(), input.approvedRequirementRef(),
+         input.approvedRuleRef(), input.evidenceRefs());
 
       String summary = clean.changeSummary();
       boolean substantive = clean.substantive();
       String changeDigest = changeDigest(clean);
       List<ScenarioSpec> specs = scenarioSpecs(clean, summary);
       HistoricalSearchResult history = search(clean, specs);
-      List<RegressionProjection.Row> rows = rows(specs, history);
+      List<RegressionProjection.Row> rows = rows(specs, history, clean.approvedLinkRef());
       List<RegressionProjection.ModuleRelation> relations =
-         moduleRelations(clean, specs);
+         moduleRelations(clean, specs, clean.approvedLinkRef());
       List<String> clarifications = clarifications(clean, specs, substantive);
       List<RegressionProjection.HumanReviewItem> humanReview = List.of(
          new RegressionProjection.HumanReviewItem("复核核心业务链与直接改动的一致性", false),
@@ -113,20 +152,31 @@ public final class RegressionWorkflow {
 
    private static List<ScenarioSpec> scenarioSpecs(RegressionInput input, String summary) {
       List<ScenarioSpec> specs = new ArrayList<>();
+      Set<String> covered = new LinkedHashSet<>();
       if (!input.scenarios().isEmpty()) {
          for (RegressionScenario scenario : input.scenarios()) {
             String relation = scenario.relation() != null
-               ? scenario.relation() : relationFor(scenario.module(),
-                  input.directModules(), input.impactedModules());
+               ? approvedRelation(scenario.relation(), input.approvedLinkRef())
+               : relationFor(scenario.module(), input.directModules(),
+                  input.impactedModules());
             specs.add(new ScenarioSpec(scenario.module(), scenario.scenario(),
                scenario.triggerReason(), relation, scenario.testSuggestion(), scenario.risk()));
+            covered.add(scenario.module());
+         }
+         // A direct change without a scenario is never silently narrowed.
+         for (String module : input.directModules()) {
+            if (!covered.contains(module)) {
+               specs.add(new ScenarioSpec(module, module,
+                  "直接改动模块：" + module,
+                  RegressionScenario.DIRECT, defaultSuggestion(module), null));
+            }
          }
          return specs;
       }
       if (!input.directModules().isEmpty()) {
          for (String module : input.directModules()) {
             specs.add(new ScenarioSpec(module, module,
-               summary.isBlank() ? "直接改动模块" : summary,
+               "直接改动模块：" + module,
                RegressionScenario.DIRECT, defaultSuggestion(module), null));
          }
          return specs;
@@ -136,8 +186,21 @@ public final class RegressionWorkflow {
          specs.add(new ScenarioSpec(input.apiPath(), input.apiPath(),
             summary.isBlank() ? "API 变更" : summary, RegressionScenario.UNCONFIRMED,
             "验证该 API 变更后的行为", null));
+         return specs;
+      }
+      if (input.concreteStatement()) {
+         String module = input.moduleHint() == null ? "待确认" : input.moduleHint();
+         specs.add(new ScenarioSpec(module, summary,
+            summary, RegressionScenario.UNCONFIRMED, defaultSuggestion(module), null));
       }
       return specs;
+   }
+
+   private static String approvedRelation(String relation, String approvedLinkRef) {
+      if (RegressionScenario.INFERRED.equals(relation) && approvedLinkRef == null) {
+         return RegressionScenario.UNCONFIRMED;
+      }
+      return relation;
    }
 
    private static String relationFor(String module, List<String> direct,
@@ -179,7 +242,8 @@ public final class RegressionWorkflow {
    }
 
    private static List<RegressionProjection.Row> rows(List<ScenarioSpec> specs,
-                                                      HistoricalSearchResult history) {
+                                                      HistoricalSearchResult history,
+                                                      String approvedLinkRef) {
       List<RegressionProjection.Row> rows = new ArrayList<>();
       for (ScenarioSpec spec : specs) {
          List<HistoricalSearchResult.Match> relevant = relevantMatches(history, spec);
@@ -196,7 +260,7 @@ public final class RegressionWorkflow {
          RegressionRiskPolicy.RiskEvaluation evaluation = RegressionRiskPolicy.evaluate(
             spec.module(), spec.scenario(), spec.triggerReason(), spec.relation(),
             historicalRisk, spec.explicitRisk());
-         String evidenceRef = evidenceRef(spec.relation(), spec.module());
+         String evidenceRef = evidenceRef(spec.relation(), spec.module(), approvedLinkRef);
          rows.add(new RegressionProjection.Row(spec.module(), spec.scenario(),
             spec.triggerReason(), relatedBugs(relevant), evaluation.risk(),
             evaluation.priority(), suggestion(spec), spec.relation(), evaluation.reason(),
@@ -239,7 +303,7 @@ public final class RegressionWorkflow {
    }
 
    private static List<RegressionProjection.ModuleRelation> moduleRelations(
-      RegressionInput input, List<ScenarioSpec> specs) {
+      RegressionInput input, List<ScenarioSpec> specs, String approvedLinkRef) {
       Map<String, RegressionProjection.ModuleRelation> relations = new LinkedHashMap<>();
       for (String module : input.directModules()) {
          relations.put(module, new RegressionProjection.ModuleRelation(module,
@@ -247,11 +311,12 @@ public final class RegressionWorkflow {
       }
       for (String module : input.impactedModules()) {
          relations.put(module, new RegressionProjection.ModuleRelation(module,
-            RegressionScenario.IMPACTED, evidenceRef(RegressionScenario.IMPACTED, module)));
+            RegressionScenario.IMPACTED,
+            evidenceRef(RegressionScenario.IMPACTED, module, approvedLinkRef)));
       }
       for (ScenarioSpec spec : specs) {
          relations.put(spec.module(), new RegressionProjection.ModuleRelation(spec.module(),
-            spec.relation(), evidenceRef(spec.relation(), spec.module())));
+            spec.relation(), evidenceRef(spec.relation(), spec.module(), approvedLinkRef)));
       }
       return new ArrayList<>(relations.values());
    }
@@ -322,9 +387,14 @@ public final class RegressionWorkflow {
       return new ArrayList<>(byRef.values());
    }
 
-   private static String evidenceRef(String relation, String module) {
-      return RegressionScenario.DIRECT.equals(relation)
-         ? "change" : "relation/" + module;
+   private static String evidenceRef(String relation, String module, String approvedLinkRef) {
+      if (RegressionScenario.DIRECT.equals(relation)) {
+         return "change";
+      }
+      if (RegressionScenario.INFERRED.equals(relation) && approvedLinkRef != null) {
+         return approvedLinkRef;
+      }
+      return "relation/" + module;
    }
 
    private static String suggestion(ScenarioSpec spec) {

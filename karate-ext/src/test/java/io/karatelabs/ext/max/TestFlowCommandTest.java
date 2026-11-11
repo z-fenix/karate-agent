@@ -4,6 +4,9 @@ import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.TestFlowService;
 import io.karatelabs.ext.testflow.analysis.AnalysisFixtures;
+import io.karatelabs.ext.testflow.analysis.AnalysisReport;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionFixtures;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
 import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
@@ -404,6 +407,73 @@ public class TestFlowCommandTest {
          TestFlowCommand.class.getAnnotation(picocli.CommandLine.Command.class).description());
       assertTrue(description, description.contains("EXIT_CONFLICT"));
       assertTrue(description, description.contains("5 conflict"));
+   }
+
+   @Test
+   public void linkAndImportRegressionReachTheSharedProductionPath() throws Exception {
+      DesignFixtures.installCaseReview(root);
+      AnalysisReport report = new RegressionWorkflow(root)
+         .analyze(RegressionFixtures.repeatCallbackWithHistoricalP0("cli-regression"));
+      TestFlowCommand command = command(TestFlowService.at(root));
+
+      command.operation = "link-regression";
+      command.flowId = "flow-1";
+      command.analysisId = report.analysisId();
+      command.expectedReportDigest = report.reportDigest();
+      command.actor = "tester";
+      command.origin = "cli";
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      Map<String, Object> link = json(out);
+      assertEquals(true, link.get("linked"));
+      assertEquals(false, link.get("executed"));
+      assertEquals(report.reportDigest(), link.get("reportDigest"));
+      clear();
+
+      command.operation = "import-regression";
+      command.analysisId = report.analysisId();
+      command.expectedReportDigest = report.reportDigest();
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      Map<String, Object> imported = json(out);
+      assertEquals("AUDITING", imported.get("state"));
+      assertEquals(false, imported.get("executed"));
+      assertEquals(true, imported.get("requiresAudit"));
+      assertEquals(true, imported.get("requiresCaseApproval"));
+      assertTrue(Files.isRegularFile(Workspace.open(root, "flow-1")
+         .resolve("design/regression-scope.json")));
+   }
+
+   @Test
+   public void linkRegressionRejectsAStaleDigestAndPreRFlow() throws Exception {
+      DesignFixtures.installCaseReview(root);
+      AnalysisReport report = new RegressionWorkflow(root)
+         .analyze(RegressionFixtures.repeatCallbackWithHistoricalP0("cli-regression-negative"));
+      TestFlowCommand command = command(TestFlowService.at(root));
+      command.operation = "link-regression";
+      command.flowId = "flow-1";
+      command.analysisId = report.analysisId();
+      command.expectedReportDigest = RegressionFixtures.ZERO_DIGEST;
+      command.actor = "tester";
+      command.origin = "cli";
+      assertEquals(TestFlowCommand.EXIT_CONFLICT, command.run());
+      assertEquals("ANALYSIS_REVIEW_STALE", json(err).get("code"));
+
+      root = temp.newFolder("pre-r").toPath();
+      out = new ByteArrayOutputStream();
+      err = new ByteArrayOutputStream();
+      ApprovalFixtures.install(root);
+      command = command(TestFlowService.at(root));
+      AnalysisReport preR = new RegressionWorkflow(root)
+         .analyze(RegressionFixtures.repeatCallbackWithHistoricalP0("pre-r-regression"));
+      command.operation = "link-regression";
+      command.flowId = "flow-1";
+      command.analysisId = preR.analysisId();
+      command.expectedReportDigest = preR.reportDigest();
+      command.actor = "tester";
+      command.origin = "cli";
+      int preRCode = command.run();
+      assertEquals("pre-R link output=" + err.toString(StandardCharsets.UTF_8),
+         TestFlowCommand.EXIT_APPROVAL_REQUIRED, preRCode);
+      assertEquals("APPROVAL_REQUIRED", json(err).get("code"));
    }
 
    @Test

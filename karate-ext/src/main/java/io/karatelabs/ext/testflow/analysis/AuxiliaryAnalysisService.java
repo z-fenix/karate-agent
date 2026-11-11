@@ -35,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import tools.jackson.databind.json.JsonMapper;
@@ -77,6 +78,10 @@ public final class AuxiliaryAnalysisService {
       "0000000000000000000000000000000000000000000000000000000000000000";
    private static final List<String> PROVENANCE_INPUT_KEYS =
       List.of("requirementApprovalRef", "testApprovalRef", "runId", "caseIds");
+   private static final Set<String> ALLOWED_PROJECTION_FIELDS = Set.of("regression");
+   private static final Set<String> PROTECTED_REPORT_FIELDS = Set.of(
+      "schema", "analysisId", "flowId", "envelope", "markdownPath", "markdownSha256",
+      "jsonPath", "linkageStatus", "businessTestVerdict", "reportDigest");
 
    private final Path projectRoot;
 
@@ -821,6 +826,9 @@ public final class AuxiliaryAnalysisService {
       String directory = "analyses/" + analysisId;
       String jsonPath = directory + "/report.json";
       String linkageStatus = envelope.workflow() == AnalysisKind.LINKAGE ? "incomplete" : null;
+      Map<String, Object> extra = projection == null
+         ? Map.of() : projection.documentFields();
+      validateProjectionFields(extra);
 
       byte[] markdown = renderMarkdown(analysisId, envelope, projection)
          .getBytes(StandardCharsets.UTF_8);
@@ -830,8 +838,7 @@ public final class AuxiliaryAnalysisService {
          jsonPath, ZERO_DIGEST, linkageStatus, null);
       Map<String, Object> document = placeholder.toDocument(flowId, markdownRef.sha256());
       Map<String, Object> regression = null;
-      if (projection != null) {
-         Map<String, Object> extra = projection.documentFields();
+      if (!extra.isEmpty()) {
          document.putAll(extra);
          if (extra.get("regression") instanceof Map<?, ?> raw) {
             regression = stringMap(raw);
@@ -847,6 +854,19 @@ public final class AuxiliaryAnalysisService {
       }
       return new AnalysisReport(analysisId, envelope, markdownRef.path(), jsonRef.path(),
          digest, linkageStatus, regression);
+   }
+
+   private static void validateProjectionFields(Map<String, Object> extra) {
+      for (String field : extra.keySet()) {
+         if (PROTECTED_REPORT_FIELDS.contains(field)) {
+            throw new IllegalArgumentException(
+               "a typed projection cannot overwrite protected report field: " + field);
+         }
+         if (!ALLOWED_PROJECTION_FIELDS.contains(field)) {
+            throw new IllegalArgumentException(
+               "unsupported typed projection field: " + field);
+         }
+      }
    }
 
    private String renderMarkdown(String analysisId, AnalysisEnvelope envelope,

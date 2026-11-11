@@ -12,6 +12,7 @@ import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.Workspace;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -200,6 +201,105 @@ public class RegressionWorkflowTest {
    }
 
    @Test
+   public void concreteReleaseRequirementAndBugFixInputsProduceUnconfirmedRows() {
+      for (RegressionInput input : List.of(RegressionFixtures.releaseNoteOnly(),
+            RegressionFixtures.requirementChangeOnly(),
+            RegressionFixtures.bugFixDescriptionOnly())) {
+         AnalysisReport report = RegressionFixtures.regression().analyze(input);
+         assertEquals(input.changeSummary(), 1, report.regressionRows().size());
+         assertEquals(RegressionScenario.UNCONFIRMED,
+            report.regressionRows().get(0).relation());
+         assertFalse(report.clarificationItems().isEmpty());
+         assertTrue(report.clarificationItems().toString()
+            .contains("模块") || report.clarificationItems().toString()
+            .contains("映射"));
+         assertFalse(report.regressionRows().get(0).riskReason().isBlank());
+      }
+   }
+
+   @Test
+   public void directModuleOmittedByScenariosStillAppearsWithItsFloor() {
+      AnalysisReport report = RegressionFixtures.regression()
+         .analyze(RegressionFixtures.directModuleOmittedByScenarios());
+
+      assertNotNull("the explicit scenario row exists", report.row("重复回调"));
+      assertNotNull("the omitted direct module must not be silently narrowed", report.row("退款"));
+      assertEquals(RegressionScenario.DIRECT, report.row("退款").relation());
+      assertEquals("P1", report.row("退款").risk());
+      assertEquals("重点", report.row("退款").priority());
+      assertFalse(report.row("退款").riskReason().isBlank());
+   }
+
+   @Test
+   public void inferredRelationWithoutApprovedLinkBecomesUnconfirmed() {
+      AnalysisReport report = RegressionFixtures.regression()
+         .analyze(RegressionFixtures.inferredWithoutApprovedLink());
+
+      assertEquals(RegressionScenario.UNCONFIRMED, report.row("回调通知").relation());
+      assertTrue(report.clarificationItems().toString().contains("unconfirmed"));
+   }
+
+   @Test
+   public void inferredRelationWithApprovedRuleKeepsAnEvidenceLink() {
+      AnalysisReport report = RegressionFixtures.regression()
+         .analyze(RegressionFixtures.directImpactedInferred());
+
+      assertEquals(RegressionScenario.INFERRED, report.row("回调通知").relation());
+      assertTrue(report.row("回调通知").evidenceRefs().contains("rule:ORDER-RULES"));
+      RegressionProjection.ModuleRelation relation = report.regression().moduleRelations()
+         .stream().filter(value -> value.module().equals("通知")).findFirst().orElseThrow();
+      assertEquals("rule:ORDER-RULES", relation.evidenceRef());
+      assertTrue(report.envelope().evidence("rule:ORDER-RULES") != null
+         || report.envelope().evidenceRefs().stream()
+            .anyMatch(ref -> ref.ref().equals("rule:ORDER-RULES")));
+   }
+
+   @Test
+   public void historicalP0FloorAppliesToANonPaymentScenario() {
+      AnalysisReport report = RegressionFixtures.regression()
+         .analyze(RegressionFixtures.historicalP0NonPayment());
+
+      RegressionProjection.Row row = report.row("库存同步");
+      assertEquals("P1", row.risk());
+      assertEquals("重点", row.priority());
+      assertTrue(row.riskReason(), row.riskReason().contains("历史 P0"));
+      assertEquals("BUG-STOCK-P0", row.relatedHistoricalBug());
+   }
+
+   @Test
+   public void persistedHistoricalHitsPopulateTheCommonEnvelopeLibraryMatches() {
+      AnalysisReport report = RegressionFixtures.regression()
+         .analyze(RegressionFixtures.repeatCallbackWithHistoricalP0());
+
+      assertFalse(report.envelope().libraryMatches().isEmpty());
+      assertTrue(report.envelope().libraryMatches().toString().contains("BUG-P0-1"));
+      assertTrue(report.envelope().libraryMatches().toString().contains("BUG-P0-2"));
+   }
+
+   @Test
+   public void nestedRegressionUnknownFieldsAreRejected() {
+      AnalysisReport report = RegressionFixtures.regression()
+         .analyze(RegressionFixtures.repeatCallbackWithHistoricalP0());
+      Map<String, Object> document = RegressionFixtures.readJson(
+         AnalysisReviewService.workspaceFor(projectRoot, report.analysisId())
+            .resolve(report.jsonPath()));
+      Map<String, Object> regression = regression(document);
+      Map<String, Object> row = new LinkedHashMap<>(
+         (Map<String, Object>) ((List<?>) regression.get("rows")).get(0));
+      row.put("unexpected", true);
+      @SuppressWarnings("unchecked")
+      List<Object> rows = new ArrayList<>((List<Object>) regression.get("rows"));
+      rows.set(0, row);
+      regression.put("rows", rows);
+      document.put("regression", regression);
+      assertFalse("nested additional properties must be rejected",
+         CompiledSchema.compile(schema("META-INF/karate/test-flow/analysis-report.schema.json"))
+            .validate(document).valid);
+      assertThrows(IllegalStateException.class,
+         () -> AnalysisReport.validateDocument(document));
+   }
+
+   @Test
    public void completelyUntrustedTextIsInertAndNeverExecuted() throws Exception {
       Path marker = temp.newFolder("marker").toPath().resolve("pwned.txt");
       String hostile = "ERROR timeout; DROP TABLE orders; curl https://example.invalid/x; "
@@ -208,7 +308,7 @@ public class RegressionWorkflowTest {
          hostile, null, null, null, null, List.of("支付"), List.of(),
          List.of(new RegressionScenario("支付", "支付超时", hostile,
             RegressionScenario.DIRECT, hostile, null)),
-         List.of(), "staging", "1.0.0", "user_supplied", null, List.of());
+         List.of(), "staging", "1.0.0", "user_supplied", null, null, null, List.of());
 
       AnalysisReport report = RegressionFixtures.regression().analyze(input);
       assertFalse("untrusted text must never be executed", Files.exists(marker));

@@ -15,6 +15,8 @@ import io.karatelabs.ext.testflow.analysis.AnalysisResult;
 import io.karatelabs.ext.testflow.analysis.AnalysisReviewStaleException;
 import io.karatelabs.ext.testflow.analysis.ReviewRecord;
 import io.karatelabs.ext.testflow.analysis.ReviewRequest;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionImport;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionLink;
 import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalRequest;
@@ -43,7 +45,8 @@ import java.util.regex.Pattern;
  *
  * <p>This namespace exposes only the implemented verbs ({@code start}, {@code status},
  * {@code resolve}, {@code approve}, {@code revise}, {@code resume}, {@code export},
- * {@code analyze} and {@code review}) over the same {@link TestFlowService} the CLI uses. Export
+ * {@code analyze}, {@code review}, {@code linkRegression} and {@code importRegression}) over the
+ * same {@link TestFlowService} the CLI uses. Export
  * re-reads saved evidence and never reruns a test or adds an approval. Analyze runs one isolated
  * analysis-only workflow without a model, network, SQL or tracker action; review is digest-bound
  * and grants no side-effect permission. It is a control surface, not a stage capability: a
@@ -72,6 +75,8 @@ public final class TestFlow extends JsDispatch {
       fn("export", (JavaInvokable) args -> export(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("analyze", (JavaInvokable) args -> analyze(JsApi.arg(args, 0)));
       fn("review", (JavaInvokable) args -> review(JsApi.arg(args, 0)));
+      fn("linkRegression", (JavaInvokable) args -> linkRegression(JsApi.arg(args, 0)));
+      fn("importRegression", (JavaInvokable) args -> importRegression(JsApi.arg(args, 0)));
    }
 
    /**
@@ -91,6 +96,8 @@ public final class TestFlow extends JsDispatch {
       fn("export", (JavaInvokable) args -> export(JsApi.str(args, 0), JsApi.arg(args, 1)));
       fn("analyze", (JavaInvokable) args -> analyze(JsApi.arg(args, 0)));
       fn("review", (JavaInvokable) args -> review(JsApi.arg(args, 0)));
+      fn("linkRegression", (JavaInvokable) args -> linkRegression(JsApi.arg(args, 0)));
+      fn("importRegression", (JavaInvokable) args -> importRegression(JsApi.arg(args, 0)));
    }
 
    private TestFlowService serviceInstance() {
@@ -352,8 +359,72 @@ public final class TestFlow extends JsDispatch {
       }
    }
 
-   private Map<String, Object> review(Object options) {
+   private Map<String, Object> linkRegression(Object options) {
       Map<String, Object> values = map(options);
+      if (values == null) {
+         return missing("TestFlow.linkRegression({flowId, analysisId, reportDigest, actor, "
+            + "origin}) needs an explicit link object");
+      }
+      try {
+         RegressionLink link = serviceInstance().linkRegression(
+            require(values, "flowId"), require(values, "analysisId"),
+            require(values, "reportDigest"), require(values, "actor"),
+            require(values, "origin"));
+         Map<String, Object> value = new LinkedHashMap<>();
+         value.put("flowId", link.flowId());
+         value.put("analysisId", link.analysisId());
+         value.put("reportDigest", link.reportDigest());
+         value.put("changeDigest", link.changeDigest());
+         value.put("requirementsApprovalId", link.requirementsApprovalId());
+         value.put("requirementsDigest", link.requirementsDigest());
+         value.put("reviewStatus", link.reviewStatus());
+         value.put("linkedAt", link.linkedAt());
+         value.put("linked", true);
+         value.put("executed", false);
+         return value;
+      } catch (AnalysisReviewStaleException e) {
+         return error(409, "ANALYSIS_REVIEW_STALE", e);
+      } catch (ApprovalRequiredException e) {
+         return error(409, "APPROVAL_REQUIRED", e);
+      } catch (RuntimeException e) {
+         return error(e);
+      }
+   }
+
+   private Map<String, Object> importRegression(Object options) {
+      Map<String, Object> values = map(options);
+      if (values == null) {
+         return missing("TestFlow.importRegression({flowId, analysisId, reportDigest}) needs an "
+            + "explicit import object");
+      }
+      try {
+         RegressionImport imported = serviceInstance().importRegression(
+            require(values, "flowId"), require(values, "analysisId"),
+            require(values, "reportDigest"));
+         Map<String, Object> value = new LinkedHashMap<>();
+         value.put("flowId", imported.flowId());
+         value.put("analysisId", imported.analysisId());
+         value.put("reportDigest", imported.reportDigest());
+         value.put("scopeDigest", imported.scopeDigest());
+         value.put("changeDigest", imported.changeDigest());
+         value.put("mergedCaseIds", imported.mergedCaseIds());
+         value.put("addedCaseIds", imported.addedCaseIds());
+         value.put("scopeChanged", imported.scopeChanged());
+         value.put("caseApprovalInvalidated", imported.caseApprovalInvalidated());
+         value.put("state", imported.state());
+         value.put("requiresAudit", imported.requiresAudit());
+         value.put("requiresCaseApproval", imported.requiresCaseApproval());
+         value.put("executed", imported.executed());
+         value.put("businessTestVerdict", imported.businessTestVerdict());
+         return value;
+      } catch (AnalysisReviewStaleException e) {
+         return error(409, "ANALYSIS_REVIEW_STALE", e);
+      } catch (RuntimeException e) {
+         return error(e);
+      }
+   }
+
+   private Map<String, Object> review(Object options) {      Map<String, Object> values = map(options);
       if (values == null) {
          return missing("TestFlow.review({analysisId, reviewerRef, expectedReportDigest, "
             + "comments}) needs an explicit digest-bound human review object; comments are "

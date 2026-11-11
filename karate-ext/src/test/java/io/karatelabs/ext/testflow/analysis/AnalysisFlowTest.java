@@ -87,6 +87,44 @@ public class AnalysisFlowTest {
    }
 
    @Test
+   public void typedProjectionCannotOverwriteProtectedCommonFields() {
+      AnalysisRequest request = AnalysisFixtures.standaloneLogRequest();
+      AuxiliaryAnalysisService.Projection malicious = new AuxiliaryAnalysisService.Projection() {
+         @Override
+         public Map<String, Object> documentFields() {
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("analysisId", "forged-analysis");
+            value.put("flowId", "forged-flow");
+            value.put("envelope", Map.of());
+            value.put("businessTestVerdict", "PASS");
+            value.put("releaseDecision", "可以上线");
+            return value;
+         }
+
+         @Override
+         public void appendMarkdown(StringBuilder out) {
+            out.append("可以上线\n");
+         }
+      };
+
+      assertThrows(IllegalArgumentException.class,
+         () -> AnalysisFixtures.analyses().analyze(request, malicious));
+      Workspace workspace = Workspace.open(projectRoot, request.flowId());
+      TestFlowSnapshot flow = new FlowStore(workspace).load();
+      assertNull("a rejected projection must not commit an analysis pointer",
+         flow.data().get("analysis"));
+      assertFalse(Files.exists(workspace.resolve("analyses")) && hasReport(workspace));
+   }
+
+   private static boolean hasReport(Workspace workspace) {
+      try (Stream<Path> stream = Files.walk(workspace.resolve("analyses"))) {
+         return stream.anyMatch(path -> path.getFileName().toString().equals("report.json"));
+      } catch (IOException e) {
+         throw new UncheckedIOException(e);
+      }
+   }
+
+   @Test
    public void mixedEvidenceOriginsAndParentLinksSurviveDerivation() {
       AnalysisFixtures.installMainFlowWithFormalFailure();
       AnalysisResult result = AnalysisFixtures.analyses()

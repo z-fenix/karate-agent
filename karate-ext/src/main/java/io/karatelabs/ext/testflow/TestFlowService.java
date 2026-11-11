@@ -10,6 +10,9 @@ import io.karatelabs.ext.testflow.analysis.AnalysisReviewService;
 import io.karatelabs.ext.testflow.analysis.AuxiliaryAnalysisService;
 import io.karatelabs.ext.testflow.analysis.ReviewRecord;
 import io.karatelabs.ext.testflow.analysis.ReviewRequest;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionImport;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionLink;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionScopeImporter;
 import io.karatelabs.ext.testflow.clarification.ClarificationReport;
 import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
 import io.karatelabs.ext.testflow.clarification.ResolutionService;
@@ -194,6 +197,31 @@ public final class TestFlowService {
    /** Read-only review status, recomputed against the current report digest. */
    public ReviewRecord reviewStatus(String analysisId) {
       return analysisReviews.status(analysisId);
+   }
+
+   /**
+    * Phase one of the regression main-flow branch: at the current R gate, record the exact
+    * standalone regression analysis id/report digest as a flow-owned reference. It validates the
+    * strict committed report binding, persists the association atomically and changes no T,
+    * design or execution state.
+    */
+   public RegressionLink linkRegression(String flowId, String analysisId, String reportDigest,
+                                        String actor, String origin)
+      throws ApprovalRequiredException {
+      validateFlowId(flowId);
+      return new RegressionScopeImporter(projectRoot)
+         .linkIntoMain(flowId, analysisId, reportDigest, actor, origin);
+   }
+
+   /**
+    * Phase two: after verified initial Design, recompute/merge the linked regression scope,
+    * return the flow to AUDITING and require a fresh Audit/T before any authoring or execution.
+    */
+   public RegressionImport importRegression(String flowId, String analysisId,
+                                            String reportDigest) {
+      validateFlowId(flowId);
+      return new RegressionScopeImporter(projectRoot)
+         .importIntoMain(flowId, analysisId, reportDigest);
    }
 
    /**
@@ -716,7 +744,10 @@ public final class TestFlowService {
       data.put("designAudit", null);
       data.put("designAuditInvalidated", null);
       data.put("designExport", null);
-      advance(store, TestFlowState.AUDITING, data);
+      boolean regressionLinked = store.load().data()
+         .containsKey(RegressionScopeImporter.ASSOCIATION_KEY);
+      advance(store, regressionLinked
+         ? TestFlowState.REGRESSION_SCOPING : TestFlowState.AUDITING, data);
       return status(workspace.flowId());
    }
 

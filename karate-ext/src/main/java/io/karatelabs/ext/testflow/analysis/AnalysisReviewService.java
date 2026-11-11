@@ -76,6 +76,99 @@ public final class AnalysisReviewService {
       }
    }
 
+   /**
+    * Strict committed-report read. Unlike {@link #status(String)}, a stale flow pointer, changed
+    * Markdown, replaced JSON or path mismatch fails closed with
+    * {@link AnalysisReviewStaleException}; it never returns the current file digest as if it were
+    * the committed report. Main-flow regression linking/importing uses this binding.
+    */
+   public CommittedAnalysis committed(String analysisId, String expectedReportDigest) {
+      Objects.requireNonNull(expectedReportDigest, "expectedReportDigest");
+      Workspace workspace = workspaceFor(projectRoot, analysisId);
+      FlowStore store = new FlowStore(workspace);
+      try {
+         return store.withLock(() ->
+            committedLocked(workspace, analysisId, expectedReportDigest));
+      } catch (RuntimeException e) {
+         throw e;
+      } catch (Exception e) {
+         throw new IllegalStateException("analysis committed-report read failed", e);
+      }
+   }
+
+   private CommittedAnalysis committedLocked(Workspace workspace, String analysisId,
+                                             String expectedReportDigest) {
+      TestFlowSnapshot flow = new FlowStore(workspace).load();
+      if (flow.mode() != TestFlowMode.ANALYSIS) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "the analysis id does not belong to an analysis-only flow");
+      }
+      Path report = reportPath(workspace, analysisId);
+      byte[] json = read(report);
+      String digest = Sha256.a(json);
+      if (!expectedReportDigest.equals(digest)) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "the expected report digest does not match the persisted report bytes");
+      }
+      Map<String, Object> document;
+      AnalysisReport reportValue;
+      try {
+         document = parseObject(json);
+         AnalysisReport.validateDocument(document);
+         reportValue = AnalysisReport.fromDocument(document, digest);
+      } catch (RuntimeException e) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "the persisted report is not schema-valid", e);
+      }
+      String expectedJson = "analyses/" + analysisId + "/report.json";
+      String expectedMarkdown = "analyses/" + analysisId + "/report.md";
+      if (!expectedJson.equals(string(document.get("jsonPath")))
+         || !expectedMarkdown.equals(string(document.get("markdownPath")))) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "the report paths are not the committed analysis paths");
+      }
+      Object rawMarkdownDigest = document.get("markdownSha256");
+      if (!(rawMarkdownDigest instanceof String markdownSha)
+         || !markdownSha.matches("[0-9a-f]{64}")) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "the report has no valid Markdown digest");
+      }
+      Path markdown = workspace.resolve(expectedMarkdown);
+      if (Files.isSymbolicLink(markdown)
+         || !Files.isRegularFile(markdown, LinkOption.NOFOLLOW_LINKS)) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "the committed analysis Markdown is missing or not a regular file");
+      }
+      if (!markdownSha.equals(Sha256.a(read(markdown)))) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "the committed analysis Markdown bytes changed");
+      }
+      Object rawPointer = flow.data().get("analysis");
+      if (!(rawPointer instanceof Map<?, ?> pointer)
+         || !analysisId.equals(string(pointer.get("analysisId")))
+         || !expectedReportDigest.equals(string(pointer.get("reportDigest")))
+         || !expectedJson.equals(string(pointer.get("jsonPath")))
+         || !expectedMarkdown.equals(string(pointer.get("markdownPath")))) {
+         throw new AnalysisReviewStaleException(analysisId,
+            "the analysis flow pointer does not commit this exact report");
+      }
+      ReviewRecord review = statusLocked(workspace, analysisId);
+      return new CommittedAnalysis(analysisId, expectedReportDigest, expectedJson,
+         expectedMarkdown, markdownSha, reportValue, review);
+   }
+
+   /** Strict result of reading the exact committed JSON+Markdown report pair. */
+   public record CommittedAnalysis(
+      String analysisId,
+      String reportDigest,
+      String jsonPath,
+      String markdownPath,
+      String markdownSha256,
+      AnalysisReport report,
+      ReviewRecord review
+   ) {
+   }
+
    private ReviewRecord reviewLocked(Workspace workspace, ReviewRequest request) {
       Binding binding = currentBinding(workspace, request.analysisId());
       if (!binding.reportDigest().equals(request.expectedReportDigest())) {

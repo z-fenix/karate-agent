@@ -13,6 +13,9 @@ import io.karatelabs.ext.agent.runtime.ToolExecutor;
 import io.karatelabs.ext.testflow.StartRequest;
 import io.karatelabs.ext.testflow.TestFlowService;
 import io.karatelabs.ext.testflow.analysis.AnalysisFixtures;
+import io.karatelabs.ext.testflow.analysis.AnalysisReport;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionFixtures;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionWorkflow;
 import io.karatelabs.ext.testflow.clarification.ClarificationFixtures;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
@@ -87,7 +90,7 @@ public class TestFlowTest {
          result.get("requirementsDigest"));
       assertEquals("the JSAPI must expose exactly the implemented verbs",
          Set.of("start", "status", "resolve", "approve", "revise", "resume", "export",
-            "analyze", "review"),
+            "analyze", "review", "linkRegression", "importRegression"),
          new LinkedHashSet<>(api.jsKeys()));
       assertNotNull(api.jsGet("analyze"));
       assertNotNull(api.jsGet("review"));
@@ -123,6 +126,47 @@ public class TestFlowTest {
          }
       }
       assertTrue(client.allText().contains("TestFlow is not defined"));
+   }
+
+   @Test
+   public void linkAndImportRegressionReachTheSharedService() throws Exception {
+      Path root = temp.newFolder("regression-jsapi").toPath();
+      DesignFixtures.installCaseReview(root);
+      AnalysisReport report = new RegressionWorkflow(root)
+         .analyze(RegressionFixtures.repeatCallbackWithHistoricalP0("jsapi-regression"));
+      TestFlow api = new TestFlow(TestFlowService.at(root));
+
+      JavaCallable link = (JavaCallable) api.jsGet("linkRegression");
+      Map<String, Object> linked = asMap(link.call(null, Map.of(
+         "flowId", "flow-1",
+         "analysisId", report.analysisId(),
+         "reportDigest", report.reportDigest(),
+         "actor", "tester",
+         "origin", "jsapi")));
+      assertEquals(true, linked.get("linked"));
+      assertEquals(false, linked.get("executed"));
+      assertEquals(report.reportDigest(), linked.get("reportDigest"));
+
+      JavaCallable importFn = (JavaCallable) api.jsGet("importRegression");
+      Map<String, Object> imported = asMap(importFn.call(null, Map.of(
+         "flowId", "flow-1",
+         "analysisId", report.analysisId(),
+         "reportDigest", report.reportDigest())));
+      assertEquals("AUDITING", imported.get("state"));
+      assertEquals(false, imported.get("executed"));
+      assertEquals(true, imported.get("requiresAudit"));
+      assertEquals(true, imported.get("requiresCaseApproval"));
+
+      AnalysisReport other = new RegressionWorkflow(root)
+         .analyze(RegressionFixtures.noMatchHistory("jsapi-regression-two"));
+      Map<String, Object> stale = asMap(link.call(null, Map.of(
+         "flowId", "flow-1",
+         "analysisId", other.analysisId(),
+         "reportDigest", RegressionFixtures.ZERO_DIGEST,
+         "actor", "tester",
+         "origin", "jsapi")));
+      assertEquals(409, ((Number) stale.get("status")).intValue());
+      assertEquals("ANALYSIS_REVIEW_STALE", stale.get("code"));
    }
 
    @Test

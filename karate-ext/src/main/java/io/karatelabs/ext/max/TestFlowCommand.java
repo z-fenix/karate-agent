@@ -12,6 +12,8 @@ import io.karatelabs.ext.testflow.analysis.AnalysisResult;
 import io.karatelabs.ext.testflow.analysis.AnalysisReviewStaleException;
 import io.karatelabs.ext.testflow.analysis.ReviewRecord;
 import io.karatelabs.ext.testflow.analysis.ReviewRequest;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionImport;
+import io.karatelabs.ext.testflow.analysis.regression.RegressionLink;
 import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalRequest;
@@ -59,7 +61,8 @@ import picocli.CommandLine.Parameters;
    name = "test-flow",
    mixinStandardHelpOptions = true,
    description = {"Drive the built-in end-to-end QA test flow: "
-      + "start|status|resolve|approve|revise|resume|export|analyze|review. "
+      + "start|status|resolve|approve|revise|resume|export|analyze|review|link-regression|"
+      + "import-regression. "
       + "Exit codes: 0 success, 1 error, 2 usage, 3 blocked, 4 approval required, "
       + "5 conflict (EXIT_CONFLICT, e.g. stale analysis review)"}
 )
@@ -76,7 +79,7 @@ public class TestFlowCommand implements Callable<Integer> {
       index = "0",
       arity = "1",
       description = {"operation: start, status, resolve, approve, revise, resume, export, "
-         + "analyze or review"}
+         + "analyze, review, link-regression or import-regression"}
    )
    String operation;
 
@@ -267,9 +270,11 @@ public class TestFlowCommand implements Callable<Integer> {
             case "export" -> export(service);
             case "analyze" -> analyze(service);
             case "review" -> review(service);
+            case "link-regression" -> linkRegression(service);
+            case "import-regression" -> importRegression(service);
             default -> usage("unknown test-flow operation '" + operation
-               + "'; expected start, status, resolve, approve, revise, resume, export, analyze "
-               + "or review");
+               + "'; expected start, status, resolve, approve, revise, resume, export, analyze, "
+               + "review, link-regression or import-regression");
          };
       } catch (ApprovalRequiredException e) {
          return failure(EXIT_APPROVAL_REQUIRED, 409, "APPROVAL_REQUIRED", e);
@@ -437,6 +442,51 @@ public class TestFlowCommand implements Callable<Integer> {
       value.put("comments", record.comments());
       value.put("source", record.source());
       value.put("permissions", record.permissions().toMap());
+      print(value);
+      return EXIT_OK;
+   }
+
+   private int linkRegression(TestFlowService service) throws ApprovalRequiredException {
+      requireFlowId("link-regression");
+      RegressionLink link = service.linkRegression(flowId,
+         required("analysisId", analysisId),
+         required("expectedReportDigest", expectedReportDigest),
+         required("actor", actor), required("origin", origin));
+      Map<String, Object> value = new LinkedHashMap<>();
+      value.put("flowId", link.flowId());
+      value.put("analysisId", link.analysisId());
+      value.put("reportDigest", link.reportDigest());
+      value.put("changeDigest", link.changeDigest());
+      value.put("requirementsApprovalId", link.requirementsApprovalId());
+      value.put("requirementsDigest", link.requirementsDigest());
+      value.put("reviewStatus", link.reviewStatus());
+      value.put("linkedAt", link.linkedAt());
+      value.put("linked", true);
+      value.put("executed", false);
+      print(value);
+      return EXIT_OK;
+   }
+
+   private int importRegression(TestFlowService service) {
+      requireFlowId("import-regression");
+      RegressionImport imported = service.importRegression(flowId,
+         required("analysisId", analysisId),
+         required("expectedReportDigest", expectedReportDigest));
+      Map<String, Object> value = new LinkedHashMap<>();
+      value.put("flowId", imported.flowId());
+      value.put("analysisId", imported.analysisId());
+      value.put("reportDigest", imported.reportDigest());
+      value.put("scopeDigest", imported.scopeDigest());
+      value.put("changeDigest", imported.changeDigest());
+      value.put("mergedCaseIds", imported.mergedCaseIds());
+      value.put("addedCaseIds", imported.addedCaseIds());
+      value.put("scopeChanged", imported.scopeChanged());
+      value.put("caseApprovalInvalidated", imported.caseApprovalInvalidated());
+      value.put("state", imported.state());
+      value.put("requiresAudit", imported.requiresAudit());
+      value.put("requiresCaseApproval", imported.requiresCaseApproval());
+      value.put("executed", imported.executed());
+      value.put("businessTestVerdict", imported.businessTestVerdict());
       print(value);
       return EXIT_OK;
    }

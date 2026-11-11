@@ -5,9 +5,10 @@ import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.analysis.AnalysisKind;
 import io.karatelabs.ext.testflow.analysis.AnalysisReport;
 import io.karatelabs.ext.testflow.analysis.AnalysisReviewService;
-import io.karatelabs.ext.testflow.analysis.ReviewRecord;
+import io.karatelabs.ext.testflow.analysis.AnalysisReviewStaleException;
 import io.karatelabs.ext.testflow.core.ApprovalDigest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
+import io.karatelabs.ext.testflow.core.ApprovalRequiredException;
 import io.karatelabs.ext.testflow.core.ApprovalService;
 import io.karatelabs.ext.testflow.core.FlowStore;
 import io.karatelabs.ext.testflow.core.IllegalTransitionException;
@@ -30,6 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -56,10 +58,15 @@ import tools.jackson.databind.json.JsonMapper;
 public final class RegressionScopeImporter {
 
    public static final String ASSOCIATION_KEY = "regressionAnalysis";
+   public static final String ASSOCIATION_SCHEMA =
+      "karate-test-flow-regression-link/v1";
    public static final String SCOPE_DATA_KEY = "regressionScope";
    public static final String SCOPE_STATE_SCHEMA = RegressionProjection.SCHEMA;
    public static final String SCOPE_JSON = "design/regression-scope.json";
    public static final String SCOPE_MARKDOWN = "design/regression-scope.md";
+   public static final String PENDING_JSON = "design/regression-import.pending.json";
+   public static final String PENDING_SCHEMA =
+      "karate-test-flow-regression-import-pending/v1";
 
    private static final String CANONICAL_CASES = "design/canonical-cases.json";
    private static final TestFlowStateMachine STATE_MACHINE = new TestFlowStateMachine();
@@ -71,6 +78,14 @@ public final class RegressionScopeImporter {
    private static final Set<TestFlowState> PRE_DESIGN = Set.of(
       TestFlowState.NEW, TestFlowState.INTAKING, TestFlowState.CLARIFYING,
       TestFlowState.AWAITING_REQUIREMENTS_APPROVAL, TestFlowState.DESIGNING);
+   private static final Set<TestFlowState> PRE_R = Set.of(
+      TestFlowState.NEW, TestFlowState.INTAKING, TestFlowState.CLARIFYING,
+      TestFlowState.AWAITING_REQUIREMENTS_APPROVAL);
+   private static final Set<String> INTERNAL_ACTORS = Set.of(
+      "stage", "model", "llm", "agent", "system", "document", "flow");
+   private static final Set<String> INTERNAL_ORIGINS = Set.of(
+      "stage", "model", "llm", "agent", "system", "document", "flow");
+   private static final Pattern ORIGIN = Pattern.compile("[A-Za-z][A-Za-z0-9_-]{1,31}");
 
    private final Path projectRoot;
    private final ApprovalService approvals;
@@ -98,6 +113,123 @@ public final class RegressionScopeImporter {
          throw e;
       } catch (Exception e) {
          throw new IllegalStateException("regression scope import failed", e);
+      }
+   }
+
+   /** Records the exact analysis reference at the current R gate; not an approval/execution. */
+   public RegressionLink linkIntoMain(String flowId, String analysisId, String reportDigest,
+                                      String actor, String origin)
+      throws ApprovalRequiredException {
+      validate(flowId, FLOW_ID, "flowId");
+      validate(analysisId, ANALYSIS_ID, "analysisId");
+      validate(reportDigest, DIGEST, "reportDigest");
+      validateAuthority(actor, origin);
+      Workspace workspace = Workspace.open(projectRoot, flowId);
+      FlowStore store = new FlowStore(workspace);
+      try {
+         return store.withLock(() -> linkLocked(workspace, store, flowId, analysisId,
+            reportDigest, actor, origin));
+      } catch (ApprovalRequiredException e) {
+         throw e;
+      } catch (RuntimeException e) {
+         throw e;
+      } catch (Exception e) {
+         throw new IllegalStateException("regression scope link failed", e);
+      }
+   }
+
+   private RegressionLink linkLocked(Workspace workspace, FlowStore store, String flowId,
+                                     String analysisId, String reportDigest,
+                                     String actor, String origin)
+      throws ApprovalRequiredException {
+      TestFlowSnapshot flow = store.load();
+      if (flow.mode() != TestFlowMode.REQUIREMENT_TO_AUTOMATION) {
+         throw new IllegalStateException(
+            "regression analysis can only be linked to a main requirement-to-automation flow");
+      }
+      if (PRE_R.contains(flow.state())) {
+         throw new ApprovalRequiredException(
+            "regression analysis must be linked at or after the R gate, not "
+               + flow.state().name());
+      }
+      if (flow.state().isTerminal() || flow.state() == TestFlowState.BLOCKED) {
+         throw new IllegalStateException(
+            "a " + flow.state().name() + " flow cannot receive a regression analysis link");
+      }
+      ApprovalRecord requirements;
+      try {
+         requirements = currentRequirements(workspace);
+      } catch (IllegalStateException e) {
+         throw new ApprovalRequiredException(e.getMessage(), e);
+      }
+      AnalysisReviewService.CommittedAnalysis committed = committed(analysisId, reportDigest);
+      AnalysisReport report = committed.report();
+      if (report.envelope().workflow() != AnalysisKind.REGRESSION) {
+         throw new IllegalStateException(
+            "only a regression analysis report can be linked, not "
+               + report.envelope().workflow().wireName());
+      }
+      RegressionProjection projection = report.regression();
+      if (projection == null || projection.rows().isEmpty()) {
+         throw new IllegalStateException(
+            "an insufficient regression analysis cannot be linked as main-flow scope");
+      }
+      String linkedAt = Instant.now().toString();
+      Map<String, Object> association = new LinkedHashMap<>();
+      association.put("schema", ASSOCIATION_SCHEMA);
+      association.put(ASSOCIATION_KEY, true);
+      association.put("analysisId", analysisId);
+      association.put("reportDigest", reportDigest);
+      association.put("changeDigest", projection.changeDigest());
+      association.put("requirementsApprovalId", requirements.approvalId());
+      association.put("requirementsDigest", requirements.digest());
+      association.put("analysisJsonPath", committed.jsonPath());
+      association.put("analysisMarkdownPath", committed.markdownPath());
+      association.put("analysisMarkdownSha256", committed.markdownSha256());
+      association.put("reviewStatus", committed.review().reviewStatus());
+      association.put("linkedAt", linkedAt);
+      Map<String, Object> linkedBy = new LinkedHashMap<>();
+      linkedBy.put("actor", actor);
+      linkedBy.put("origin", origin);
+      association.put("linkedBy", linkedBy);
+      association.put("linkStatus", "linked");
+      store.update(current -> {
+         Map<String, Object> data = new LinkedHashMap<>(current.data());
+         data.put(ASSOCIATION_KEY, association);
+         return current.withData(data);
+      });
+      return new RegressionLink(flowId, analysisId, reportDigest,
+         projection.changeDigest(), requirements.approvalId(), requirements.digest(),
+         committed.jsonPath(), committed.markdownPath(), committed.markdownSha256(),
+         committed.review().reviewStatus(), linkedAt, actor, origin);
+   }
+
+   private AnalysisReviewService.CommittedAnalysis committed(String analysisId,
+                                                             String reportDigest) {
+      try {
+         return reviews.committed(analysisId, reportDigest);
+      } catch (AnalysisReviewStaleException e) {
+         throw e;
+      } catch (RuntimeException e) {
+         throw new IllegalStateException(
+            "the analysis report is not a committed analysis-only report: " + e.getMessage(), e);
+      }
+   }
+
+   private static void validateAuthority(String actor, String origin) {
+      if (actor == null || actor.isBlank()) {
+         throw new IllegalArgumentException("an external link actor is required");
+      }
+      if (INTERNAL_ACTORS.contains(actor.trim().toLowerCase(Locale.ROOT))) {
+         throw new IllegalArgumentException(
+            "stage/model text cannot act as an external link actor: " + actor);
+      }
+      if (origin == null || !ORIGIN.matcher(origin).matches()) {
+         throw new IllegalArgumentException("an external link origin is required");
+      }
+      if (INTERNAL_ORIGINS.contains(origin.toLowerCase(Locale.ROOT))) {
+         throw new IllegalArgumentException(
+            "stage/model sources cannot act as an external link origin: " + origin);
       }
    }
 
@@ -130,16 +262,34 @@ public final class RegressionScopeImporter {
       }
       ApprovalRecord requirements = currentRequirements(workspace);
       verifyAssociation(flow, analysisId, reportDigest, projection, requirements);
-      DesignBinding currentBinding = verifyInitialDesign(workspace, flow, requirements);
+      DesignCheck design = verifyInitialDesign(workspace, flow, requirements, analysisId,
+         reportDigest);
+      DesignBinding currentBinding = design.binding();
+      boolean recovering = design.recovering();
       TestFlowState target = auditingState(flow);
 
       Rescope rescope = recompute(workspace, projection, flow.data());
+      boolean canonicalWrite = rescope.canonicalChanged() || recovering;
       DesignBinding binding = currentBinding;
-      if (rescope.canonicalChanged()) {
+      if (canonicalWrite) {
          byte[] canonical = rescope.canonicalBytes();
          binding = DesignBinding.create(workspace, requirements,
             "regression-" + UUID.randomUUID(), canonical);
-         workspace.replaceAtomic(CANONICAL_CASES, canonical);
+      }
+      String oldCanonicalSha = Sha256.a(read(workspace.resolve(CANONICAL_CASES)));
+      Map<String, Object> pending = new LinkedHashMap<>();
+      pending.put("schema", PENDING_SCHEMA);
+      pending.put("analysisId", analysisId);
+      pending.put("reportDigest", reportDigest);
+      pending.put("requirementsApprovalId", requirements.approvalId());
+      pending.put("requirementsDigest", requirements.digest());
+      pending.put("oldCanonicalSha", oldCanonicalSha);
+      pending.put("newCanonicalSha", Sha256.a(rescope.canonicalBytes()));
+      workspace.replaceAtomic(PENDING_JSON, pretty(pending));
+      if (rescope.canonicalChanged()) {
+         workspace.replaceAtomic(CANONICAL_CASES, rescope.canonicalBytes());
+      }
+      if (canonicalWrite) {
          binding.write(workspace);
       }
       Map<String, Object> scopeData = scopeData(flowId, report, requirements, rescope);
@@ -148,17 +298,18 @@ public final class RegressionScopeImporter {
          scopeMarkdown(report, projection, rescope).getBytes(StandardCharsets.UTF_8));
 
       boolean hadCaseApproval = flow.data().containsKey("casesApproval");
-      boolean invalidateCaseApproval = hadCaseApproval && rescope.scopeChanged();
+      boolean invalidateCaseApproval = hadCaseApproval
+         && (rescope.scopeChanged() || rescope.canonicalChanged() || recovering);
       DesignBinding writtenBinding = binding;
       store.update(current -> {
          TestFlowSnapshot next = current.state() == target
             ? current : transitionToAuditing(current);
          Map<String, Object> data = new LinkedHashMap<>(next.data());
          data.put(SCOPE_DATA_KEY, scopeData);
-         if (rescope.canonicalChanged()) {
+         if (canonicalWrite) {
             data.put("designBinding", writtenBinding.toMap());
          }
-         if (rescope.scopeChanged() || rescope.canonicalChanged()) {
+         if (rescope.scopeChanged() || rescope.canonicalChanged() || recovering) {
             data.remove("designAudit");
             data.remove("designExport");
             Map<String, Object> invalidated = new LinkedHashMap<>();
@@ -177,6 +328,11 @@ public final class RegressionScopeImporter {
          }
          return next.withData(data);
       });
+      try {
+         Files.deleteIfExists(workspace.resolve(PENDING_JSON));
+      } catch (IOException ignored) {
+         // An undeleted marker is safe: a retry verifies it and completes idempotently.
+      }
 
       return new RegressionImport(flowId, analysisId, reportDigest,
          rescope.scopeDigest(), projection.changeDigest(), rescope.mergedCaseIds(),
@@ -203,29 +359,15 @@ public final class RegressionScopeImporter {
          throw new IllegalStateException(
             "the analysis flow has no settled report: " + analysisFlow.state());
       }
-      ReviewRecord status = reviews.status(analysisId);
-      if (!reportDigest.equals(status.reportDigest())) {
-         throw new IllegalStateException(
-            "the report digest does not match the committed analysis report pointer");
-      }
-      Path path = AnalysisReviewService.reportPath(projectRoot, analysisId);
-      byte[] bytes = read(path);
-      if (!reportDigest.equals(Sha256.a(bytes))) {
-         throw new IllegalStateException(
-            "the analysis report digest is stale or the report was tampered with");
-      }
-      AnalysisReport report;
       try {
-         report = AnalysisReport.fromDocument(parseObject(bytes), reportDigest);
+         return reviews.committed(analysisId, reportDigest).report();
+      } catch (AnalysisReviewStaleException e) {
+         throw new IllegalStateException(e.getMessage(), e);
       } catch (RuntimeException e) {
          throw new IllegalStateException(
-            "the persisted analysis report is not schema-valid: " + e.getMessage(), e);
+            "the analysis report is not a committed analysis-only report: "
+               + e.getMessage(), e);
       }
-      if (!analysisId.equals(report.analysisId())) {
-         throw new IllegalStateException(
-            "the persisted analysis report identity does not match the requested analysis id");
-      }
-      return report;
    }
 
    private ApprovalRecord currentRequirements(Workspace workspace) {
@@ -299,8 +441,9 @@ public final class RegressionScopeImporter {
       }
    }
 
-   private DesignBinding verifyInitialDesign(Workspace workspace, TestFlowSnapshot flow,
-                                             ApprovalRecord requirements) {
+   private DesignCheck verifyInitialDesign(Workspace workspace, TestFlowSnapshot flow,
+                                           ApprovalRecord requirements, String analysisId,
+                                           String reportDigest) {
       if (PRE_DESIGN.contains(flow.state())) {
          throw new IllegalStateException(
             "regression scope is imported after initial Design; the flow is " + flow.state());
@@ -321,22 +464,58 @@ public final class RegressionScopeImporter {
             "the flow design binding is missing or does not match the durable manifest");
       }
       byte[] canonical = read(workspace.resolve(CANONICAL_CASES));
-      if (!Sha256.a(canonical).equals(binding.canonicalSha256())) {
-         throw new IllegalStateException(
-            "the current canonical cases do not match the durable design binding");
+      boolean matches = Sha256.a(canonical).equals(binding.canonicalSha256())
+         && canonicalDigestMatches(canonical, binding);
+      if (matches) {
+         return new DesignCheck(binding, false);
       }
+      if (recoverablePending(workspace, analysisId, reportDigest, requirements, binding,
+            canonical)) {
+         return new DesignCheck(binding, true);
+      }
+      throw new IllegalStateException(
+         "the current canonical cases do not match the durable design binding");
+   }
+
+   private boolean canonicalDigestMatches(byte[] canonical, DesignBinding binding) {
       try {
-         if (!CaseRevisionService.definitionDigest(MAPPER.readTree(canonical))
-            .equals(binding.canonicalDefinitionDigest())) {
-            throw new IllegalStateException(
-               "the canonical definition digest does not match the durable design binding");
-         }
-      } catch (IllegalStateException e) {
-         throw e;
+         return CaseRevisionService.definitionDigest(MAPPER.readTree(canonical))
+            .equals(binding.canonicalDefinitionDigest());
       } catch (RuntimeException e) {
          throw new IllegalStateException("the canonical cases are not valid JSON", e);
       }
-      return binding;
+   }
+
+   /**
+    * Explicit retry recovery for a crash between artifact writes and the flow-pointer commit.
+    * The marker must name this exact analysis/report/R and both the old binding digest and the
+    * current canonical digest; otherwise it is ignored and the mismatch fails closed.
+    */
+   private boolean recoverablePending(Workspace workspace, String analysisId,
+                                      String reportDigest, ApprovalRecord requirements,
+                                      DesignBinding binding, byte[] canonical) {
+      Path path = workspace.resolve(PENDING_JSON);
+      if (Files.isSymbolicLink(path)
+         || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+         return false;
+      }
+      Map<String, Object> pending;
+      try {
+         pending = parseObject(read(path));
+      } catch (RuntimeException e) {
+         return false;
+      }
+      return PENDING_SCHEMA.equals(string(pending.get("schema")))
+         && analysisId.equals(string(pending.get("analysisId")))
+         && reportDigest.equals(string(pending.get("reportDigest")))
+         && requirements.approvalId().equals(
+            string(pending.get("requirementsApprovalId")))
+         && requirements.digest().equals(string(pending.get("requirementsDigest")))
+         && binding.canonicalSha256().equals(string(pending.get("oldCanonicalSha")))
+         && Sha256.a(canonical).equals(string(pending.get("newCanonicalSha")));
+   }
+
+   private record DesignCheck(DesignBinding binding, boolean recovering) {
    }
 
    private TestFlowState auditingState(TestFlowSnapshot flow) {
@@ -379,10 +558,41 @@ public final class RegressionScopeImporter {
                              Map<String, Object> flowData) {
       byte[] baseBytes = read(workspace.resolve(CANONICAL_CASES));
       Map<String, Object> base = parseObject(baseBytes);
-      JsonNode baseNode = MAPPER.readTree(baseBytes);
+      Map<String, Object> priorScope = map(flowData.get(SCOPE_DATA_KEY));
+      Map<String, String> priorRowCase = stringMap(priorScope.get("rowCaseIndex"));
+
+      Set<String> currentKeys = new LinkedHashSet<>();
+      for (RegressionProjection.Row row : projection.rows()) {
+         currentKeys.add(rowKey(row));
+      }
+      Set<String> retiredIds = new LinkedHashSet<>();
+      Map<String, String> unselectedReasons = new LinkedHashMap<>();
+      for (Map.Entry<String, String> entry : priorRowCase.entrySet()) {
+         if (!currentKeys.contains(entry.getKey()) && entry.getValue() != null) {
+            retiredIds.add(entry.getValue());
+            unselectedReasons.put(entry.getValue(),
+               "removed from changed regression scope");
+         }
+      }
+
+      List<Map<String, Object>> baseCases = new ArrayList<>();
+      for (Map<String, Object> value : maps(base.get("cases"))) {
+         String caseId = string(value.get("caseId"));
+         if (caseId != null && retiredIds.contains(caseId)
+            && CanonicalCase.CANDIDATE.equals(string(value.get("caseSet")))) {
+            continue;
+         }
+         baseCases.add(value);
+      }
+      boolean baseChanged = !retiredIds.isEmpty();
+      Map<String, Object> filteredBase = new LinkedHashMap<>(base);
+      filteredBase.put("cases", baseCases);
+      byte[] currentBaseBytes = baseChanged ? pretty(filteredBase) : baseBytes;
+      JsonNode baseNode = MAPPER.readTree(currentBaseBytes);
+
       Map<String, String> byKey = new LinkedHashMap<>();
       Set<String> ids = new LinkedHashSet<>();
-      for (Map<String, Object> value : maps(base.get("cases"))) {
+      for (Map<String, Object> value : baseCases) {
          String caseId = string(value.get("caseId"));
          if (caseId == null || caseId.isBlank()) {
             continue;
@@ -391,15 +601,13 @@ public final class RegressionScopeImporter {
          byKey.putIfAbsent(string(value.get("module")) + "\u0000"
             + string(value.get("title")), caseId);
       }
-      Map<String, Object> priorScope = map(flowData.get(SCOPE_DATA_KEY));
-      Map<String, String> priorRowCase = stringMap(priorScope.get("rowCaseIndex"));
 
       List<String> mergedIds = new ArrayList<>();
       List<String> addedIds = new ArrayList<>();
       Map<String, String> rowCaseIndex = new LinkedHashMap<>();
       List<Map<String, Object>> supplements = new ArrayList<>();
       for (RegressionProjection.Row row : projection.rows()) {
-         String key = row.module() + "\u0000" + row.scenario();
+         String key = rowKey(row);
          String caseId = byKey.get(key);
          if (caseId == null) {
             caseId = priorRowCase.get(key);
@@ -417,7 +625,7 @@ public final class RegressionScopeImporter {
          supplements.add(caseMap(caseId, row, projection));
       }
 
-      byte[] canonical = baseBytes;
+      byte[] canonical = currentBaseBytes;
       if (!supplements.isEmpty()) {
          Map<String, Object> supplementDocument = new LinkedHashMap<>();
          supplementDocument.put("schema", CanonicalCaseValidator.SCHEMA);
@@ -449,10 +657,27 @@ public final class RegressionScopeImporter {
          canonical = pretty(document);
       }
 
-      String scopeDigest = projection.scopeDigest();
+      String analysisScopeDigest = projection.scopeDigest();
+      String canonicalDigest = Sha256.a(canonical);
+      String mapping = mappingString(rowCaseIndex);
+      String scopeDigest = Sha256.a(analysisScopeDigest + "\u0000" + canonicalDigest
+         + "\u0000" + mapping);
       boolean scopeChanged = !scopeDigest.equals(string(priorScope.get("scopeDigest")));
-      return new Rescope(canonical, !supplements.isEmpty(), mergedIds, addedIds,
-         rowCaseIndex, scopeDigest, scopeChanged);
+      return new Rescope(canonical, baseChanged || !supplements.isEmpty(), mergedIds,
+         addedIds, rowCaseIndex, analysisScopeDigest, scopeDigest, scopeChanged,
+         new ArrayList<>(retiredIds), unselectedReasons);
+   }
+
+   private static String rowKey(RegressionProjection.Row row) {
+      return row.module() + "\u0000" + row.scenario();
+   }
+
+   private static String mappingString(Map<String, String> rowCaseIndex) {
+      StringBuilder out = new StringBuilder();
+      for (Map.Entry<String, String> entry : rowCaseIndex.entrySet()) {
+         out.append(entry.getKey()).append('=').append(entry.getValue()).append(';');
+      }
+      return out.toString();
    }
 
    private Map<String, Object> caseMap(String caseId, RegressionProjection.Row row,
@@ -534,18 +759,27 @@ public final class RegressionScopeImporter {
 
    private Map<String, Object> scopeData(String flowId, AnalysisReport report,
                                          ApprovalRecord requirements, Rescope rescope) {
+      RegressionProjection projection = report.regression();
       Map<String, Object> scope = new LinkedHashMap<>();
       scope.put("schema", SCOPE_STATE_SCHEMA);
       scope.put("flowId", flowId);
       scope.put("analysisId", report.analysisId());
       scope.put("reportDigest", report.reportDigest());
       scope.put("scopeDigest", rescope.scopeDigest());
-      scope.put("changeDigest", report.regression().changeDigest());
+      scope.put("analysisScopeDigest", rescope.analysisScopeDigest());
+      scope.put("changeDigest", projection.changeDigest());
       scope.put("requirementsApprovalId", requirements.approvalId());
       scope.put("requirementsDigest", requirements.digest());
-      scope.putAll(report.regression().toMap());
+      scope.putAll(projection.toMap());
+      scope.put("mustTest", scopeItems(projection, Set.of(RegressionRiskPolicy.P0)));
+      scope.put("suggested", scopeItems(projection, Set.of(RegressionRiskPolicy.P1)));
+      scope.put("sampled", scopeItems(projection, Set.of(
+         RegressionRiskPolicy.P2, RegressionRiskPolicy.P3)));
+      scope.put("unselectedReasons", rescope.unselectedReasons());
+      scope.put("ruleCoverage", ruleCoverage(projection));
       scope.put("mergedCaseIds", rescope.mergedCaseIds());
       scope.put("addedCaseIds", rescope.addedCaseIds());
+      scope.put("retiredCaseIds", rescope.retiredCaseIds());
       scope.put("rowCaseIndex", rescope.rowCaseIndex());
       scope.put("auditRequired", true);
       scope.put("caseApprovalRequired", true);
@@ -553,6 +787,33 @@ public final class RegressionScopeImporter {
       scope.put("executionResult", null);
       scope.put("businessTestVerdict", null);
       return scope;
+   }
+
+   private static List<String> scopeItems(RegressionProjection projection, Set<String> risks) {
+      List<String> items = new ArrayList<>();
+      for (RegressionProjection.Row row : projection.rows()) {
+         if (risks.contains(row.risk())) {
+            items.add(row.module() + "/" + row.scenario());
+         }
+      }
+      return items;
+   }
+
+   /**
+    * Evidence-backed rule/module coverage for the execution report's section 10. It is derived
+    * from the persisted module relations and historical matches, never from a re-run search.
+    */
+   private static List<String> ruleCoverage(RegressionProjection projection) {
+      Set<String> coverage = new LinkedHashSet<>();
+      for (RegressionProjection.ModuleRelation relation : projection.moduleRelations()) {
+         coverage.add("module:" + relation.module() + ":" + relation.relation()
+            + ":" + relation.evidenceRef());
+      }
+      for (HistoricalSearchResult.Match match : projection.historySearch().matches()) {
+         coverage.add("history:" + match.bugId() + ":" + match.risk());
+      }
+      coverage.add("change:" + projection.changeDigest());
+      return new ArrayList<>(coverage);
    }
 
    private String scopeMarkdown(AnalysisReport report, RegressionProjection projection,
@@ -569,6 +830,20 @@ public final class RegressionScopeImporter {
       out.append("| changeDigest | ")
          .append(cell(projection.changeDigest())).append(" |\n\n");
       out.append(projection.markdown()).append('\n');
+      out.append("## 选择与排除\n\n");
+      out.append("- 必须测试：")
+         .append(cell(String.join(", ", scopeItems(projection,
+            Set.of(RegressionRiskPolicy.P0))))).append('\n');
+      out.append("- 建议重点：")
+         .append(cell(String.join(", ", scopeItems(projection,
+            Set.of(RegressionRiskPolicy.P1))))).append('\n');
+      out.append("- 可选抽测：")
+         .append(cell(String.join(", ", scopeItems(projection,
+            Set.of(RegressionRiskPolicy.P2, RegressionRiskPolicy.P3))))).append('\n');
+      out.append("- 未选原因：")
+         .append(cell(rescope.unselectedReasons().toString())).append('\n');
+      out.append("- 规则覆盖：")
+         .append(cell(String.join(", ", ruleCoverage(projection)))).append("\n\n");
       out.append("已合并用例：")
          .append(cell(String.join(", ", rescope.mergedCaseIds()))).append("\n");
       return out.toString();
@@ -580,8 +855,10 @@ public final class RegressionScopeImporter {
 
    private record Rescope(byte[] canonicalBytes, boolean canonicalChanged,
                           List<String> mergedCaseIds, List<String> addedCaseIds,
-                          Map<String, String> rowCaseIndex, String scopeDigest,
-                          boolean scopeChanged) {
+                          Map<String, String> rowCaseIndex, String analysisScopeDigest,
+                          String scopeDigest, boolean scopeChanged,
+                          List<String> retiredCaseIds,
+                          Map<String, String> unselectedReasons) {
    }
 
    private static void validate(String value, Pattern pattern, String name) {

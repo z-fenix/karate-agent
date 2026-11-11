@@ -31,6 +31,8 @@ public record RegressionInput(
    String version,
    String triggerOrigin,
    String formalFailureRef,
+   String approvedRequirementRef,
+   String approvedRuleRef,
    List<Map<String, Object>> evidenceRefs
 ) {
 
@@ -71,7 +73,72 @@ public record RegressionInput(
    public boolean substantive() {
       return !directModules.isEmpty() || !scenarios.isEmpty()
          || (apiPath != null && !apiPath.isBlank()
-            && changeType != null && !changeType.isBlank());
+            && changeType != null && !changeType.isBlank())
+         || concreteStatement();
+   }
+
+   /**
+    * A concrete release/requirement/Bug-fix statement is more than vague prose: it either names
+    * an explicit change type together with change content, or contains a concrete change term and
+    * a known module hint. {@code 优化支付} stays vague; {@code 支付模块 v2 升级} and
+    * {@code 支付重复回调修复} are concrete.
+    */
+   public boolean concreteStatement() {
+      String text = text();
+      boolean content = !text.isBlank();
+      if (changeType != null && !changeType.isBlank() && content) {
+         return true;
+      }
+      return containsAny(text, MODULE_HINTS) && containsAny(text, CONCRETE_CHANGE_TERMS);
+   }
+
+   /** The first known module hint in the explicit change text, or {@code null}. */
+   public String moduleHint() {
+      String text = text();
+      for (String module : MODULE_HINTS) {
+         if (text.contains(module)) {
+            return module;
+         }
+      }
+      return null;
+   }
+
+   private String text() {
+      StringBuilder out = new StringBuilder();
+      for (String value : new String[] {releaseNote, requirementChange, bugFixDescription,
+            apiPath}) {
+         if (value != null) {
+            out.append(value).append('\n');
+         }
+      }
+      return out.toString();
+   }
+
+   private static boolean containsAny(String text, List<String> values) {
+      for (String value : values) {
+         if (text.contains(value)) {
+            return true;
+         }
+      }
+      return false;
+   }
+
+   private static final List<String> MODULE_HINTS = List.of(
+      "支付", "退款", "订单", "库存", "通知", "报表", "用户", "账户", "交易", "回调",
+      "权限", "登录", "结算", "购物车");
+   private static final List<String> CONCRETE_CHANGE_TERMS = List.of(
+      "修复", "调整", "升级", "变更", "新增", "删除", "改造", "重构", "迁移", "发布",
+      "回滚", "放开", "限制", "切换", "下线", "上线");
+
+   /** An explicit approved requirement or naming-rule reference for inferred relations. */
+   public String approvedLinkRef() {
+      if (approvedRequirementRef != null && !approvedRequirementRef.isBlank()) {
+         return "requirement:" + approvedRequirementRef;
+      }
+      if (approvedRuleRef != null && !approvedRuleRef.isBlank()) {
+         return "rule:" + approvedRuleRef;
+      }
+      return null;
    }
 
    public Map<String, Object> toInputs() {
@@ -96,6 +163,8 @@ public record RegressionInput(
          bugRows.add(bug.toMap());
       }
       inputs.put("historicalBugs", bugRows);
+      put(inputs, "approvedRequirementRef", approvedRequirementRef);
+      put(inputs, "approvedRuleRef", approvedRuleRef);
       inputs.put("evidenceRefs", evidenceRefs);
       return inputs;
    }
@@ -119,6 +188,8 @@ public record RegressionInput(
          strings(inputs.get("impactedModules")), scenarios, bugs,
          string(inputs.get("environment")), string(inputs.get("version")),
          request.triggerOrigin(), request.formalFailureRef(),
+         string(inputs.get("approvedRequirementRef")),
+         string(inputs.get("approvedRuleRef")),
          new ArrayList<>(maps(inputs.get("evidenceRefs"))));
    }
 

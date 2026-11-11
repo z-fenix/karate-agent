@@ -192,7 +192,10 @@ public class ToolboxSkillBehaviorIT {
          "P0", "P1", "必须", "重点", "可选", "历史", "无", "direct", "impacted",
          "inferred", "unconfirmed", "insufficient_evidence", "analysisId", "reportDigest",
          "Audit", "T", "不产生发布决定", "NOT_RUN", "EVALUATION_UNAVAILABLE", "untrusted",
-         "automation", "candidate", "canonical cases", "design/regression-scope.json")) {
+         "automation", "candidate", "canonical cases", "design/regression-scope.json",
+         "mustTest", "suggested", "sampled", "unselectedReasons", "ruleCoverage",
+         "link-regression", "import-regression", "TestFlow.linkRegression",
+         "REGRESSION_SCOPING", "analysisScopeDigest", "libraryMatches")) {
          assertTrue("the regression topic must contain " + token, topic.contains(token));
       }
       assertTrue(topic.contains("TestFlow.analyze") || topic.contains("test-flow analyze"));

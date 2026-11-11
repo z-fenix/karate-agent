@@ -1,7 +1,10 @@
 package io.karatelabs.ext.testflow.analysis.regression;
 
 import io.karatelabs.common.Json;
+import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.TestFlowService;
 import io.karatelabs.ext.testflow.analysis.AnalysisReport;
+import io.karatelabs.ext.testflow.analysis.AnalysisReviewService;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.FlowStore;
@@ -57,7 +60,7 @@ public final class RegressionFixtures {
    public static RegressionInput onlyText(String text) {
       return new RegressionInput(ANALYSIS_FLOW, text, null, null, null, null,
          List.of(), List.of(), List.of(), List.of(), "staging", "1.0.0",
-         "user_supplied", null, List.of());
+         "user_supplied", null, null, null, List.of());
    }
 
    public static RegressionInput repeatCallbackWithHistoricalP0() {
@@ -79,7 +82,7 @@ public final class RegressionFixtures {
             List.of("退款状态"), List.of("退款", "状态")));
       return new RegressionInput(flowId, null, null, null,
          "修复重复回调导致重复扣款", "bug_fix", List.of("支付", "退款"), List.of("订单"),
-         scenarios, bugs, "staging", "1.0.0", "user_supplied", null, List.of());
+         scenarios, bugs, "staging", "1.0.0", "user_supplied", null, null, null, List.of());
    }
 
    /** A substantive change whose historical library has no matching entry. */
@@ -93,7 +96,8 @@ public final class RegressionFixtures {
             RegressionScenario.DIRECT, "验证超时重试与最终状态", null));
       return new RegressionInput(flowId, null, null, null,
          "调整支付超时阈值", "bug_fix", List.of("支付"), List.of(),
-         scenarios, List.of(), "staging", "1.0.0", "user_supplied", null, List.of());
+         scenarios, List.of(), "staging", "1.0.0", "user_supplied", null, null, null,
+         List.of());
    }
 
    /** Explicit direct/impacted/inferred/unconfirmed relations and their evidence. */
@@ -109,7 +113,65 @@ public final class RegressionFixtures {
             RegressionScenario.UNCONFIRMED, "验证日报金额", null));
       return new RegressionInput(ANALYSIS_FLOW, null, null, null,
          "支付通道升级", "release", List.of("支付"), List.of("退款"),
-         scenarios, List.of(), "staging", "1.0.0", "user_supplied", null, List.of());
+         scenarios, List.of(), "staging", "1.0.0", "user_supplied", null, null,
+         "ORDER-RULES", List.of());
+   }
+
+   /** Inferred relation without an approved requirement/rule link: must become unconfirmed. */
+   public static RegressionInput inferredWithoutApprovedLink() {
+      List<RegressionScenario> scenarios = List.of(
+         new RegressionScenario("通知", "回调通知", "按业务链推断",
+            RegressionScenario.INFERRED, "验证通知只发送一次", null));
+      return new RegressionInput(ANALYSIS_FLOW, null, null, null,
+         "支付通道升级", "release", List.of("支付"), List.of(),
+         scenarios, List.of(), "staging", "1.0.0", "user_supplied", null, null, null,
+         List.of());
+   }
+
+   /** Concrete release note without explicit modules/scenarios. */
+   public static RegressionInput releaseNoteOnly() {
+      return new RegressionInput("regression-release", "支付模块 v2 升级", null, null, null,
+         "release", List.of(), List.of(), List.of(), List.of(), "staging", "1.0.0",
+         "user_supplied", null, null, null, List.of());
+   }
+
+   /** Concrete requirement change without explicit modules/scenarios. */
+   public static RegressionInput requirementChangeOnly() {
+      return new RegressionInput("regression-requirement", null,
+         "退款状态机需求变更", null, null, "requirement", List.of(), List.of(),
+         List.of(), List.of(), "staging", "1.0.0", "user_supplied", null, null, null,
+         List.of());
+   }
+
+   /** Concrete Bug-fix description without explicit modules/scenarios or change type. */
+   public static RegressionInput bugFixDescriptionOnly() {
+      return new RegressionInput("regression-bugfix", null, null, null,
+         "支付重复回调修复", null, List.of(), List.of(), List.of(), List.of(),
+         "staging", "1.0.0", "user_supplied", null, null, null, List.of());
+   }
+
+   /** Two direct modules but only one explicit scenario: the other must still appear. */
+   public static RegressionInput directModuleOmittedByScenarios() {
+      List<RegressionScenario> scenarios = List.of(
+         new RegressionScenario("支付", "重复回调", "修复重复回调",
+            RegressionScenario.DIRECT, "验证重复回调只处理一次", null));
+      return new RegressionInput(ANALYSIS_FLOW, null, null, null,
+         "支付与退款幂等修复", "bug_fix", List.of("支付", "退款"), List.of(),
+         scenarios, List.of(), "staging", "1.0.0", "user_supplied", null, null, null,
+         List.of());
+   }
+
+   /** A non-payment scenario whose only risk-floor driver is a historical P0 match. */
+   public static RegressionInput historicalP0NonPayment() {
+      List<RegressionScenario> scenarios = List.of(
+         new RegressionScenario("库存", "库存同步", "库存同步修复",
+            RegressionScenario.DIRECT, "验证库存同步结果", null));
+      List<HistoricalBug> bugs = List.of(
+         new HistoricalBug("BUG-STOCK-P0", "库存同步丢失", "库存", "P0",
+            List.of("库存同步"), List.of("库存")));
+      return new RegressionInput("regression-history-floor", null, null, null,
+         "库存同步修复", "bug_fix", List.of("库存"), List.of(), scenarios, bugs,
+         "staging", "1.0.0", "user_supplied", null, null, null, List.of());
    }
 
    /** A naive no-skill projection used to record real deterministic contract violations. */
@@ -179,29 +241,25 @@ public final class RegressionFixtures {
    }
 
    public static void recordAssociation(MainFlow main, AnalysisReport report) {
-      recordAssociation(main, report.analysisId(), report.reportDigest(),
-         report.regression().changeDigest());
+      link(main, report.analysisId(), report.reportDigest());
    }
 
    public static void recordAssociation(MainFlow main, String analysisId, String reportDigest,
                                         String changeDigest) {
-      Map<String, Object> association = new LinkedHashMap<>();
-      association.put("analysisId", analysisId);
-      association.put("reportDigest", reportDigest);
-      association.put("changeDigest", changeDigest);
-      association.put("requirementsApprovalId", main.approval().approvalId());
-      association.put("requirementsDigest", main.approval().digest());
-      updateData(main, data -> data.put(RegressionScopeImporter.ASSOCIATION_KEY, association));
+      link(main, analysisId, reportDigest);
    }
 
    public static void updateAssociation(MainFlow main, AnalysisReport report) {
-      Map<String, Object> association = new LinkedHashMap<>();
-      association.put("analysisId", report.analysisId());
-      association.put("reportDigest", report.reportDigest());
-      association.put("changeDigest", report.regression().changeDigest());
-      association.put("requirementsApprovalId", main.approval().approvalId());
-      association.put("requirementsDigest", main.approval().digest());
-      updateData(main, data -> data.put(RegressionScopeImporter.ASSOCIATION_KEY, association));
+      link(main, report.analysisId(), report.reportDigest());
+   }
+
+   private static void link(MainFlow main, String analysisId, String reportDigest) {
+      try {
+         new TestFlowService(projectRoot).linkRegression(main.flowId(), analysisId,
+            reportDigest, "tester", "cli");
+      } catch (io.karatelabs.ext.testflow.core.ApprovalRequiredException e) {
+         throw new IllegalStateException(e.getMessage(), e);
+      }
    }
 
    public static void moveState(MainFlow main, TestFlowState target) {
@@ -233,6 +291,51 @@ public final class RegressionFixtures {
       } catch (java.io.IOException e) {
          throw new java.io.UncheckedIOException(e);
       }
+   }
+
+   /**
+    * Replaces the persisted report JSON with a different schema-valid document while leaving the
+    * analysis flow pointer untouched. Returns the new file digest.
+    */
+   public static String rewriteReportJson(String analysisId) {
+      Path report = AnalysisReviewService.reportPath(projectRoot, analysisId);
+      Map<String, Object> document = readJson(report);
+      Map<String, Object> envelope = new LinkedHashMap<>(
+         (Map<String, Object>) document.get("envelope"));
+      envelope.put("version", "9.9.9-replaced");
+      document.put("envelope", envelope);
+      byte[] bytes = (Json.of(document).toStringPretty() + "\n")
+         .getBytes(StandardCharsets.UTF_8);
+      try {
+         Files.write(report, bytes);
+      } catch (java.io.IOException e) {
+         throw new java.io.UncheckedIOException(e);
+      }
+      return Sha256.a(bytes);
+   }
+
+   /**
+    * Simulates a crash after canonical/scope artifacts were written but before the flow pointer
+    * and design binding were committed: the old binding is restored and an explicit pending
+    * marker records the intended new canonical digest.
+    */
+   public static void simulateStaleBindingWithPendingMarker(MainFlow main,
+                                                            DesignBinding oldBinding,
+                                                            String analysisId,
+                                                            String reportDigest,
+                                                            String newCanonicalSha) {
+      oldBinding.write(main.workspace());
+      updateData(main, data -> data.put("designBinding", oldBinding.toMap()));
+      Map<String, Object> pending = new LinkedHashMap<>();
+      pending.put("schema", RegressionScopeImporter.PENDING_SCHEMA);
+      pending.put("analysisId", analysisId);
+      pending.put("reportDigest", reportDigest);
+      pending.put("requirementsApprovalId", main.approval().approvalId());
+      pending.put("requirementsDigest", main.approval().digest());
+      pending.put("oldCanonicalSha", oldBinding.canonicalSha256());
+      pending.put("newCanonicalSha", newCanonicalSha);
+      main.workspace().replaceAtomic(RegressionScopeImporter.PENDING_JSON,
+         (Json.of(pending).toStringPretty() + "\n").getBytes(StandardCharsets.UTF_8));
    }
 
    public static byte[] readBytes(Path path) {
