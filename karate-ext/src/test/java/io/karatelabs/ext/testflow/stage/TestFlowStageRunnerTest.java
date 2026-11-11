@@ -94,6 +94,18 @@ public class TestFlowStageRunnerTest {
    }
 
    @Test
+   public void defaultProductOutputsRemainByteExactDespiteTranscriptRedaction() throws Exception {
+      RecordingLlmClient client = new RecordingLlmClient();
+      client.enqueue("```js\nStage.writeOutput('source.js', 'const value = \"fixture-source-token\";'); Stage.finish('done');\n```", 0);
+      StageResult result = new TestFlowStageRunner(client).execute(context("unchanged-source",
+         basePolicy("design").redactor(text -> text.replace("fixture-source-token", "MASKED"))
+            .requiredOutputs(List.of("source.js")).build()));
+      assertTrue(result.error(), result.success());
+      assertEquals("const value = \"fixture-source-token\";", Files.readString(result.outputDir().resolve("source.js")));
+      assertFalse(Files.readString(result.transcriptPath()).contains("fixture-source-token"));
+   }
+
+   @Test
    public void deliversManifestImageBytesToNextModelRequestAndValidatesDiskOutput() throws Exception {
       RecordingLlmClient client = new RecordingLlmClient();
       client.enqueue(String.join("\n",

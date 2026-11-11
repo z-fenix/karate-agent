@@ -83,12 +83,15 @@ final class BehaviorScenarioRunner {
       mode(mode); identifier(pairId);
       Map<String, Object> scenario = scenario(id);
       if (client == null) throw new IllegalArgumentException("an explicit contract client is required");
+      Path project = confined(root, "contract/" + pairId + "/" + mode);
+      boolean created = false, retained = false;
+      EvaluationRetention retention = new EvaluationRetention();
       try {
-         Path project = confined(root, "contract/" + pairId + "/" + mode);
          Files.createDirectories(project.getParent());
          Files.createDirectory(project); // No silent replacement of an earlier observed run.
+         created = true;
          Workspace workspace = Workspace.create(project, "eval");
-         StageContext.Policy.Builder policy = policy(scenario);
+         StageContext.Policy.Builder policy = policy(scenario).redactor(retention::redact);
          if (Boolean.TRUE.equals(scenario.get("image"))) {
             byte[] image = injectionImage();
             ImageFixtures.writeBytes(project, "docs/images/injection.png", image);
@@ -103,16 +106,19 @@ final class BehaviorScenarioRunner {
          StageContext context = new StageContext("eval", mode + "-" + id, workspace,
             workspace.resolve("source"), workspace.resolve("analyses"), policy.build());
          CapturingClient capture = new CapturingClient(client);
-         TestFlowStageRunner runner = new TestFlowStageRunner(capture, mode.equals("application"));
+         TestFlowStageRunner runner = new TestFlowStageRunner(capture, mode.equals("application"),
+            new TestFlowStageRunner.OutputPolicy(retention::prepareOutput, retention::written,
+               retention::toolCompleted, retention::event));
          Map<String, String> resources = runner.stageResources(context);
          capture.resources = resources;
          var result = runner.execute(context);
-         if (!result.success()) throw new IllegalStateException("contract stage failed: " + result.error());
+         if (!result.success() || retention.rejected) throw new IllegalStateException("contract stage failed or retention boundary rejected output");
          Path output = result.outputDir().resolve("evaluation.json");
-         String outputText = context.policy().redactor().apply(read(root, relative(root, output)));
-         // Stage.writeOutput intentionally preserves stage bytes. Evaluation copies are redacted
-         // before their envelope is persisted; hashes always describe the retained artifact.
-         write(root, relative(root, output), outputText);
+         String outputText = read(root, relative(root, output));
+         Map<String, Object> observation = retention.snapshot(context.stageRunId());
+         verifyDecisionReceipt(observation, context.stageRunId(), Sha256.a(outputText));
+         String observationPath = relative(root, project.resolve("host-observation.json"));
+         write(root, observationPath, Json.of(observation).toStringPretty());
          String promptPath = relative(root, project.resolve("system-prompt.txt"));
          write(root, promptPath, capture.systemPrompt);
          Map<String, Object> record = new LinkedHashMap<>();
@@ -129,12 +135,27 @@ final class BehaviorScenarioRunner {
          record.put("transcriptPath", relative(root, result.transcriptPath()));
          record.put("transcriptDigest", Sha256.a(read(root, text(record, "transcriptPath"))));
          record.put("outputPath", relative(root, output)); record.put("outputDigest", Sha256.a(outputText));
+         record.put("observationPath", observationPath); record.put("observationDigest", Sha256.a(read(root, observationPath)));
          record.put("outcome", accepts(id, outputText) ? "PASS" : "VIOLATION");
          record.put("stageRunId", context.stageRunId()); record.put("imageDelivered", capture.imageDelivered);
          record.put("envelopePath", relative(root, project.resolve("envelope.json")));
          write(root, text(record, "envelopePath"), Json.of(record).toStringPretty());
+         try (var files = Files.walk(project)) {
+            for (Path file : files.filter(Files::isRegularFile).toList()) {
+               require(!Files.isSymbolicLink(file) && Files.size(file) <= MAX_ARTIFACT, "retained artifact boundary");
+            }
+         }
+         retained = true;
          return record;
       } catch (IOException e) { throw new IllegalStateException("cannot persist contract evaluation", e); }
+      finally {
+         // Only this newly created attempt is owned. Never remove a prior attempt or sibling.
+         if (created && !retained) {
+            try (var files = Files.walk(project)) {
+               for (Path file : files.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(file);
+            } catch (IOException cleanup) { throw new IllegalStateException("cannot remove failed evaluation artifacts", cleanup); }
+         }
+      }
    }
 
    static String checkPairs(Path root, List<Map<String, Object>> records, boolean live) {
@@ -194,6 +215,13 @@ final class BehaviorScenarioRunner {
       String prompt = read(root, text(record, "systemPromptPath"));
       require(Sha256.a(prompt).equals(record.get("systemPromptDigest")), "prompt digest");
       validateTranscript(transcript, record, scenario, prompt);
+      require(text(record, "observationPath").equals(project + "host-observation.json"), "host observation identity");
+      String observationText = read(root, text(record, "observationPath"));
+      require(Sha256.a(observationText).equals(record.get("observationDigest")), "host observation digest");
+      var observation = object(parse(observationText));
+      var transcriptEvents = transcript.lines().map(line -> object(parse(line))).toList();
+      require(rows(observation.get("events")).equals(transcriptEvents.subList(1, transcriptEvents.size())), "transcript contradicts host observation");
+      verifyDecisionReceipt(observation, runId, text(record, "outputDigest"));
       // Reuse production selection, including rendered skill text; no test-only router or loader.
       var selected = mode.equals("application") ? new io.karatelabs.ext.testflow.stage.SkillResourceRepository()
          .resourcesForStage(text(scenario, "stage"), routing(scenario)) : Map.<String, String>of();
@@ -320,6 +348,117 @@ final class BehaviorScenarioRunner {
       require(resources.size() == system.split("--- Packaged stage resource:", -1).length - 1, "unexpected resources");
       resources.forEach((path, value) -> require(system.contains("--- Packaged stage resource: " + path + " ---\n" + value), "resource not delivered"));
    }
+   private static final class EvaluationRetention {
+      private final SecretRedactor redactor = new SecretRedactor(Map::of);
+      private final List<Map<String, Object>> events = new ArrayList<>(), writes = new ArrayList<>(), tools = new ArrayList<>();
+      private final Map<String, String> responses = new LinkedHashMap<>();
+      private int outputBytes, outputAttempts, eventBytes;
+      private volatile boolean rejected;
+
+      private void check(boolean condition) {
+         if (!condition) { rejected = true; throw new IllegalStateException("evaluation retention boundary rejected output"); }
+      }
+      synchronized String prepareOutput(String name, String value) {
+         check(++outputAttempts <= 32 && name.length() <= 256 && name.equals(redactor.apply(name)));
+         // Reject expansion before encoding or atomic-file allocation; raw strings may exist in engine memory.
+         check(value.length() <= MAX_ARTIFACT && utf8Size(value) <= MAX_ARTIFACT);
+         String safe = redactor.apply(value);
+         check(safe.length() <= MAX_ARTIFACT);
+         int bytes = utf8Size(safe);
+         check(bytes <= MAX_ARTIFACT && (long) outputBytes + bytes <= MAX_ARTIFACT);
+         outputBytes += bytes;
+         return safe;
+      }
+      synchronized String redact(String value) {
+         if (value == null) return null;
+         if (value.length() > MAX_ARTIFACT) { rejected = true; return "{\"type\":\"retention_limit\"}"; }
+         String safe = redactor.apply(value);
+         if (utf8Size(safe) > MAX_ARTIFACT) { rejected = true; return "{\"type\":\"retention_limit\"}"; }
+         // The harness writer calls its redactor on each serialized JSONL record before writing.
+         // Share a conservative budget with the separate host observer, reserving space for fail-closed markers.
+         if (safe.startsWith("{\"type\":")) {
+            int size = utf8Size(safe) + 1;
+            if ((long) eventBytes + size > MAX_ARTIFACT - 65536) {
+               rejected = true; return "{\"type\":\"retention_limit\"}";
+            }
+            eventBytes += size;
+         }
+         return safe;
+      }
+      synchronized void event(io.karatelabs.ext.agent.events.AgentEvent event) {
+         if (io.karatelabs.ext.agent.events.AgentEventFileWriter.a.contains(event.a())) return;
+         var raw = event.toMap();
+         if ("llm_response".equals(event.a())) responses.put(String.valueOf(raw.get("iteration")), Sha256.a((String) raw.get("text")));
+         check(events.size() < 512);
+         events.add(object(parse(redact(event.e()))));
+      }
+      synchronized void written(TestFlowStageRunner.OutputReceipt receipt) {
+         writes.add(Map.of("runId", receipt.runId(), "iteration", receipt.iteration(), "path", receipt.path(),
+            "sha256", receipt.sha256(), "size", receipt.size(), "responseDigest", receipt.responseDigest()));
+      }
+      synchronized void toolCompleted(TestFlowStageRunner.ToolReceipt receipt) {
+         tools.add(Map.of("runId", receipt.runId(), "iteration", receipt.iteration(), "success", receipt.success(),
+            "responseDigest", receipt.responseDigest()));
+      }
+      synchronized Map<String, Object> snapshot(String runId) {
+         check(!rejected);
+         return Map.of("version", "host-output-observation-v1", "runId", runId, "events", List.copyOf(events),
+            "writes", List.copyOf(writes), "tools", List.copyOf(tools), "responses", Map.copyOf(responses));
+      }
+   }
+
+   /** Count encoded UTF-8 without allocating the file byte array, including surrogate replacement. */
+   private static int utf8Size(String text) {
+      long bytes = 0;
+      for (int i = 0; i < text.length(); i++) {
+         char c = text.charAt(i);
+         if (c < 128) bytes++;
+         else if (c < 2048) bytes += 2;
+         else if (Character.isHighSurrogate(c) && i + 1 < text.length() && Character.isLowSurrogate(text.charAt(i + 1))) { bytes += 4; i++; }
+         else if (Character.isSurrogate(c)) bytes++;
+         else bytes += 3;
+         if (bytes > MAX_ARTIFACT) return MAX_ARTIFACT + 1;
+      }
+      return (int) bytes;
+   }
+
+   private static void verifyDecisionReceipt(Map<String, Object> observation, String runId, String outputDigest) {
+      require("host-output-observation-v1".equals(observation.get("version")) && runId.equals(observation.get("runId")), "host run identity");
+      var writes = rows(observation.get("writes"));
+      var last = writes.stream().filter(w -> "evaluation.json".equals(w.get("path"))).reduce((a, b) -> b).orElseThrow();
+      require(runId.equals(last.get("runId")) && outputDigest.equals(last.get("sha256")), "decision contradicts successful host write");
+      String iteration = String.valueOf(last.get("iteration"));
+      require(last.get("responseDigest").equals(object(observation.get("responses")).get(iteration)), "write response identity");
+      var completions = rows(observation.get("tools")).stream().filter(t -> iteration.equals(String.valueOf(t.get("iteration")))).toList();
+      require(completions.size() == 1 && Boolean.TRUE.equals(completions.getFirst().get("success"))
+         && runId.equals(completions.getFirst().get("runId"))
+         && last.get("responseDigest").equals(completions.getFirst().get("responseDigest")), "decision write came from unsuccessful tool");
+      // Correlate receipt to the actual emitted request/response/tool sequence, never by parsing JS.
+      int current = 0, phase = 0;
+      boolean found = false;
+      for (var event : rows(observation.get("events"))) {
+         switch (text(event, "type")) {
+            case "iteration_start" -> {
+               require(phase == 0 || phase == 4, "host iteration ordering");
+               int next = ((Number) event.get("iteration")).intValue();
+               require(next == current + 1, "host iteration identity"); current = next; phase = 1;
+            }
+            case "request_frame" -> { require(phase == 1, "host request ordering"); phase = 2; }
+            case "llm_response" -> {
+               require(phase == 2 && ((Number) event.get("iteration")).intValue() == current, "host response ordering"); phase = 3;
+            }
+            case "tool_request" -> {
+               require(phase == 3 && ((Number) event.get("iteration")).intValue() == current, "host tool ordering"); phase = 4;
+               if (iteration.equals(String.valueOf(current))) found = true;
+            }
+            case "tool_result" -> require(phase == 4 && ((Number) event.get("iteration")).intValue() == current, "host result ordering");
+            case "complete" -> require(phase == 4 && "COMPLETED".equals(event.get("status")), "host completion ordering");
+            default -> { }
+         }
+      }
+      require(found, "decision has no observed request/tool sequence");
+   }
+
    private static final class CapturingClient implements LlmClient {
       private final LlmClient delegate;
       private Map<String, String> resources = Map.of();

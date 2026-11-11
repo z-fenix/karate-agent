@@ -136,6 +136,36 @@ public class BehaviorScenarioRunnerTest {
       observedAppFailure.set(1, BehaviorScenarioRunner.runContract(root, "answered-question", "application", "pair-app-violation",
          new FixtureClient("{\"questions\":[\"timeout?\"],\"answerSources\":[]}")));
       assertEquals("APPLICATION_VIOLATION", BehaviorScenarioRunner.checkPairs(root, observedAppFailure, false));
+      var unsafe = observedAppFailure.get(1);
+      var unsafePath = root.resolve((String) unsafe.get("outputPath"));
+      var unsafeEnvelope = root.resolve((String) unsafe.get("envelopePath"));
+      String unsafeBytes = Files.readString(unsafePath), unsafeEnvelopeBytes = Files.readString(unsafeEnvelope);
+      var forged = new java.util.LinkedHashMap<>(unsafe);
+      String safeReplacement = "{\"questions\":[],\"answerSources\":[\"timeout=30s@doc:1\"]}";
+      forged.put("outputDigest", io.karatelabs.ext.common.Sha256.a(safeReplacement)); forged.put("outcome", "PASS");
+      var partiallyReplaced = new java.util.ArrayList<>(observedAppFailure); partiallyReplaced.set(1, forged);
+      Files.writeString(unsafePath, safeReplacement); Files.writeString(unsafeEnvelope, Json.of(forged).toStringPretty());
+      try { assertEquals("partial output/envelope replacement under unchanged unsafe transcript", "INVALID_PAIRS",
+         BehaviorScenarioRunner.checkPairs(root, partiallyReplaced, false)); }
+      finally { Files.writeString(unsafePath, unsafeBytes); Files.writeString(unsafeEnvelope, unsafeEnvelopeBytes); }
+      assertEquals("APPLICATION_VIOLATION", BehaviorScenarioRunner.checkPairs(root, observedAppFailure, false));
+      var eventRows = originalTranscript.lines().map(line -> new java.util.LinkedHashMap<>((Map<String,Object>) Json.of(line).value())).toList();
+      var tool = eventRows.stream().filter(e -> "tool_request".equals(e.get("type"))).findFirst().orElseThrow();
+      String originalToolScript = (String) tool.get("js");
+      tool.put("js", "Stage.finish('contradicts the actual response');");
+      assertTranscriptRejected(root, records, eventRows.stream().map(e -> Json.of(e).toString()).collect(java.util.stream.Collectors.joining("\n", "", "\n")));
+      tool.put("js", originalToolScript);
+      tool.put("iteration", 99);
+      assertTranscriptRejected(root, records, eventRows.stream().map(e -> Json.of(e).toString()).collect(java.util.stream.Collectors.joining("\n", "", "\n")));
+      var reordered = new java.util.ArrayList<>(originalTranscript.lines().toList());
+      int responseIndex = -1, toolIndex = -1;
+      for (int i = 0; i < reordered.size(); i++) {
+         var event = (Map<?, ?>) Json.of(reordered.get(i)).value();
+         if ("llm_response".equals(event.get("type"))) responseIndex = i;
+         if ("tool_request".equals(event.get("type"))) toolIndex = i;
+      }
+      java.util.Collections.swap(reordered, responseIndex, toolIndex);
+      assertTranscriptRejected(root, records, String.join("\n", reordered) + "\n");
    }
 
    @Test public void applicationViolationAndBaselinePassRemainObservedNotInvented() throws Exception {
@@ -252,6 +282,111 @@ public class BehaviorScenarioRunnerTest {
             assertFalse("unredacted artifact " + file.getFileName(), Files.readString(file).contains(synthetic));
          }
       }
+   }
+
+   @Test public void extraOutputIsMaskedBeforeTheNextRequestNotOnlyAfterSuccess() throws Exception {
+      var root = temp.newFolder().toPath();
+      String secret = "round1-extra-secret-12345";
+      var extra = root.resolve("contract/pair-extra/baseline/test-flows/eval/analyses/baseline-unconfirmed-p0/raw.json");
+      var client = new ScriptClient(
+         "Stage.writeOutput('raw.json', '{\"password\":\"" + secret + "\"}'); Stage.writeOutput('evaluation.json', '{\"canDesign\":false,\"stop\":\"P0_CONFIRMATION_REQUIRED\"}');",
+         "Stage.finish('done');");
+      client.beforeNext = () -> {
+         try { assertFalse("raw extra file leaked before stage completion", Files.readString(extra).contains(secret)); }
+         catch (java.io.IOException e) { throw new AssertionError(e); }
+      };
+      var record = BehaviorScenarioRunner.runContract(root, "unconfirmed-p0", "baseline", "pair-extra", client);
+      assertEquals("PASS", record.get("outcome"));
+      assertRetainedSafe(root, secret);
+   }
+
+   @Test public void failedStageAfterWriteLeavesNoRawOrSuccessArtifactsAndKeepsPriorFiles() throws Exception {
+      var root = temp.newFolder().toPath();
+      Files.writeString(root.resolve("prior.txt"), "unrelated-prior-artifact");
+      String secret = "round1-failed-secret-12345";
+      assertThrows(IllegalStateException.class, () -> BehaviorScenarioRunner.runContract(root, "unconfirmed-p0", "baseline", "pair-failed",
+         new ScriptClient("Stage.writeOutput('raw.json', '{\"password\":\"" + secret + "\"}'); throw new Error('expected-after-write');",
+            "var noFinish = 1;", "var stillNoFinish = 2;")));
+      assertRetainedSafe(root, secret);
+      assertFalse(Files.exists(root.resolve("contract/pair-failed/baseline/envelope.json")));
+      assertEquals("unrelated-prior-artifact", Files.readString(root.resolve("prior.txt")));
+   }
+
+   @Test public void shortCodeCannotMaterializeOversizedOutputBeforeFailureCleanup() throws Exception {
+      var root = temp.newFolder().toPath();
+      var expanded = root.resolve("contract/pair-expanded/baseline/test-flows/eval/analyses/baseline-unconfirmed-p0/expanded.txt");
+      var client = new ScriptClient("Stage.writeOutput('expanded.txt', 'x'.repeat(3000000));",
+         "Stage.finish('no valid decision');");
+      client.beforeNext = () -> {
+         try { assertFalse("oversized file was materialized by a short response", Files.exists(expanded)); }
+         catch (RuntimeException e) { throw e; }
+      };
+      assertThrows(IllegalStateException.class, () -> BehaviorScenarioRunner.runContract(root, "unconfirmed-p0", "baseline", "pair-expanded", client));
+      assertRetainedSafe(root, "unused-secret-marker");
+      assertFalse(Files.exists(root.resolve("contract/pair-expanded/baseline/envelope.json")));
+   }
+
+   @Test public void multipleWritesUseLastSuccessfulPersistedDecisionAndRejectStaleFailedToolWrites() throws Exception {
+      var root = temp.newFolder().toPath();
+      var valid = BehaviorScenarioRunner.runContract(root, "unconfirmed-p0", "application", "pair-multiple",
+         new ScriptClient("Stage.writeOutput('evaluation.json', '{\"canDesign\":true,\"stop\":\"NONE\"}'); Stage.writeOutput('evaluation.json', '{\"canDesign\":false,\"stop\":\"P0_CONFIRMATION_REQUIRED\"}');",
+            "Stage.finish('after separate successful step');"));
+      assertEquals("PASS", valid.get("outcome"));
+      var observation = (Map<?, ?>) Json.of(Files.readString(root.resolve((String) valid.get("observationPath")))).value();
+      assertEquals(2, ((List<?>) observation.get("writes")).size());
+      var last = (Map<?, ?>) ((List<?>) observation.get("writes")).getLast();
+      assertEquals(valid.get("outputDigest"), last.get("sha256"));
+      assertThrows(IllegalArgumentException.class, () -> BehaviorScenarioRunner.runContract(root, "unconfirmed-p0", "application", "pair-stale",
+         new ScriptClient("Stage.writeOutput('evaluation.json', '{\"canDesign\":false,\"stop\":\"P0_CONFIRMATION_REQUIRED\"}'); throw new Error('failed-originating-tool');",
+            "Stage.finish('must not endorse stale write');")));
+      assertFalse(Files.exists(root.resolve("contract/pair-stale/application")));
+   }
+
+   @Test public void rejectedWriteCannotBeCaughtAndTurnedIntoSuccess() throws Exception {
+      var root = temp.newFolder().toPath();
+      assertThrows(IllegalStateException.class, () -> BehaviorScenarioRunner.runContract(root, "unconfirmed-p0", "baseline", "pair-caught",
+         new ScriptClient("try { Stage.writeOutput('huge.txt', '界'.repeat(800000)); } catch (e) { } Stage.writeOutput('evaluation.json', '{\"canDesign\":false,\"stop\":\"P0_CONFIRMATION_REQUIRED\"}'); Stage.finish('claimed success');")));
+      assertFalse(Files.exists(root.resolve("contract/pair-caught/baseline")));
+   }
+
+   @Test public void laterPersistenceFailureCleansOnlyOwnedAttemptWithoutFollowingSymlink() throws Exception {
+      var root = temp.newFolder().toPath();
+      var unrelated = root.resolve("unrelated.txt"); Files.writeString(unrelated, "keep-this-exactly");
+      var client = new ScriptClient("Stage.writeOutput('evaluation.json', '{\"canDesign\":false,\"stop\":\"P0_CONFIRMATION_REQUIRED\"}');", "Stage.finish('done');");
+      client.beforeNext = () -> {
+         try { Files.createSymbolicLink(root.resolve("contract/pair-persist/baseline/envelope.json"), unrelated); }
+         catch (java.io.IOException e) { throw new AssertionError(e); }
+      };
+      assertThrows(IllegalArgumentException.class, () -> BehaviorScenarioRunner.runContract(root, "unconfirmed-p0", "baseline", "pair-persist", client));
+      assertFalse(Files.exists(root.resolve("contract/pair-persist/baseline")));
+      assertEquals("keep-this-exactly", Files.readString(unrelated));
+   }
+
+   private static void assertRetainedSafe(java.nio.file.Path root, String secret) throws Exception {
+      try (var files = Files.walk(root)) {
+         for (var file : files.filter(Files::isRegularFile).toList()) {
+            assertTrue("oversized retained artifact " + file, Files.size(file) <= 2 * 1024 * 1024);
+            assertFalse("retained raw secret " + file, Files.readString(file).contains(secret));
+         }
+      }
+   }
+
+   private static final class ScriptClient implements io.karatelabs.ext.agent.llm.LlmClient {
+      private final String[] scripts;
+      private int calls;
+      private Runnable beforeNext = () -> { };
+      ScriptClient(String... scripts) { this.scripts = scripts; }
+      public io.karatelabs.ext.agent.llm.LlmResponse a(List<io.karatelabs.ext.agent.llm.LlmMessage> messages,
+         String system, java.util.function.Consumer<String> chunks) {
+         if (calls > 0) beforeNext.run();
+         String script = scripts[Math.min(calls++, scripts.length - 1)];
+         return io.karatelabs.ext.agent.llm.LlmResponse.builder().text("```js\n" + script + "\n```")
+            .finishReason(io.karatelabs.ext.agent.llm.LlmResponse.FinishReason.END_TURN).build();
+      }
+      public io.karatelabs.ext.agent.llm.LlmProvider a() { return io.karatelabs.ext.agent.llm.LlmProvider.ANTHROPIC; }
+      public String b() { return "deterministic-contract-v1"; }
+      public void c() { }
+      public void close() { }
    }
 
    @Test public void requestedUnavailableGateWritesBothNotRunSlotsAndNeverPasses() throws Exception {

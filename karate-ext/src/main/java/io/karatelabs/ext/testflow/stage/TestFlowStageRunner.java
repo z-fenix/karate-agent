@@ -84,6 +84,23 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
 
    private final LlmClient llmClient;
    private final boolean skillResourcesEnabled;
+   private final OutputPolicy outputPolicy;
+
+   /** Optional trusted-Java output boundary. Never exposed as a script binding. Defaults are unchanged. */
+   public record OutputPolicy(java.util.function.BiFunction<String, String, String> beforeWrite,
+                              Consumer<OutputReceipt> onWrite, Consumer<ToolReceipt> onTool,
+                              io.karatelabs.ext.agent.events.AgentEventListener events) {
+      public OutputPolicy {
+         Objects.requireNonNull(beforeWrite); Objects.requireNonNull(onWrite);
+         Objects.requireNonNull(onTool); Objects.requireNonNull(events);
+      }
+   }
+
+   /** Emitted only after the real confined atomic write succeeds; digest describes persisted bytes. */
+   public record OutputReceipt(String runId, int iteration, String path, String sha256, int size,
+                               String responseDigest) { }
+   /** Actual tool completion, not a model's finish label. Failed tools have success=false. */
+   public record ToolReceipt(String runId, int iteration, boolean success, String responseDigest) { }
 
    public TestFlowStageRunner() {
       this(null);
@@ -99,8 +116,13 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
 
    /** Trusted Java-only control for paired evaluation; never changes tools, safety or approval. */
    public TestFlowStageRunner(LlmClient llmClient, boolean skillResourcesEnabled) {
+      this(llmClient, skillResourcesEnabled, null);
+   }
+
+   public TestFlowStageRunner(LlmClient llmClient, boolean skillResourcesEnabled, OutputPolicy outputPolicy) {
       this.llmClient = llmClient;
       this.skillResourcesEnabled = skillResourcesEnabled;
+      this.outputPolicy = outputPolicy;
    }
 
    /** Exact rendered guidance used by this runner, suitable for version binding by callers. */
@@ -154,6 +176,7 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
       if (client != null) {
          builder.llmClient(client);
       }
+      if (outputPolicy != null) builder.addEventListener(outputPolicy.events());
       for (AgentExtension extension : extensions(context)) {
          builder.addExtension(extension);
       }
@@ -170,7 +193,7 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
 
    private List<AgentExtension> extensions(StageContext context) {
       List<AgentExtension> extensions = new ArrayList<>();
-      extensions.add(new RestrictedStageExtension(context));
+      extensions.add(new RestrictedStageExtension(context, outputPolicy));
       if (context.policy().imageToolkit() != null) {
          extensions.add(new ImageEvidenceExtension(context));
       }
@@ -535,10 +558,41 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
 
    private static final class RestrictedStageExtension implements AgentExtension {
       private final StageContext context;
+      private final OutputPolicy outputPolicy;
       private AgentContext agentContext;
 
       private RestrictedStageExtension(StageContext context) {
+         this(context, null);
+      }
+
+      private RestrictedStageExtension(StageContext context, OutputPolicy outputPolicy) {
          this.context = context;
+         this.outputPolicy = outputPolicy;
+      }
+
+      private String responseDigest() {
+         var messages = agentContext.state().messages();
+         for (int i = messages.size() - 1; i >= 0; i--) {
+            if (messages.get(i).role() == LlmMessage.Role.ASSISTANT) return Sha256.a(messages.get(i).text());
+         }
+         throw new IllegalStateException("stage write has no originating response");
+      }
+
+      private void observedTool(boolean success) {
+         if (outputPolicy != null) outputPolicy.onTool().accept(new ToolReceipt(context.stageRunId(),
+            agentContext.state().iterations(), success, responseDigest()));
+      }
+
+      @Override
+      public List<AgentHook> hooks() {
+         if (outputPolicy == null) return List.of();
+         return List.of(new AgentHook() {
+            @Override public java.util.Optional<String> afterTool(AgentContext agent, String script,
+               io.karatelabs.ext.agent.runtime.ToolResult result, String rendered) {
+               observedTool(result != null);
+               return java.util.Optional.empty();
+            }
+         });
       }
 
       @Override
@@ -601,7 +655,9 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
             throw new IllegalArgumentException(
                "Stage.writeOutput cannot write a trusted intake or control path: " + name);
          }
-         byte[] bytes = (text == null ? "" : text).getBytes(StandardCharsets.UTF_8);
+         String prepared = text == null ? "" : text;
+         if (outputPolicy != null) prepared = Objects.requireNonNull(outputPolicy.beforeWrite().apply(name, prepared));
+         byte[] bytes = prepared.getBytes(StandardCharsets.UTF_8);
          try {
             Files.createDirectories(target.getParent());
             AtomicFileWriter.a(target, bytes);
@@ -613,6 +669,9 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
             .relativize(target.toAbsolutePath().normalize()).toString().replace('\\', '/'));
          written.put("sha256", Sha256.a(bytes));
          written.put("size", bytes.length);
+         if (outputPolicy != null) outputPolicy.onWrite().accept(new OutputReceipt(context.stageRunId(),
+            agentContext.state().iterations(), (String) written.get("path"), (String) written.get("sha256"),
+            bytes.length, responseDigest()));
          return written;
       }
 
@@ -622,6 +681,7 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
          }
          AgentOutcome outcome = AgentOutcome.success(value);
          agentContext.submitOutcome(outcome);
+         observedTool(true);
          throw ControlSignal.stop(outcome);
       }
 
