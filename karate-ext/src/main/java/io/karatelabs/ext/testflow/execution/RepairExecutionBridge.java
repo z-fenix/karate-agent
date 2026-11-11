@@ -122,10 +122,19 @@ public final class RepairExecutionBridge {
    public static FormalRunBatch formalSuite(Workspace workspace,
                                             List<AutomationManifest> manifests,
                                             String configVersion, Map<String, String> props) {
+      return formalSuite(workspace, manifests, configVersion, props,
+         FormalExecutionService.at(workspace.projectRoot()));
+   }
+
+   /** Preserve the owning formal service's immutable trusted-Java driver dependency. */
+   public static FormalRunBatch formalSuite(Workspace workspace,
+                                            List<AutomationManifest> manifests,
+                                            String configVersion, Map<String, String> props,
+                                            FormalExecutionService execution) {
       Objects.requireNonNull(workspace, "workspace");
       List<AutomationManifest> copy = new ArrayList<>(
          Objects.requireNonNull(manifests, "manifests"));
-      return FormalExecutionService.at(workspace.projectRoot())
+      return Objects.requireNonNull(execution, "execution")
          .execute(ExecutionRequest.builder()
             .workspace(workspace)
             .manifests(copy)

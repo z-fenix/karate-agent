@@ -19,6 +19,10 @@ final class ScriptedStageModel implements LlmClient {
    private final String origin;
    private final List<Map<String, Object>> receipts = new ArrayList<>();
    private int next;
+   private String repairCandidate;
+
+   void repairCandidate(String source) { this.repairCandidate = source; }
+   int repairRequests() { return Math.max(0, next-3); }
 
    ScriptedStageModel(String origin) { this.origin = origin; }
    List<Map<String, Object>> receipts() { return List.copyOf(receipts); }
@@ -40,6 +44,10 @@ final class ScriptedStageModel implements LlmClient {
          case 1 -> write("clarification-report.json", clarification()) + "Stage.finish('clarification candidate');";
          case 2 -> write("design-candidate.json", Json.parseStrict(DesignFixtures.candidateJson("L2", cases(origin))))
             + "Stage.finish('design candidate');";
+         case 3 -> {
+            if (repairCandidate == null) throw new IllegalStateException("no recorded repair candidate configured");
+            yield write("repair-candidate.json", Map.of("source", repairCandidate)) + "Stage.finish('recorded wait-only candidate');";
+         }
          default -> throw new IllegalStateException("unrecorded stage/model request; no evidence or approval can be synthesized");
       };
       return LlmResponse.builder().text("```js\n" + script + "\n```")

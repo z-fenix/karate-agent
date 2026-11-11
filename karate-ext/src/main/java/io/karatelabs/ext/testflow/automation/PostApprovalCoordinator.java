@@ -28,6 +28,7 @@ public final class PostApprovalCoordinator {
    private final TestFlowStageExecutor stages;
    private final UnaryOperator<String> redactor;
    private final BiConsumer<TestFlowState, Workspace> afterWork;
+   private final FormalExecutionService execution;
 
    public PostApprovalCoordinator(Workspace workspace, TestFlowStageExecutor stages, UnaryOperator<String> redactor) {
       this(workspace, stages, redactor, (phase, ignored) -> { });
@@ -36,11 +37,23 @@ public final class PostApprovalCoordinator {
    // Narrow crash seam; not a stage capability, external executor, or mutable global hook.
    PostApprovalCoordinator(Workspace workspace, TestFlowStageExecutor stages, UnaryOperator<String> redactor,
                            BiConsumer<TestFlowState, Workspace> afterWork) {
+      this(workspace, stages, redactor, afterWork, io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider.robot());
+   }
+
+   public PostApprovalCoordinator(Workspace workspace, TestFlowStageExecutor stages, UnaryOperator<String> redactor,
+                                 io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider sessions) {
+      this(workspace, stages, redactor, (phase, ignored) -> { }, sessions);
+   }
+
+   private PostApprovalCoordinator(Workspace workspace, TestFlowStageExecutor stages, UnaryOperator<String> redactor,
+                                  BiConsumer<TestFlowState, Workspace> afterWork,
+                                  io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider sessions) {
       this.workspace = workspace;
       this.store = new FlowStore(workspace);
       this.stages = stages;
       this.redactor = redactor;
       this.afterWork = afterWork;
+      this.execution = FormalExecutionService.at(workspace.projectRoot(), sessions);
    }
 
    public void resume() throws ApprovalRequiredException {
@@ -148,7 +161,6 @@ public final class PostApprovalCoordinator {
    }
 
    private Work formal(Scope scope, String operationId, boolean recover) {
-      var execution = FormalExecutionService.at(workspace.projectRoot());
       if (!recover) store.update(value -> { var data = new LinkedHashMap<>(value.data()); data.put("postApprovalFormalOperation", operationId); return value.withData(data); });
       FormalRunBatch batch;
       Object repaired = store.load().data().get("postApprovalRepairBatch");
@@ -164,7 +176,7 @@ public final class PostApprovalCoordinator {
    private FormalRunBatch currentBatch() {
       Object operationId = store.load().data().get("postApprovalFormalOperation");
       if (!(operationId instanceof String id)) throw new SecurityException("current formal operation ownership missing");
-      return FormalExecutionService.at(workspace.projectRoot()).reconcile(executionRequest(), id);
+      return execution.reconcile(executionRequest(), id);
    }
 
    private Work diagnose(Scope scope) {
@@ -176,11 +188,15 @@ public final class PostApprovalCoordinator {
          var evidence = run.evidence();
          var failure = evidence.assertions().stream().filter(value -> value.actualAssertion() && RunEvidence.STATUS_FAILED.equals(value.status())
             && manifest.assertionIds().contains(value.assertionId())).findFirst().orElse(null);
+         var waitProof = StaleWaitProof.authenticate(workspace, scope.approval(), manifest, run);
+         var evidenceRefs = new ArrayList<String>();
+         evidenceRefs.add("runs/" + run.runId() + "/testflow-run-evidence.json");
+         waitProof.ifPresent(value -> evidenceRefs.addAll(value.evidenceRefs()));
          var proof = new DiagnosisRequest.Corroboration(failure == null ? "" : failure.expected(), failure == null ? "" : failure.actual(),
             failure == null ? "" : failure.assertionId(), manifest.assertionIds(), run.observed(), evidence.realRun(), false,
-            false, false, false, false, run.incomplete());
+            waitProof.isPresent(), false, false, false, run.incomplete());
          var analysis = new FailureDiagnosisService().diagnose(new DiagnosisRequest(run.caseId(), DiagnosisRequest.PHASE_FORMAL,
-            run.runId(), evidence, "", List.of(), proof, List.of("runs/" + run.runId() + "/testflow-run-evidence.json")));
+            run.runId(), evidence, "", List.of(), proof, evidenceRefs));
          Map<String, Object> document = new LinkedHashMap<>(MAPPER.convertValue(analysis, Map.class));
          document.put("classification", analysis.classification().wire());
          document.put("approvalId", scope.approval().approvalId());
@@ -210,7 +226,9 @@ public final class PostApprovalCoordinator {
          var context = new io.karatelabs.ext.testflow.repair.RepairContext(run.caseId(), manifest.scriptRef(),
             manifest.scriptRef().endsWith(".js") ? "web-browser" : "rest-api", "formal", analysis.classification(),
             manifest.scenarioStableIds(), manifest.assertionIds(), manifest.requirementCriteria(), manifest.approvedCaseDigest(), manifest.sourceDigest(), scope.policy());
-         var service = new io.karatelabs.ext.testflow.repair.BoundedRepairService(workspace);
+         var waitProof = StaleWaitProof.authenticate(workspace, scope.approval(), manifest, run)
+            .orElseThrow(() -> new SecurityException("current authenticated stale-wait proof required"));
+         var service = new io.karatelabs.ext.testflow.repair.BoundedRepairService(workspace, execution);
          if (service.usedRepairs(context) >= scope.policy().maxRepairs()) throw new IllegalStateException("approved shared repair budget exhausted");
          String attemptId = operationId + "-candidate";
          String base = "analyses/post-approval-repair/" + attemptId;
@@ -230,10 +248,17 @@ public final class PostApprovalCoordinator {
          if (!candidate.success()) throw new IllegalStateException("restricted repair candidate did not complete");
          String output = workspace.root().relativize(stageContext.stageOutputDir().resolve("repair-candidate.json")).toString();
          var outputRef = ref(output);
-         if (!candidate.outputs().contains(outputRef)) throw new SecurityException("repair candidate receipt changed");
+         // StageResult receipts are relative to the confined stage output directory, not
+         // the flow workspace. Compare the same bytes under that documented path basis.
+         var stageOutputRef = new ArtifactRef("repair-candidate.json", outputRef.sha256(), outputRef.size());
+         if (!candidate.flowId().equals(workspace.flowId()) || !candidate.stageRunId().equals(attemptId)
+            || !candidate.outputDir().equals(stageContext.stageOutputDir()) || !candidate.outputs().contains(stageOutputRef))
+            throw new SecurityException("repair candidate receipt changed");
          Object text = read(output).get("source");
          if (!(text instanceof String source)) throw new SecurityException("repair candidate source is missing");
          currentScope();
+         if (!waitProof.permits(before, source.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+            throw new SecurityException("candidate must remove only authenticated redundant waits");
          var accepted = service.repair(new io.karatelabs.ext.testflow.repair.RepairRequest(attemptId, context, run.runId(), before,
             source.getBytes(java.nio.charset.StandardCharsets.UTF_8), List.of("failures/" + run.runId() + ".json", output)));
          if (!accepted.accepted()) throw new IllegalStateException("bounded repair rejected: " + accepted.codes());

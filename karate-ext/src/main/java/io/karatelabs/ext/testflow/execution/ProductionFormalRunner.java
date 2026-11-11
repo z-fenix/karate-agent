@@ -187,10 +187,12 @@ final class ProductionFormalRunner {
          + UUID.randomUUID().toString().substring(0, 8);
       WebDriverSession session = webProvider.open(projectRoot, runId);
       RunEvidence evidence;
+      WebBrowserChannel.FormalReplay replay;
       try {
          enforceBrowserAuthorization(policy, session);
-         evidence = WebBrowserChannel.replayForFormal(workspace, runId, approvedCase, manifest,
+         replay = WebBrowserChannel.observeFormal(workspace, runId, approvedCase, manifest,
             policy.targetEnvironment(), session);
+         evidence = replay.evidence();
       } catch (RuntimeException e) {
          closeQuietly(runId, session);
          throw e;
@@ -203,6 +205,11 @@ final class ProductionFormalRunner {
       // Capture the actual terminal page before closing this run's owned session. These bytes
       // remain Web-channel evidence; they are never relabelled as native REST Runner reports.
       List<ArtifactRef> observedArtifacts = new ArrayList<>(evidence.artifacts());
+      try {
+         observedArtifacts.addAll(replay.persistWaitFailure(workspace));
+      } catch (RuntimeException persistenceFailure) {
+         issues.add("evidence.web-wait:" + message(persistenceFailure));
+      }
       try {
          String dom = session.dom();
          if (dom == null || dom.isBlank()) throw new IllegalStateException("formal Web DOM is unavailable");

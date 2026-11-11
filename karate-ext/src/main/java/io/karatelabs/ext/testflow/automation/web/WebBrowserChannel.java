@@ -734,9 +734,49 @@ public final class WebBrowserChannel implements AutomationChannel {
       return List.copyOf(rows);
    }
 
+   /** Records at the invocation boundary, never by parsing Check exception prose. */
+   private static final class WaitTrace implements SimpleObject {
+      private final WebDriverSession session;
+      private final String[] lines;
+      private int next;
+      private int failedLine;
+      private CdpWaitOperation.Failure failure;
+      WaitTrace(WebDriverSession session, String source) {
+         this.session = session;
+         this.lines = source.split("\\n", -1);
+      }
+
+      @Override public Object jsGet(String name) {
+         if (!"wait".equals(name)) return session.jsGet(name);
+         return (JavaInvokable) args -> {
+            String selector = args.length == 1 ? String.valueOf(args[0]) : "";
+            int line = -1;
+            while (next < lines.length) {
+               int index = next++;
+               if (lines[index].strip().startsWith("bot.wait(")) {
+                  line = index;
+                  break;
+               }
+            }
+            boolean bound = line >= 0 && lines[line].strip().equals("bot.wait(" + jsString(selector) + ");");
+            try {
+               session.waitFor(selector);
+            } catch (CdpWaitOperation.Failure nativeFailure) {
+               if (bound) {
+                  failure = nativeFailure;
+                  failedLine = line + 1;
+               }
+               throw nativeFailure;
+            }
+            return null;
+         };
+      }
+      @Override public Collection<String> jsKeys() { return session.jsKeys(); }
+   }
+
    record Replay(boolean navigationReached, boolean cleanReset, boolean passed,
                  String reachedUrl, List<ReplayAssertion> assertions, String error,
-                 String resetFailure) {
+                 String resetFailure, WaitTrace waitTrace) {
       Replay {
          assertions = List.copyOf(assertions);
          error = error == null ? "" : error;
@@ -756,12 +796,13 @@ public final class WebBrowserChannel implements AutomationChannel {
                   Boolean.TRUE.equals(event.get("pass"))));
             }
          });
+         WaitTrace waitTrace = new WaitTrace(session, source);
          try {
             Path directory = workspace.resolve("automation/replay");
             workspace.replaceAtomic("automation/replay/" + testCase.caseId() + ".js",
                source.getBytes(StandardCharsets.UTF_8));
             Engine engine = new Engine();
-            engine.putRootBinding("bot", session);
+            engine.putRootBinding("bot", waitTrace);
             engine.putRootBinding("match", match);
             engine.putRootBinding("Robot", new ReplayRobot());
             engine.putRootBinding("__arg", Map.of());
@@ -785,7 +826,7 @@ public final class WebBrowserChannel implements AutomationChannel {
             passed = passed && event.pass();
          }
          return new Replay(navigation, reset, passed, session.url(), events, error[0],
-            session.resetFailure());
+            session.resetFailure(), waitTrace);
       }
 
       private static String matchedAssertionId(String label, List<Assertion> approved) {
@@ -845,6 +886,11 @@ public final class WebBrowserChannel implements AutomationChannel {
                                              CanonicalCase approvedCase,
                                              AutomationManifest manifest, String environment,
                                              WebDriverSession session) {
+      return observeFormal(workspace, runId, approvedCase, manifest, environment, session).evidence();
+   }
+
+   public static FormalReplay observeFormal(Workspace workspace, String runId, CanonicalCase approvedCase,
+                                             AutomationManifest manifest, String environment, WebDriverSession session) {
       Objects.requireNonNull(workspace, "workspace");
       Objects.requireNonNull(approvedCase, "approvedCase");
       Objects.requireNonNull(manifest, "manifest");
@@ -910,12 +956,52 @@ public final class WebBrowserChannel implements AutomationChannel {
       attributes.put("evidenceClass", "formal-clean-reset-replay");
       attributes.put("cleanReset", replay.cleanReset());
       attributes.put("provider", session.provider());
-      return new RunEvidence(RunEvidence.SCHEMA, runId, RunEvidence.ORIGIN_FORMAL, "web-formal",
+      RunEvidence evidence = new RunEvidence(RunEvidence.SCHEMA, runId, RunEvidence.ORIGIN_FORMAL, "web-formal",
          terminal, true, false, false, replay.cleanReset(), false, manifest.sourceDigest(),
          manifest.approvedCaseDigest(),
          new RunEvidence.TargetEvidence(environment == null ? "" : environment, target,
             session.provider(), replay.navigationReached(), replay.reachedUrl(), session.title()),
          List.of(selected), List.of(executed), outcomes, List.of(check), attributes);
+      return new FormalReplay(evidence, replay.waitTrace());
+   }
+
+   /** Only the real replay constructs this live-session observation; persistence is owner-inventoried. */
+   public static final class FormalReplay {
+      private final RunEvidence evidence;
+      private final WaitTrace trace;
+      private FormalReplay(RunEvidence evidence, WaitTrace trace) {
+         this.evidence = evidence;
+         this.trace = trace;
+      }
+      public RunEvidence evidence() { return evidence; }
+
+      public List<ArtifactRef> persistWaitFailure(Workspace workspace) {
+         if (trace.failure == null) return List.of();
+         Map<String, Object> receipt = new LinkedHashMap<>(trace.failure.observe());
+         var approval = new io.karatelabs.ext.testflow.core.ApprovalService(workspace.projectRoot()).casesApproval(workspace.flowId());
+         receipt.put("runId", evidence.runId());
+         receipt.put("caseId", evidence.selectedUnits().getFirst().caseId());
+         receipt.put("sourceDigest", evidence.sourceDigest());
+         receipt.put("approvedCaseDigest", evidence.approvedCaseDigest());
+         receipt.put("approvalId", approval.approvalId());
+         receipt.put("approvalSnapshot", approval.snapshot().sha256());
+         receipt.put("provider", evidence.target().provider());
+         receipt.put("target", evidence.target().url());
+         receipt.put("failedLine", trace.failedLine);
+         receipt.put("statement", trace.lines[trace.failedLine - 1]);
+         receipt.put("sourceRef", "runs/" + evidence.runId() + "/check.js");
+         receipt.put("domRef", "runs/" + evidence.runId() + "/dom.html");
+         List<Integer> waits = new ArrayList<>();
+         for (int i = 0; i < trace.lines.length; i++) {
+            if (trace.lines[i].strip().equals(trace.lines[trace.failedLine - 1].strip())) waits.add(i + 1);
+         }
+         receipt.put("redundantWaitLines", waits);
+         return List.of(workspace.replaceAtomic("runs/" + evidence.runId() + "/wait-failure.json", evidenceBytesForReceipt(receipt)));
+      }
+
+      private static byte[] evidenceBytesForReceipt(Map<String, Object> value) {
+         return (Json.of(value).toStringPretty() + "\n").getBytes(StandardCharsets.UTF_8);
+      }
    }
 
    private byte[] evidenceBytes(RunEvidence evidence) {

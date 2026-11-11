@@ -101,8 +101,8 @@ public final class FormalExecutionService {
          new ExecutionEvidenceLinker());
    }
 
-   /** Controlled-driver seam used by deterministic production-wiring tests. */
-   static FormalExecutionService at(Path projectRoot, WebDriverSessionProvider webProvider) {
+   /** Explicit trusted-Java driver dependency; never a stage or caller-authored evidence input. */
+   public static FormalExecutionService at(Path projectRoot, WebDriverSessionProvider webProvider) {
       return new FormalExecutionService(projectRoot, webProvider, new ExecutionEvidenceLinker());
    }
 

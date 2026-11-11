@@ -92,6 +92,13 @@ public final class BoundedRepairService {
    private final Workspace workspace;
    private final RepairGuard guard;
    private final Runnable afterReservationHook;
+   private final io.karatelabs.ext.testflow.execution.FormalExecutionService execution;
+
+   /** Keeps the owning formal driver's explicit trusted-Java composition for regression. */
+   public BoundedRepairService(Workspace workspace,
+         io.karatelabs.ext.testflow.execution.FormalExecutionService execution) {
+      this(workspace, new RepairGuard(), () -> { }, execution);
+   }
 
    public BoundedRepairService(Workspace workspace) {
       this(workspace, new RepairGuard(), () -> { });
@@ -103,6 +110,13 @@ public final class BoundedRepairService {
 
    /** Test-only deterministic contention hook; never exposed through a production constructor. */
    BoundedRepairService(Workspace workspace, RepairGuard guard, Runnable afterReservationHook) {
+      this(workspace, guard, afterReservationHook,
+         io.karatelabs.ext.testflow.execution.FormalExecutionService.at(workspace.projectRoot()));
+   }
+
+   private BoundedRepairService(Workspace workspace, RepairGuard guard, Runnable afterReservationHook,
+         io.karatelabs.ext.testflow.execution.FormalExecutionService execution) {
+      this.execution = Objects.requireNonNull(execution, "execution");
       this.workspace = Objects.requireNonNull(workspace, "workspace");
       this.guard = Objects.requireNonNull(guard, "guard");
       this.afterReservationHook = Objects.requireNonNull(afterReservationHook,
@@ -271,7 +285,7 @@ public final class BoundedRepairService {
       FormalRunBatch batch;
       try {
          batch = RepairExecutionBridge.formalSuite(workspace, formalManifests, configVersion,
-            props);
+            props, execution);
       } catch (RuntimeException e) {
          addIfAbsent(issues, "formal-execution.failed",
             "Task 5 formal execution failed: " + message(e));

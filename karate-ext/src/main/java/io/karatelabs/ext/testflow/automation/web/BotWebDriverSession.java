@@ -41,12 +41,25 @@ public final class BotWebDriverSession implements WebDriverSession {
 
    private final Surface surface;
    private final Bot ownedBot;
+   private final CdpWaitOperation waitOperation;
    private boolean resetCalled;
    private String resetFailure = "";
 
    private BotWebDriverSession(Surface surface, Bot ownedBot) {
+      this(surface, ownedBot, null);
+   }
+
+   private BotWebDriverSession(Surface surface, Bot ownedBot, CdpWaitOperation waitOperation) {
       this.surface = Objects.requireNonNull(surface, "surface");
       this.ownedBot = ownedBot;
+      this.waitOperation = waitOperation;
+   }
+
+   // Session-scoped trusted-Java native-operation dependency, never a stage/model capability.
+   static WebDriverSession owned(Bot bot, java.util.function.Consumer<CdpWaitOperation.Node> beforeRequest) {
+      var driver = (CdpDriver) bot.getAgentDriver().getDriver();
+      return new BotWebDriverSession(new BotSurface(bot), bot,
+         new CdpWaitOperation(driver.getCdpClient(), beforeRequest));
    }
 
    public static WebDriverSession of(Bot bot) {
@@ -135,7 +148,8 @@ public final class BotWebDriverSession implements WebDriverSession {
 
    @Override
    public void waitFor(String locator) {
-      invoke("wait", locator);
+      if (waitOperation == null) invoke("wait", locator);
+      else waitOperation.waitFor(locator, () -> invoke("wait", locator));
    }
 
    @Override

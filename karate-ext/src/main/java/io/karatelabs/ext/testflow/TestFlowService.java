@@ -115,6 +115,7 @@ public final class TestFlowService {
    private final PromptTestService promptTests;
    private final PromptReviewService promptReviews;
    private final io.karatelabs.ext.testflow.automation.web.WebAuthoringService webAuthoring;
+   private final io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider postApprovalSessions;
 
    public TestFlowService(Path projectRoot) {
       this(projectRoot, new TestFlowStageRunner());
@@ -171,6 +172,8 @@ public final class TestFlowService {
       this.promptTests = new PromptTestService(absolute, promptRunner == null
          ? new HarnessFreshContextRunner() : promptRunner);
       this.promptReviews = new PromptReviewService(absolute);
+      this.postApprovalSessions = sessions == null
+         ? io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider.robot() : sessions;
       this.webAuthoring = sessions == null
          ? new io.karatelabs.ext.testflow.automation.web.WebAuthoringService(absolute)
          : new io.karatelabs.ext.testflow.automation.web.WebAuthoringService(absolute, sessions);
@@ -672,7 +675,7 @@ public final class TestFlowService {
       if (isPostAuthoring(flow.state())) {
          invalidateStaleCasesIfNeeded(workspace, store);
          if (isPostAuthoring(store.load().state())) {
-            new io.karatelabs.ext.testflow.automation.PostApprovalCoordinator(workspace, stageExecutor, exportRedactor).resume();
+            new io.karatelabs.ext.testflow.automation.PostApprovalCoordinator(workspace, stageExecutor, exportRedactor, postApprovalSessions).resume();
          }
          return status(workspace.flowId());
       }

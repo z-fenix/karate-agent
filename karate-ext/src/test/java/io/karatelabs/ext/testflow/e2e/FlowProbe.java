@@ -36,9 +36,14 @@ final class FlowProbe implements AutoCloseable {
    final List<Map<String, Object>> operations = new ArrayList<>();
    private String milestone = "FIXTURE_SETUP";
    private boolean acceptanceMeasured;
+   private List<String> repairObservations = List.of();
    private Map<String, String> approvalHashes = Map.of();
 
    static FlowProbe open(String scenario) throws Exception {
+      return open(scenario, null);
+   }
+
+   static FlowProbe open(String scenario, io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider sessions) throws Exception {
       Path directory = Path.of("target/test-flow-e2e", scenario, "run-" + UUID.randomUUID()).toAbsolutePath();
       Files.createDirectories(directory.resolve("project/docs"));
       for (String name : List.of("requirements.md", "prototype.png")) {
@@ -51,19 +56,20 @@ final class FlowProbe implements AutoCloseable {
       try {
          Path document = directory.resolve("project/docs/requirements.md");
          Files.writeString(document, Files.readString(document).replace("{{ORIGIN}}", sut.origin()));
-         return new FlowProbe(directory, sut);
+         return new FlowProbe(directory, sut, sessions);
       } catch (Throwable failure) {
          sut.close();
          throw failure;
       }
    }
 
-   private FlowProbe(Path retained, LocalShowcaseSut sut) {
+   private FlowProbe(Path retained, LocalShowcaseSut sut, io.karatelabs.ext.testflow.automation.web.WebDriverSessionProvider sessions) {
       this.retained = retained;
       this.project = retained.resolve("project");
       this.sut = sut;
       model = new ScriptedStageModel(sut.origin());
-      service = new TestFlowService(project, new TestFlowStageRunner(model));
+      service = sessions == null ? new TestFlowService(project, new TestFlowStageRunner(model))
+         : io.karatelabs.ext.testflow.ResumeSessionFixture.service(project, new TestFlowStageRunner(model), sessions);
       js.put("TestFlow", new TestFlow(service));
    }
 
@@ -174,13 +180,15 @@ final class FlowProbe implements AutoCloseable {
       assertEquals(TestFlowState.AWAITING_CASE_APPROVAL, state());
    }
 
-   void approveT() throws Exception {
+   void approveT() throws Exception { approveT(ExecutionPolicy.SELECTED); }
+
+   void approveT(List<String> selected) throws Exception {
       var policy = ExecutionPolicy.localApiAndWeb(sut.origin());
-      String digest = service.approvals().currentCasesDigest(FLOW_ID, ExecutionPolicy.SELECTED, policy);
+      String digest = service.approvals().currentCasesDigest(FLOW_ID, selected, policy);
       CaseAudit audit = CaseAudit.from(read(workspace().resolve("design/case-audit.json")));
       ok(call("approve", FLOW_ID, Map.of("actor", "e2e-case-reviewer", "origin", "cli", "expectedDigest", digest,
          "acceptedAuditFindingIds", audit.nonBlockingFindingIds(), "acceptedCandidateCaseIds", List.of("MOBILE-DEFERRED"),
-         "selectedCaseIds", ExecutionPolicy.SELECTED, "executionPolicy", ExecutionPolicy.toMap(policy),
+         "selectedCaseIds", selected, "executionPolicy", ExecutionPolicy.toMap(policy),
          "comments", "Explicit T action; local read-only HTTP + isolated desktop Chrome; no recording, secrets or external calls")));
       assertTrue(service.approvals().isCurrent(service.approvals().casesApproval(FLOW_ID)));
       approvalHashes = hashes(workspace().resolve("approvals"));
@@ -252,10 +260,17 @@ final class FlowProbe implements AutoCloseable {
       writeSummary();
    }
 
+   void recordRepairObservation(List<String> observations) throws IOException {
+      repairObservations = List.copyOf(observations);
+      milestone = "CONTROLLED_REAL_HOST_REPAIR_SLICE_ASSERTED";
+      writeSummary();
+   }
+
    private void writeSummary() throws IOException {
       Map<String, Object> summary = new LinkedHashMap<>();
       summary.put("schema", "test-flow-local-e2e-observation/v1");
-      summary.put("acceptance", acceptanceMeasured ? "MEASURED_E2E_PASS_PENDING_INDEPENDENT_REVIEW" : "UNMET");
+      summary.put("acceptance", acceptanceMeasured ? "MEASURED_E2E_PASS_PENDING_INDEPENDENT_REVIEW"
+         : repairObservations.isEmpty() ? "UNMET" : "MEASURED_REPAIR_SLICE_PENDING_INDEPENDENT_REVIEW");
       summary.put("milestone", milestone);
       summary.put("state", Files.exists(workspace().resolve("flow.json")) ? state().name() : "NOT_CREATED");
       summary.put("origin", sut.origin());
@@ -270,6 +285,11 @@ final class FlowProbe implements AutoCloseable {
          : List.of("complete API+Web acceptance: evidence assertions not completed", "bounded repair orchestration", "live skill marginal effect"));
       if (acceptanceMeasured) summary.put("measured", List.of("exact saved REST and Web authoring plus independent formal runs", "4 selected/executed cases, 4 scenarios, 10 assertion outcomes, 3 passed/1 product-red failed",
          "native REST Runner HTML/JSONL byte receipts (not Web Check output)", "real Web DOM/PNG at capture and independent formal replay", "trusted product-red Bug JSON/Markdown", "HTML/XLSX/coverage/RTM export", "owned browser scratch removed"));
+      if (!repairObservations.isEmpty()) {
+         summary.put("measured", repairObservations);
+         summary.put("faultInjection", "controlled real-host session-scoped CDP node replacement on owned local fixture; not a naturally observed product bug");
+         summary.put("unmeasured", List.of("full four-case API+Web main acceptance is a separate fixture", "live model/skill quality", "broader Task6b failure matrix", "overall Task6a acceptance requires independent review"));
+      }
       summary.put("mobile", "DEFERRED; candidate only, no native mobile execution");
       summary.put("humanControl", "Explicit test-driver R/T and P0/revision actions via shipped JS facade; no stage-manufactured approvals");
       summary.put("artifactSha256", hashes(project));
