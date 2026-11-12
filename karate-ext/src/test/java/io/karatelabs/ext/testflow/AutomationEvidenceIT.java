@@ -52,8 +52,10 @@ import static org.junit.Assert.assertTrue;
  * reports without rerunning any test, creating a third approval or writing to a tracker.
  *
  * <p>The test installs a real R approval/design/T approval through the production services, then
- * writes deterministic local formal evidence/link/batch sidecars. No browser, SUT, model, network
- * socket, tracker or database is started.</p>
+ * writes explicitly synthetic report-consumer inputs: modeled authoring/formal evidence, native
+ * report bytes, links and batches. Saved source and technical review use their production owners,
+ * but the seeded run claims are not proof of Runner/SUT execution or runtime acceptance. No browser,
+ * SUT, model, network socket, tracker or database is started.</p>
  */
 public class AutomationEvidenceIT {
 
@@ -74,6 +76,7 @@ public class AutomationEvidenceIT {
       projectRoot = temp.newFolder("project").toPath();
       DesignFixtures.installCaseReview(projectRoot);
       workspace = DesignFixtures.workspace();
+      installConsumerApiDesign();
       service = new TestFlowService(projectRoot);
       manifests.clear();
       eligibilityByCase.clear();
@@ -156,7 +159,7 @@ public class AutomationEvidenceIT {
       tools.jackson.databind.JsonNode counts = MAPPER.readTree(
          workspace.resolve("reports/test-report.json")).get("counts");
       assertEquals(0, counts.get("steps").asInt());
-      assertEquals(selected.size(), counts.get("assertions").asInt());
+      assertEquals(selected.size() * 3, counts.get("assertions").asInt());
       assertEquals(selected.size(), counts.get("executedUniqueCases").asInt());
       assertTrue(report.contains("report.gap.readiness.not-evaluated"));
       assertFalse(report.contains("not_called_before_execution"));
@@ -498,7 +501,7 @@ public class AutomationEvidenceIT {
       List<Map<String, Object>> list = new ArrayList<>(
          (List<Map<String, Object>>) (List<?>) document.get("manifests"));
       Map<String, Object> second = new LinkedHashMap<>(list.get(0));
-      second.put("assertionIds", List.of(caseId + "-A2"));
+      second.put("assertionIds", List.of(caseId + "-A4"));
       list.add(second);
       document.put("manifests", list);
       workspace.replaceAtomic(
@@ -977,7 +980,7 @@ public class AutomationEvidenceIT {
       String script = "automation/features/" + caseId + ".feature";
       String sourceDigest = Sha256.a(Files.readAllBytes(workspace.resolve(script)));
       writeManifest(caseId, sourceDigest, List.of(caseId + "-main"),
-         List.of(caseId + "-A1", caseId + "-A2"));
+         List.of(caseId + "-A1", caseId + "-A2", caseId + "-A3", caseId + "-A4"));
       TestFlowService.ExportResult result = service.export(FLOW_ID, "reports");
       assertEquals("INCOMPLETE", result.testVerdict());
       assertEquals("待定", reportCases().get(caseId).get("executionResult").asText());
@@ -1247,7 +1250,7 @@ public class AutomationEvidenceIT {
             "automation/features/" + caseId + ".feature",
             io.karatelabs.ext.testflow.repair.RepairContext.REST_API, "formal",
             FailureClassification.AUTOMATION_DEFECT, List.of(caseId + "-main"),
-            List.of(caseId + "-A1"), approved.metadataStrings("requirementCriteria"),
+            consumerAssertions(caseId), approved.metadataStrings("requirementCriteria"),
             AutomationManifest.caseDigest(approved), Sha256.a(before),
             ApprovalFixtures.validPolicy());
       io.karatelabs.ext.testflow.repair.RepairResult repair =
@@ -1255,7 +1258,7 @@ public class AutomationEvidenceIT {
             new io.karatelabs.ext.testflow.repair.RepairRequest("real-attempt", context,
                "red-real-repair", before, after,
                List.of("runs/red-real-repair/testflow-run-evidence.json")));
-      assertTrue(repair.accepted());
+      assertTrue(repair.issues().toString(), repair.accepted());
       String attempt = newestRepairAttempt(caseId);
       Map<String, Object> stored = readObject(workspace.resolve(attempt));
       assertEquals(caseId + "-A1", stored.get("failedAssertionId"));
@@ -2218,26 +2221,33 @@ public class AutomationEvidenceIT {
       String criterionTwo = criteria.size() > 1 ? criteria.get(1) : criterionOne;
       String source = "Feature: pair\n\n"
          + "  @scenario=" + scenarioOne + "\n"
-         + "  @assertion=" + assertionOne + "\n"
+         + "  @assertion=" + assertionOne + " @assertion=" + caseId + "-A3 @assertion=" + caseId + "-A4\n"
          + "  @req=" + criterionOne + "\n"
-         + "  Scenario: first\n    * match 1 == 1\n\n"
+         + "  Scenario: first\n    * url 'https://api.example.test/" + caseId + "'\n"
+         + "    * method get\n    * status 200\n"
+         + "    * match response.code == 0\n    * match response.value == 'ok'\n"
          + "  @scenario=" + scenarioTwo + "\n"
-         + "  @assertion=" + assertionTwo + "\n"
+         + "  @assertion=" + assertionTwo + " @assertion=" + caseId + "-A5 @assertion=" + caseId + "-A6\n"
          + "  @req=" + criterionTwo + "\n"
-         + "  Scenario: second\n    * match 1 == 1\n";
+         + "  Scenario: second\n    * url 'https://api.example.test/" + caseId + "'\n"
+         + "    * method get\n    * status 200\n"
+         + "    * match response.code == 0\n    * match response.value == 'ok'\n";
       byte[] sourceBytes = source.getBytes(StandardCharsets.UTF_8);
       workspace.replaceAtomic(scriptRef, sourceBytes);
       String sourceDigest = Sha256.a(sourceBytes);
       String approvedCaseDigest = AutomationManifest.caseDigest(approved);
       writeManifest(caseId, sourceDigest, List.of(scenarioOne, scenarioTwo),
-         List.of(assertionOne, assertionTwo));
+         List.of(assertionOne, caseId + "-A3", caseId + "-A4", assertionTwo, caseId + "-A5", caseId + "-A6"));
+      installConsumerAuthoringProof(caseId);
       recordEligibility(caseId, "formal-eligible-product-red");
       ArtifactRef metaArtifact = writeRunMeta(runId);
       ArtifactRef nativeArtifact = writeNativeArtifact(runId);
       String url = "https://api.example.test/" + caseId;
       List<RunEvidence.Unit> units = List.of(
-         new RunEvidence.Unit(caseId, scenarioOne, true, true, List.of(assertionOne), "failed"),
-         new RunEvidence.Unit(caseId, scenarioTwo, true, true, List.of(assertionTwo), "failed"));
+         new RunEvidence.Unit(caseId, scenarioOne, true, true,
+            List.of(assertionOne, caseId + "-A3", caseId + "-A4"), "failed"),
+         new RunEvidence.Unit(caseId, scenarioTwo, true, true,
+            List.of(assertionTwo, caseId + "-A5", caseId + "-A6"), "failed"));
       String failedScenario = wrongPair ? scenarioTwo : scenarioOne;
       List<RunEvidence.AssertionOutcome> outcomes = List.of(
          new RunEvidence.AssertionOutcome(assertionOne, caseId, failedScenario,
@@ -2453,15 +2463,36 @@ public class AutomationEvidenceIT {
       CanonicalCase approved = canonicalCaseUnchecked(caseId);
       StringBuilder text = new StringBuilder("Feature: ").append(caseId).append('\n');
       text.append("  @scenario=").append(caseId).append("-main\n");
-      text.append("  @assertion=").append(caseId).append("-A1\n");
+      for (String assertion : consumerAssertions(caseId)) {
+         text.append("  @assertion=").append(assertion).append('\n');
+      }
       for (String criterion : approved.metadataStrings("requirementCriteria")) {
          text.append("  @req=").append(criterion).append('\n');
       }
       text.append("  Scenario: repaired flow\n");
-      text.append("    * method get\n");
       text.append("    * url 'https://api.example.test/").append(caseId).append("'\n");
+      text.append("    * method get\n");
       text.append("    * status 200\n");
+      text.append("    * match response.code == 0\n");
+      text.append("    * match response.value == 'ok'\n");
       return text.toString();
+   }
+
+   private List<String> consumerAssertions(String caseId) {
+      return List.of(caseId + "-A1", caseId + "-A2", caseId + "-A3");
+   }
+
+   private List<RunEvidence.AssertionOutcome> consumerPassedAssertions(String caseId,
+                                                                       String scenario,
+                                                                       List<String> assertions) {
+      List<RunEvidence.AssertionOutcome> outcomes = new ArrayList<>();
+      List<String> expected = List.of("200", "0", "ok");
+      for (int i = 0; i < assertions.size(); i++) {
+         outcomes.add(new RunEvidence.AssertionOutcome(assertions.get(i), caseId, scenario,
+            RunEvidence.KIND_ASSERTION, RunEvidence.STATUS_PASSED, true,
+            expected.get(i), expected.get(i), "", ""));
+      }
+      return outcomes;
    }
 
    private CanonicalCase canonicalCaseUnchecked(String caseId) {
@@ -2490,6 +2521,30 @@ public class AutomationEvidenceIT {
          total += value.asInt();
       }
       return total;
+   }
+
+   /** Define the consumer's REST cases before T, retaining the design's case/coverage identity. */
+   private void installConsumerApiDesign() throws Exception {
+      var document = MAPPER.readTree(workspace.resolve("design/canonical-cases.json"));
+      for (var value : document.get("cases")) {
+         if (!CanonicalCase.FORMAL.equals(value.get("caseSet").asText())) continue;
+         var testCase = (tools.jackson.databind.node.ObjectNode) value;
+         String request = "GET https://api.example.test/" + value.get("caseId").asText();
+         testCase.put("steps", request);
+         testCase.put("expectedResult", "status 200\nbusiness.code 0\nbody.value ok");
+         var metadata = (tools.jackson.databind.node.ObjectNode) value.get("metadata");
+         ((tools.jackson.databind.node.ObjectNode) metadata.get("automation")).put("layer", "api");
+         metadata.put("protocol", "rest");
+         metadata.put("surface", "api");
+         metadata.putArray("assertionPlan").add(request).add("status 200")
+            .add("business.code 0").add("body.value ok");
+      }
+      byte[] canonical = (MAPPER.writeValueAsString(document) + "\n").getBytes(StandardCharsets.UTF_8);
+      workspace.replaceAtomic("design/canonical-cases.json", canonical);
+      io.karatelabs.ext.testflow.design.DesignBinding.create(workspace,
+         DesignFixtures.approvals().requirementsApproval(FLOW_ID), "synthetic-report-consumer",
+         canonical).write(workspace);
+      assertTrue(DesignFixtures.refreshAudit().admissible());
    }
 
    private List<String> approveSelectedFormalCases() throws Exception {
@@ -2534,13 +2589,14 @@ public class AutomationEvidenceIT {
          index++;
          CanonicalCase approved = canonicalCase(caseId);
          String scriptRef = "automation/features/" + caseId + ".feature";
-         byte[] source = ("Feature: " + caseId + "\n").getBytes(StandardCharsets.UTF_8);
+         byte[] source = repairableFeature(caseId).getBytes(StandardCharsets.UTF_8);
          workspace.replaceAtomic(scriptRef, source);
          String sourceDigest = Sha256.a(source);
          String approvedCaseDigest = AutomationManifest.caseDigest(approved);
          String scenario = caseId + "-main";
-         List<String> assertions = List.of(caseId + "-A1");
+         List<String> assertions = consumerAssertions(caseId);
          writeManifest(caseId, sourceDigest, List.of(scenario), assertions);
+         installConsumerAuthoringProof(caseId);
          recordEligibility(caseId, "formal-eligible-green");
          String url = "https://api.example.test/" + caseId;
          String runId = "formal-it-" + index;
@@ -2552,9 +2608,7 @@ public class AutomationEvidenceIT {
             new RunEvidence.TargetEvidence("staging", url, "rest", true, url, "fixture"),
             List.of(new RunEvidence.Unit(caseId, scenario, true, true, assertions, "passed")),
             List.of(new RunEvidence.Unit(caseId, scenario, true, true, assertions, "passed")),
-            List.of(new RunEvidence.AssertionOutcome(assertions.get(0), caseId, scenario,
-               RunEvidence.KIND_ASSERTION, RunEvidence.STATUS_PASSED, true, "ok", "ok", "",
-               "")),
+            consumerPassedAssertions(caseId, scenario, assertions),
             List.of(metaArtifact, nativeArtifact),
             Map.of("channel", "integration-fixture", "browser", "chrome-120",
                "protocol", "rest", "configVersion", "cfg-it", "environment", "staging",
@@ -2621,7 +2675,7 @@ public class AutomationEvidenceIT {
    private Map<String, Object> installFailedRun(String caseId, String runId, String expected,
                                                 String actual, String failedStep,
                                                 boolean navigationReached) throws Exception {
-      return installFailedRunWithSource(caseId, runId, "Feature: " + caseId + "\n", expected,
+      return installFailedRunWithSource(caseId, runId, repairableFeature(caseId), expected,
          actual, failedStep, navigationReached);
    }
 
@@ -2638,7 +2692,8 @@ public class AutomationEvidenceIT {
       String approvedCaseDigest = AutomationManifest.caseDigest(approved);
       String scenario = caseId + "-main";
       String assertion = caseId + "-A1";
-      writeManifest(caseId, sourceDigest, List.of(scenario), List.of(assertion));
+      writeManifest(caseId, sourceDigest, List.of(scenario), consumerAssertions(caseId));
+      installConsumerAuthoringProof(caseId);
       recordEligibility(caseId, "formal-eligible-product-red");
       ArtifactRef metaArtifact = writeRunMeta(runId);
       ArtifactRef nativeArtifact = writeNativeArtifact(runId);
@@ -2694,7 +2749,7 @@ public class AutomationEvidenceIT {
          approvedCaseDigest,
          new RunEvidence.TargetEvidence("staging", url, "rest", navigationReached,
             navigationReached ? url : "", "fixture"),
-         List.of(new RunEvidence.Unit(caseId, scenario, true, true, List.of(assertion),
+         List.of(new RunEvidence.Unit(caseId, scenario, true, true, consumerAssertions(caseId),
             "failed")),
          List.of(new RunEvidence.Unit(caseId, scenario, true, true, List.of(assertion),
             "failed")),
@@ -2738,11 +2793,12 @@ public class AutomationEvidenceIT {
       manifest.put("requirementCriteria", approved.metadataStrings("requirementCriteria"));
       manifest.put("assertionIds", assertions);
       manifest.put("sourceDigest", sourceDigest);
-      manifest.put("automationStatus", AutomationManifest.IMPLEMENTED);
+      manifest.put("automationStatus", AutomationManifest.VERIFIED);
       manifest.put("technicalValidation", AutomationManifest.VERIFIED_GREEN);
-      manifest.put("evidenceRef", "runs/authoring/" + caseId + ".json");
-      manifest.put("authoringRunIds", List.of());
+      manifest.put("evidenceRef", "automation/evidence/" + caseId + "-consumer-authoring.json");
+      manifest.put("authoringRunIds", List.of("consumer-authoring-" + caseId));
       manifest.put("limitations", List.of());
+      manifest.put("runProjection", MAPPER.convertValue(AutomationManifest.RunProjection.empty(), Map.class));
       manifests.put(caseId, manifest);
       Map<String, Object> document = new LinkedHashMap<>();
       document.put("schema",
@@ -2751,6 +2807,42 @@ public class AutomationEvidenceIT {
       workspace.replaceAtomic(io.karatelabs.ext.testflow.execution.ApprovedEvidenceIndex
          .MANIFEST_FILE, (io.karatelabs.common.Json.of(document).toStringPretty() + "\n")
             .getBytes(StandardCharsets.UTF_8));
+   }
+
+   /** Seed the report consumer's modeled authoring claim; this does not execute the saved feature. */
+   private void installConsumerAuthoringProof(String caseId) throws Exception {
+      AutomationManifest manifest = MAPPER.convertValue(manifests.get(caseId), AutomationManifest.class);
+      CanonicalCase approved = canonicalCase(caseId);
+      var source = io.karatelabs.ext.max.apitest.FeatureSource.of(
+         Files.readAllBytes(workspace.resolve(manifest.scriptRef())));
+      var review = new io.karatelabs.ext.testflow.automation.api.ApiTechnicalReviewGate()
+         .review(approved, source);
+      assertTrue(review.issues().toString(), review.passed());
+      workspace.replaceAtomic(review.reviewArtifactPath(), review.artifactBytes());
+      List<RunEvidence.Unit> units = new ArrayList<>();
+      List<RunEvidence.AssertionOutcome> outcomes = new ArrayList<>();
+      int assertionsPerScenario = manifest.assertionIds().size() / manifest.scenarioStableIds().size();
+      for (int i = 0; i < manifest.scenarioStableIds().size(); i++) {
+         String scenario = manifest.scenarioStableIds().get(i);
+         List<String> assertions = manifest.assertionIds().subList(i * assertionsPerScenario,
+            (i + 1) * assertionsPerScenario);
+         units.add(new RunEvidence.Unit(caseId, scenario, true, true, assertions, "passed"));
+         outcomes.addAll(consumerPassedAssertions(caseId, scenario, assertions));
+      }
+      String url = "https://api.example.test/" + caseId;
+      RunEvidence authoring = new RunEvidence(RunEvidence.SCHEMA,
+         manifest.authoringRunIds().getFirst(), RunEvidence.ORIGIN_AUTHORING, "authoring",
+         RunEvidence.STATUS_PASSED, true, false, false, true, false, manifest.sourceDigest(),
+         manifest.approvedCaseDigest(),
+         new RunEvidence.TargetEvidence("staging", url, "rest", true, url, "fixture"),
+         units, units, outcomes, List.of(),
+         Map.of("channel", "integration-fixture", "fixtureKind", "synthetic-report-consumer-input"));
+      workspace.replaceAtomic(manifest.evidenceRef(), RunFixtures.evidenceBytes(authoring));
+      var validation = new io.karatelabs.ext.testflow.execution.TechnicalValidationService()
+         .validateSaved(workspace, approved, manifest, authoring);
+      assertTrue(validation.issues().toString(), validation.formalEligible());
+      assertEquals(manifest.technicalValidation(), validation.status());
+      assertEquals(manifest.automationStatus(), validation.automationStatus());
    }
 
    private ArtifactRef writeRunMeta(String runId) {
@@ -2773,7 +2865,7 @@ public class AutomationEvidenceIT {
    }
 
    private ArtifactRef writeNativeArtifact(String runId) {
-      byte[] bytes = "<!DOCTYPE html><html><body>karate native</body></html>\n"
+      byte[] bytes = "<!DOCTYPE html><html><body>synthetic report-consumer fixture; not a native Runner execution</body></html>\n"
          .getBytes(StandardCharsets.UTF_8);
       String relative = "runs/" + runId + "/karate-summary.html";
       workspace.replaceAtomic(relative, bytes);
@@ -2914,7 +3006,7 @@ public class AutomationEvidenceIT {
                                String failedStep) throws Exception {
       CanonicalCase approved = canonicalCase(caseId);
       String scriptRef = "automation/features/" + caseId + ".feature";
-      byte[] source = ("Feature: " + caseId + "\n").getBytes(StandardCharsets.UTF_8);
+      byte[] source = repairableFeature(caseId).getBytes(StandardCharsets.UTF_8);
       workspace.replaceAtomic(scriptRef, source);
       String sourceDigest = Sha256.a(source);
       String approvedCaseDigest = AutomationManifest.caseDigest(approved);
@@ -2937,7 +3029,8 @@ public class AutomationEvidenceIT {
          List.of(metaArtifact, nativeArtifact, evidenceArtifact), Map.of("formal", true));
       new ExecutionEvidenceLinker().link(workspace, caseId, record, evidence,
          approvedCaseDigest, sourceDigest);
-      writeManifest(caseId, sourceDigest, List.of(scenario), List.of(assertion));
+      writeManifest(caseId, sourceDigest, List.of(scenario), consumerAssertions(caseId));
+      installConsumerAuthoringProof(caseId);
       recordEligibility(caseId, "formal-eligible-product-red");
       AutomationManifest manifest = new AutomationManifest(caseId, approvedCaseDigest,
          scriptRef, List.of(scenario), approved.metadataStrings("requirementCriteria"),
