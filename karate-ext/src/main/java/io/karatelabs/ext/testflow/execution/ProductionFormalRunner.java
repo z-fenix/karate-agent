@@ -151,6 +151,12 @@ final class ProductionFormalRunner {
    private static Completed completeRest(KarateRunGateway gateway, Workspace workspace,
                                          RunRecord record) {
       List<String> issues = new ArrayList<>();
+      if (record.attributes().containsKey(KarateRunGateway.EVIDENCE_PERSISTENCE_FAILURE)) {
+         // Settlement uses the real returned totals, but partial native artifacts cannot be
+         // reconstructed into complete business evidence after finalization failed.
+         return new Completed(RunEvidence.empty(), List.of("evidence.persistence:"
+            + record.attributes().get(KarateRunGateway.EVIDENCE_PERSISTENCE_FAILURE)));
+      }
       RunEvidence evidence;
       try {
          evidence = gateway.readEvidence(record.runId());

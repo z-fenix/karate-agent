@@ -41,6 +41,7 @@ public final class KarateRunGateway implements RunGateway {
    private static final String META_FILE = "meta.json";
    private static final String EVENTS_FILE = "karate-json/karate-events.jsonl";
    static final String PROTOCOL_PERSISTENCE_FAILURE = "protocolEvidencePersistenceFailure";
+   static final String EVIDENCE_PERSISTENCE_FAILURE = "evidencePersistenceFailure";
    /**
     * Exact runner-owned native report names. The production runner writes these beside the run
     * evidence; recording their digests here makes native reports part of the trusted run artifact
@@ -140,11 +141,11 @@ public final class KarateRunGateway implements RunGateway {
       String terminalStatus = total == 0 ? RunEvidence.STATUS_EMPTY
          : (failed > 0 ? RunEvidence.STATUS_FAILED : RunEvidence.STATUS_PASSED);
 
-      RunObservation observation = RunObservation.from(observationAdapter, request, runId,
-         source.digest());
+      RunObservation observation = RunObservation.unsupported();
       Map<String, Object> attributes = new LinkedHashMap<>();
       List<ArtifactRef> artifacts;
       try {
+         observation = RunObservation.from(observationAdapter, request, runId, source.digest());
          if (observationAdapter instanceof ProtocolRunCapture capture) {
             writeAtomic(runsRoot.resolve(runId).resolve("testflow-native-protocol.json"), MAPPER.writeValueAsBytes(capture.proof(runId)));
          }
@@ -163,11 +164,15 @@ public final class KarateRunGateway implements RunGateway {
          writeAtomic(runsRoot.resolve(runId).resolve(EVIDENCE_FILE), evidenceBytes(evidence));
          artifacts = artifacts(runId);
       } catch (RuntimeException e) {
-         if (!(observationAdapter instanceof ProtocolRunCapture) || total == 0) throw e;
-         // Native Runner has already returned real terminal totals. Return that record so the
-         // formal owner settles its reservation before completion discloses this auxiliary failure.
-         // No incomplete inventory may become native proof or trigger an implicit retry.
-         attributes.put(PROTOCOL_PERSISTENCE_FAILURE, message(e));
+         if (total == 0) throw e;
+         // The actual native Runner has already returned terminal totals. Observation and
+         // native persistence are fallible too, for REST as well as protocols. Return the real
+         // terminal identity/totals so the formal owner settles before completion discloses the
+         // gap. An incomplete inventory is neither business proof nor permission to retry.
+         attributes.put(EVIDENCE_PERSISTENCE_FAILURE, message(e));
+         if (observationAdapter instanceof ProtocolRunCapture) {
+            attributes.put(PROTOCOL_PERSISTENCE_FAILURE, message(e));
+         }
          artifacts = List.of();
          observation = RunObservation.unsupported();
       }

@@ -154,6 +154,89 @@ public class FailureInjectionMatrixIT {
       }
    }
 
+   @Test public void changedOriginalMarkdownOrImageRejectsCurrentRTBeforeAnyStage() throws Exception {
+      originalReceiptDrift("changed", "requirements.md");
+   }
+
+   @Test public void changedRequiredImageRejectsCurrentRTBeforeAnyStage() throws Exception {
+      originalReceiptDrift("changed", "prototype.png");
+   }
+
+   @Test public void deletedOriginalMarkdownOrImageRejectsCurrentRTBeforeAnyStage() throws Exception {
+      originalReceiptDrift("deleted", "requirements.md");
+   }
+
+   @Test public void deletedRequiredImageRejectsCurrentRTBeforeAnyStage() throws Exception {
+      originalReceiptDrift("deleted", "prototype.png");
+   }
+
+   @Test public void aliasedOriginalMarkdownOrImageRejectsCurrentRTBeforeAnyStage() throws Exception {
+      originalReceiptDrift("symlink", "requirements.md");
+   }
+
+   @Test public void aliasedRequiredImageRejectsCurrentRTBeforeAnyStage() throws Exception {
+      originalReceiptDrift("symlink", "prototype.png");
+   }
+
+   @Test public void oversizedOriginalMarkdownOrImageRejectsCurrentRTBeforeAnyStage() throws Exception {
+      originalReceiptDrift("oversized", "requirements.md");
+   }
+
+   @Test public void oversizedRequiredImageRejectsCurrentRTBeforeAnyStage() throws Exception {
+      originalReceiptDrift("oversized", "prototype.png");
+   }
+
+   private void originalReceiptDrift(String fault, String name) throws Exception {
+         String row = "original-" + fault + "-" + name.replace('.', '-');
+         try (FlowProbe flow = AcceptanceSupport.approvedApi(row, "API-RED")) {
+            // Real intake, image delivery, R, design/audit and T; no live work yet.
+            assertTrue(flow.service.status(FlowProbe.FLOW_ID).requirementsApprovalCurrent());
+            assertTrue(flow.service.status(FlowProbe.FLOW_ID).casesApprovalCurrent());
+            var approvals = AcceptanceSupport.inventory(flow.workspace().resolve("approvals"));
+            var sourceReceipts = AcceptanceSupport.inventory(flow.workspace().resolve("source"));
+            int modelRequests = flow.model.receipts().size();
+            assertEquals(0, flow.sut.requests().size());
+            var original = flow.project.resolve("docs/" + name);
+            byte[] bytes = Files.readAllBytes(original);
+            switch (fault) {
+               case "changed" -> {
+                  byte[] changed = bytes.clone();
+                  changed[changed.length - 1] ^= 1;
+                  Files.write(original, changed); // same size; only original bytes drift
+               }
+               case "deleted" -> Files.delete(original);
+               case "symlink" -> {
+                  var exactCopy = flow.retained.resolve("owned-original-" + name);
+                  Files.write(exactCopy, bytes);
+                  Files.delete(original);
+                  Files.createSymbolicLink(original, exactCopy);
+               }
+               case "oversized" -> {
+                  long maximum = name.endsWith(".png") ? ArtifactLimits.DEFAULT_MAX_IMAGE_BYTES
+                     : ArtifactLimits.DEFAULT_MAX_STAGE_OUTPUT_BYTES;
+                  try (var channel = java.nio.channels.FileChannel.open(original,
+                     java.nio.file.StandardOpenOption.WRITE)) {
+                     channel.position(maximum);
+                     channel.write(java.nio.ByteBuffer.wrap(new byte[] { 0 }));
+                  }
+               }
+               default -> throw new AssertionError(fault);
+            }
+            assertEquals("APPROVAL_REQUIRED", flow.call("resume", FlowProbe.FLOW_ID).get("code"));
+            assertEquals(TestFlowState.CLARIFYING, flow.state());
+            assertFalse(flow.service.status(FlowProbe.FLOW_ID).requirementsApprovalCurrent());
+            assertFalse(flow.service.status(FlowProbe.FLOW_ID).casesApprovalCurrent());
+            assertEquals("no new model/stage work under stale R/T", modelRequests, flow.model.receipts().size());
+            assertEquals("no SUT/browser work under stale R/T", 0, flow.sut.requests().size());
+            assertEquals(approvals, AcceptanceSupport.inventory(flow.workspace().resolve("approvals")));
+            assertEquals(sourceReceipts, AcceptanceSupport.inventory(flow.workspace().resolve("source")));
+            assertFalse(Files.exists(flow.workspace().resolve("automation/manifest.json")));
+            assertNoBug(flow);
+            AcceptanceSupport.summary(flow, row, "original-receipt-gate", List.of(
+               "only original " + name + " " + fault + "; immutable approvals/source metadata unchanged; no stage or live work"));
+         }
+   }
+
    @Test public void changedApprovedRequirementReturnsToRInsteadOfWeakeningTheRedOracle() throws Exception {
       semanticsDrift(true);
    }

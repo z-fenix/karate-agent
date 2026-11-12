@@ -88,6 +88,7 @@ public final class ApprovalDigest {
       requireManifest(sourceManifest, SourceManifest.SCHEMA, workspace, SOURCE_PATH);
       Map<String, Object> evidenceManifest = parseObject(evidenceBytes, EVIDENCE_PATH);
       requireManifest(evidenceManifest, EvidenceManifest.SCHEMA, workspace, EVIDENCE_PATH);
+      verifyOriginalReceipts(workspace, sourceManifest, evidenceManifest);
 
       ClarificationReport report;
       try {
@@ -201,6 +202,60 @@ public final class ApprovalDigest {
          mutable.remove("generated_at");
       }
       return clarification;
+   }
+
+   /**
+    * Manifests are receipts, not immutable copies of the original inputs. Verify their required
+    * project-root originals before granting current R/T authority. This does not change digest
+    * bytes, promote new evidence, watch execution sidecars, or fetch excluded/unavailable images.
+    */
+   private static void verifyOriginalReceipts(Workspace workspace,
+                                              Map<String, Object> sourceManifest,
+                                              Map<String, Object> evidenceManifest) {
+      List<Map<String, Object>> documents = maps(sourceManifest.get("documents"),
+         SOURCE_PATH + ".documents");
+      List<Map<String, Object>> images = maps(evidenceManifest.get("evidence"),
+         EVIDENCE_PATH + ".evidence");
+      if (documents.size() + (long) images.size() > ArtifactLimits.DEFAULT_MAX_FILES
+         || images.size() > ArtifactLimits.DEFAULT_MAX_ATTACHMENTS) {
+         throw new IllegalStateException("current original evidence exceeds intake file limits");
+      }
+      for (Map<String, Object> document : documents) {
+         verifyOriginalReceipt(workspace, document, "path",
+            ArtifactLimits.DEFAULT_MAX_STAGE_OUTPUT_BYTES);
+      }
+      for (Map<String, Object> image : images) {
+         if (READABLE_STATES.contains(image.get("state"))) {
+            verifyOriginalReceipt(workspace, image, "resolvedPath",
+               ArtifactLimits.DEFAULT_MAX_IMAGE_BYTES);
+         }
+      }
+   }
+
+   private static void verifyOriginalReceipt(Workspace workspace, Map<String, Object> receipt,
+                                              String pathKey, long maximum) {
+      String path = requiredString(receipt, pathKey, "original evidence receipt");
+      try {
+         if (Path.of(path).isAbsolute()) {
+            throw new IllegalArgumentException("original receipt path must be project-relative");
+         }
+         String digest = requiredString(receipt, "sha256", "original evidence receipt");
+         Object rawSize = receipt.get("size");
+         if (!digest.matches("[0-9a-f]{64}")
+            || !(rawSize instanceof Number size)
+            || !(rawSize instanceof Byte || rawSize instanceof Short
+               || rawSize instanceof Integer || rawSize instanceof Long)
+            || size.longValue() < 0 || size.longValue() > maximum) {
+            throw new IllegalArgumentException("original receipt requires valid SHA256 and bounded integer size");
+         }
+         byte[] bytes = ArtifactIO.read(workspace.projectRoot(), Path.of(path), maximum);
+         if (bytes.length != size.longValue() || !Sha256.a(bytes).equals(digest)) {
+            throw new IllegalArgumentException("original SHA256/size no longer matches its intake receipt");
+         }
+      } catch (RuntimeException invalid) {
+         throw new IllegalStateException("current original evidence is invalid: " + path
+            + "; re-intake/review required: " + invalid.getMessage(), invalid);
+      }
    }
 
    private static List<Map<String, Object>> evidenceDisposition(Workspace workspace,

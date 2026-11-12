@@ -52,6 +52,11 @@ final class RunnerFormalObservationAdapter implements RunObservation.Adapter, io
       } else if (event instanceof io.karatelabs.core.HttpRunEvent e) {
          if (e.scenarioRuntime().getFeatureRuntime().getSuite() != nativeSuite) invalid = true;
          if (e.getType() == io.karatelabs.core.RunEventType.HTTP_ENTER) {
+            // HTTP_ENTER precedes the actual client invocation. Enforce this on every ordinary
+            // TestFlow REST request (including saved source and authoring validation), rather
+            // than trusting a template or inspecting a redirected response after the hop.
+            // configure() immediately applies the setting to this scenario's native client.
+            e.scenarioRuntime().configure("followRedirects", false);
             attempts++;
             attemptedRuntime = e.scenarioRuntime(); attemptedUrl = e.request().getUrlAndPath();
             attemptedMethod = e.request().getMethod(); stepLine = e.getCurrentStep().getLine();

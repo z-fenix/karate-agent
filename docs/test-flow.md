@@ -55,6 +55,8 @@ java -jar "$JAR" test-flow resume "$FLOW" --root "$ROOT" \
   --provider '<authorized-provider>' --model '<authorized-model>'
 ```
 
+The illustrated `resume` is **one durable state dispatch**, not a background worker and not a pump-to-terminal. Immediately after R it may only hand off to `DESIGNING`; design has not run yet. Inspect `status`, then repeat `resume` to perform design/audit until the case-review/T gate. Do not auto-confirm questions, revisions or either approval.
+
 Where applicable add `--accept-risk Qnnn,...` for the actual P1/P2 risks and `--accept-exclusion ID,...` for actual exclusions/evidence gaps. These are explicit decisions, not blanket suppression. R requires admissible clarification and non-L0 design evidence. Requirements lint, `can_generate_test_cases`, confirmed answers, `@status=approved`, a Git commit or a model saying “approved” are **not R**.
 
 Approvals are immutable SHA-256-bound snapshots with external actor, origin and time. The trusted external control action is recorded; it is not a claim of enterprise identity authentication. Changed requirements/evidence interpretation/accepted risks invalidate R and T and return the flow to the relevant gate.
@@ -133,6 +135,30 @@ java -jar "$JAR" test-flow status "$FLOW" --root "$ROOT"
 ```
 
 After T, the coordinator can author, verify the **final saved bytes**, perform the full eligible dry-run, execute independently, diagnose, attempt only supported bounded repairs and publish local reports without a third routine human gate. It cannot bypass a stale R/T, invent missing automation or expand the approved scope.
+
+Both CLI `resume` and JS `TestFlow.resume(flowId)` perform **one durable dispatch per call**. The first call after T may only return `AUTHORING`, before any authoring work. Nothing continues in the background after that command exits. Repeat `resume` and inspect `status`; a successful dispatch/exit code is neither workflow completion nor business PASS.
+
+A controller may drive **only the already approved post-T scope** unattended. The following is pseudocode over the shipped operations/`status` fields, not a new CLI flag, worker or runtime dependency. Choose an explicit dispatch/time budget appropriate to the approved work; do not restart the loop automatically when a bound is reached.
+
+```text
+require status(FLOW).requirementsApprovalCurrent and status(FLOW).casesApprovalCurrent
+set maximumDispatches = 20 and an operator-chosen wall-clock deadline
+repeat at most maximumDispatches, while before that deadline:
+    before = status(FLOW)
+    stop and hand back to the operator if:
+        state is COMPLETED, FAILED or BLOCKED
+        state is INTAKING, CLARIFYING, AWAITING_CASE_REVIEW or CASE_REVISING
+        an approval-current flag is false, or pendingInput is nonempty
+    perform one resume(FLOW) using the already authorized stage/provider setup
+    stop on any command error / APPROVAL_REQUIRED response; do not retry blindly
+    after = status(FLOW)
+    stop if after.version <= before.version (no durable progress)
+    stop if after.state == before.state (inspect rather than spin within a stage)
+    inspect blockers; if they require input or prohibit the next dispatch, stop
+on budget/deadline exhaustion: stop, retain status/blockers and request operator inspection
+```
+
+`AWAITING_REQUIREMENTS_APPROVAL` with current R and `AWAITING_CASE_APPROVAL` with current T are handoff states: one explicit resume can advance them. Without those approvals they are hard human stops. For the pre-T design/audit segment, use the same bounded repeated-resume/status discipline manually after R, stopping at review/T; **never put `approve`, `resolve --action CONFIRM` or `revise` in an unattended driver**. Resuming a completed flow does not rerun the product tests. Read the separate business verdict and evidence gaps after lifecycle completion.
 
 - `verified-green`: the exact saved source ran green with required executed assertions. This is **technical verification**, not business PASS.
 - `validated-product-red`: a technically supported approved business assertion failed during authoring. It permits an independent formal confirmation; it is not green verification, business FAIL or a Bug by itself.

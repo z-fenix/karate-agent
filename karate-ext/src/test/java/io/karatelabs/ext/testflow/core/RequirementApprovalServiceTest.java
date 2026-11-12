@@ -219,6 +219,27 @@ public class RequirementApprovalServiceTest {
    }
 
    @Test
+   public void malformedRequiredOriginalReceiptCannotProduceAnApprovalDigest() throws Exception {
+      for (boolean image : List.of(false, true)) {
+         for (String field : List.of(image ? "resolvedPath" : "path", "sha256", "size")) {
+            ApprovalFixtures.validR();
+            String relative = image ? "source/evidence-manifest.json" : "source/source-manifest.json";
+            Map<String, Object> manifest = ApprovalFixtures.readJson(relative);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> row = (Map<String, Object>)
+               ((List<?>) manifest.get(image ? "evidence" : "documents")).getFirst();
+            row.remove(field);
+            ApprovalFixtures.writeJson(relative, manifest);
+            IllegalStateException rejected = assertThrows(IllegalStateException.class,
+               () -> approvals.currentRequirementsDigest(ApprovalFixtures.FLOW_ID));
+            assertTrue(rejected.getMessage(), rejected.getMessage().contains("original evidence"));
+            assertEquals("malformed receipts must not create approval snapshots", 0,
+               ApprovalFixtures.approvalFileCount());
+         }
+      }
+   }
+
+   @Test
    public void unresolvedEvidenceGapBlocksRUntilExplicitlyExcluded() throws Exception {
       ApprovalFixtures.validR();
       Map<String, Object> evidence = ApprovalFixtures.readJson("source/evidence-manifest.json");

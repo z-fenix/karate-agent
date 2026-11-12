@@ -93,6 +93,68 @@ public class FormalChannelObservationTest {
    }
 
    @Test
+   public void restAuthoringRedirectCannotContactHostOutsideT() throws Exception {
+      redirectCannotEscapeApproval(false);
+   }
+
+   @Test
+   public void savedRestFormalRedirectCannotContactHostOutsideT() throws Exception {
+      redirectCannotEscapeApproval(true);
+   }
+
+   private void redirectCannotEscapeApproval(boolean formal) throws Exception {
+      AtomicInteger approvedRequests = new AtomicInteger();
+      AtomicInteger outsideRequests = new AtomicInteger();
+      HttpServer outside = server(outsideRequests, greenBody());
+      HttpServer approved = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+      approved.createContext("/api/users/USR-001", exchange -> {
+         approvedRequests.incrementAndGet();
+         exchange.getResponseHeaders().add("Location", "http://localhost:"
+            + outside.getAddress().getPort() + "/api/users/USR-001");
+         exchange.sendResponseHeaders(302, -1);
+         exchange.close();
+      });
+      outside.start();
+      approved.start();
+      Path project = retainedProject(formal ? "redirect-formal" : "redirect-authoring");
+      try {
+         RestSetup setup = installRest(project, target(approved), loopbackPolicy(), false);
+         // Previously saved ordinary source, with no redirect safeguard in the template.
+         RunEvidence evidence;
+         if (formal) {
+            FormalRunBatch batch = execute(project, setup.workspace(), setup.manifest());
+            assertEquals(1, batch.executed());
+            evidence = batch.runs().getFirst().evidence();
+         } else {
+            evidence = RepairExecutionBridge.authoringValidation(setup.workspace(),
+               setup.testCase(), setup.manifest(), loopbackPolicy(), "cfg-1", Map.of());
+         }
+         Files.writeString(project.resolve("redirect-proof.json"), Json.stringifyStrict(Map.of(
+            "formal", formal, "approvedRequests", approvedRequests.get(),
+            "outsideRequests", outsideRequests.get(), "runId", evidence.runId(),
+            "terminalStatus", evidence.terminalStatus(), "sourceDigest", setup.manifest().sourceDigest())));
+         assertEquals(1, approvedRequests.get());
+         assertEquals("no redirected request may leave immutable T host scope", 0, outsideRequests.get());
+         assertEquals("an actual 302 must not become the approved 200/PASS",
+            RunEvidence.STATUS_FAILED, evidence.terminalStatus());
+         assertTrue(evidence.assertions().stream().anyMatch(assertion ->
+            "200".equals(assertion.expected()) && "302".equals(assertion.actual())));
+      } finally {
+         approved.stop(0);
+         outside.stop(0);
+         Files.writeString(project.resolve("listeners-stopped"), "both owned listeners stopped\n");
+      }
+   }
+
+   private static Path retainedProject(String name) throws IOException {
+      Path project = Path.of("target/test-flow-final-review-round1", name,
+         "run-" + java.util.UUID.randomUUID()).toAbsolutePath();
+      Files.createDirectories(project);
+      System.out.println("ROUND1_OWNED_PROJECT=" + project);
+      return project;
+   }
+
+   @Test
    public void restOutsideApprovedHostPolicyReceivesZeroRequests() throws Exception {
       AtomicInteger requests = new AtomicInteger();
       HttpServer server = server(requests, greenBody());
@@ -649,6 +711,158 @@ public class FormalChannelObservationTest {
          assertTrue(expected.getMessage().contains("policy.write.unauthorized"));
       }
       assertEquals(0, opens.get());
+   }
+
+   @Test
+   public void nativeTerminalRecordSurvivesPostSuiteObservationException() throws Exception {
+      AtomicInteger requests = new AtomicInteger();
+      HttpServer server = server(requests, greenBody());
+      server.start();
+      Path project = retainedProject("native-observation-fault");
+      try {
+         Path source = project.resolve("saved.feature");
+         Files.writeString(source, "Feature: native terminal observation failure\n"
+            + "Scenario: real REST\n* url '" + target(server) + "'\n* method get\n* status 200\n");
+         KarateRunGateway gateway = new KarateRunGateway(project, (request, runId, digest) -> {
+            // Only observation fails, after the actual Runner returns; no totals are supplied.
+            throw new IllegalStateException("owned post-suite observation fault");
+         });
+         RunRecord record = gateway.suite(SuiteRequest.builder().paths(source.toString())
+            .origin(SuiteRequest.ORIGIN_FORMAL).mode(SuiteRequest.MODE_FORMAL).formal(true)
+            .sourceDigest(io.karatelabs.ext.common.Sha256.a(Files.readAllBytes(source))).build());
+         assertEquals(1, requests.get());
+         assertTrue(record.settled());
+         assertEquals(RunEvidence.STATUS_PASSED, record.terminalStatus());
+         assertEquals(1, record.passed());
+         assertTrue(record.attributes().toString(), record.attributes().values().stream()
+            .anyMatch(value -> String.valueOf(value).contains("owned post-suite observation fault")));
+         assertTrue(record.artifacts().isEmpty());
+         Files.writeString(project.resolve("settled-record.json"),
+            tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(record));
+      } finally {
+         server.stop(0);
+         Files.writeString(project.resolve("listeners-stopped"), "owned observation-fault listener stopped\n");
+      }
+   }
+
+   @Test
+   public void terminalNativeRestGreenConsumesRedKeyDespiteNativeSidecarFailure() throws Exception {
+      terminalNativeRestPersistenceFailure(true);
+   }
+
+   @Test
+   public void terminalNativeRestRedConsumesRedKeyDespiteNativeSidecarFailure() throws Exception {
+      terminalNativeRestPersistenceFailure(false);
+   }
+
+   private void terminalNativeRestPersistenceFailure(boolean formalGreen) throws Exception {
+      Path project = retainedProject(formalGreen ? "native-persistence-green" : "native-persistence-red");
+      AtomicInteger requests = new AtomicInteger();
+      var obstruction = new java.util.concurrent.atomic.AtomicReference<Path>();
+      HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+      server.createContext("/api/users/USR-001", exchange -> {
+         int count = requests.incrementAndGet();
+         if (count == 2) {
+            // The native run directory already exists. The SUT fixture obstructs only its new
+            // TestFlow sidecar; the native Runner itself still writes real terminal reports.
+            try (var paths = Files.list(project.resolve("runs"))) {
+               var active = paths.filter(path -> Files.isRegularFile(path.resolve("meta.json")))
+                  .filter(path -> "running".equals(readJsonUnchecked(path.resolve("meta.json")).get("status")))
+                  .toList();
+               if (active.size() != 1) throw new IOException("expected one owned active native run: " + active);
+               Path conflict = active.getFirst().resolve("testflow-run-evidence.json");
+               Files.createDirectory(conflict);
+               obstruction.set(conflict);
+            }
+         }
+         byte[] body = (count == 1 || !formalGreen ? FAILING_BODY : greenBody())
+            .getBytes(StandardCharsets.UTF_8);
+         exchange.getResponseHeaders().add("Content-Type", "application/json");
+         exchange.sendResponseHeaders(200, body.length);
+         exchange.getResponseBody().write(body);
+         exchange.close();
+      });
+      server.start();
+      try {
+         CanonicalCase testCase = restCaseFor(target(server));
+         ApiFixtures.Fixture fixture = ApiFixtures.installAuthoringWorkspace(project, testCase, loopbackPolicy());
+         Workspace workspace = fixture.workspace();
+         String source = ApiFixtures.approvedFeature().text()
+            .replace("@req=REQ-001/criterion-1 @req=REQ-001/criterion-2", "@req=REQ-001/criterion-1")
+            .replace("    * method get\n    * url '/api/users/USR-001'\n",
+               "    * url '" + target(server) + "'\n    * method get\n");
+         AutomationManifest manifest = installSource(workspace, testCase, source);
+         new ApiTechnicalReviewGate().review(testCase, FeatureSource.of(source)).persist(workspace);
+         RunEvidence authoring = RepairExecutionBridge.authoringValidation(workspace, testCase,
+            manifest, loopbackPolicy(), "cfg-1", Map.of());
+         assertEquals(1, requests.get());
+         assertEquals(RunEvidence.STATUS_FAILED, authoring.terminalStatus());
+         TechnicalValidation validation = new TechnicalValidationService()
+            .validateSaved(workspace, testCase, manifest, authoring);
+         assertEquals(validation.issues().toString(), AutomationManifest.VALIDATED_PRODUCT_RED, validation.status());
+         RunFixtures.writeEvidence(workspace, manifest.evidenceRef(), authoring);
+         manifest = new AutomationManifest(manifest.caseId(), manifest.approvedCaseDigest(), manifest.scriptRef(),
+            manifest.scenarioStableIds(), manifest.requirementCriteria(), manifest.assertionIds(), manifest.sourceDigest(),
+            manifest.automationStatus(), validation.status(), manifest.evidenceRef(), List.of(authoring.runId()),
+            manifest.limitations(), manifest.runProjection());
+         ExecutionRequest request = ExecutionRequest.builder().workspace(workspace)
+            .manifests(List.of(manifest)).configVersion("cfg-1").build();
+         FormalExecutionService execution = FormalExecutionService.at(project);
+         org.junit.Assert.assertThrows(SecurityException.class,
+            () -> execution.executeOnce(request, "native-sidecar-fault"));
+         // Strict executeOnce recovery refuses missing native proof, including on its first
+         // reconciliation. Inspect only the actual persisted batch, not reconstructed evidence.
+         var operation = (Map<?, ?>) ((Map<?, ?>) new FlowStore(workspace).load().data()
+            .get("formalOperations")).get("native-sidecar-fault");
+         Map<String, Object> first = readJson(workspace.resolve("execution/formal/batches/"
+            + operation.get("batchId") + ".json"));
+         assertEquals(2, requests.get());
+         assertTrue("the real filesystem fault must have been installed", obstruction.get() != null);
+         Path nativeRun = obstruction.get().getParent();
+         var summary = readJson(nativeRun.resolve("meta.json"));
+         assertEquals(1, ((Number) summary.get("total")).intValue());
+         assertEquals(formalGreen ? 0 : 1, ((Number) summary.get("failed")).intValue());
+         Files.writeString(project.resolve("native-terminal-proof.json"), Json.stringifyStrict(Map.of(
+            "nativeRunId", nativeRun.getFileName().toString(), "requests", requests.get(),
+            "authoringRunId", authoring.runId(), "nativeSummary", summary,
+            "sourceDigest", manifest.sourceDigest(), "firstBatch", first)));
+         assertTrue("native terminal totals must consume the exact key before sidecar persistence",
+            new ConfirmationLedger(workspace).consumed(FormalEligibilityKey.of(manifest)));
+         var runs = (List<?>) first.get("runs");
+         assertEquals(1, runs.size());
+         var run = (Map<?, ?>) runs.getFirst();
+         assertEquals(nativeRun.getFileName().toString(), run.get("runId"));
+         assertEquals(formalGreen ? RunEvidence.STATUS_PASSED : RunEvidence.STATUS_FAILED, run.get("terminalStatus"));
+         assertEquals(1, ((Map<?, ?>) run.get("record")).get("total"));
+         assertEquals("consumed", run.get("confirmationState"));
+         assertEquals(true, first.get("incomplete"));
+         assertEquals(false, run.get("observed"));
+         assertTrue(first.toString(), String.valueOf(first.get("issues")).contains("evidence.persistence"));
+         // Remove only the owned empty obstruction, not the missing sidecar: no proof is invented.
+         Files.delete(obstruction.get());
+         byte[] ledger = Files.readAllBytes(workspace.resolve(ConfirmationLedger.LEDGER));
+         org.junit.Assert.assertThrows(SecurityException.class,
+            () -> execution.executeOnce(request, "native-sidecar-fault"));
+         FormalRunBatch later = execution.executeOnce(request, "different-formal-operation");
+         assertTrue(later.incomplete());
+         assertTrue(later.issues().toString(), later.issues().stream().anyMatch(issue -> issue.contains("confirmation.consumed")));
+         assertEquals("same-ID recovery and a different formal operation must not replay", 2, requests.get());
+         org.junit.Assert.assertArrayEquals(ledger, Files.readAllBytes(workspace.resolve(ConfirmationLedger.LEDGER)));
+         Files.writeString(project.resolve("no-replay-proof.json"), Json.stringifyStrict(Map.of(
+            "requests", requests.get(), "sameOperation", "SecurityException: missing original native receipt; replay refused", "differentOperation", batchProof(later))));
+      } finally {
+         server.stop(0);
+         Files.writeString(project.resolve("listeners-stopped"), "owned native REST listener stopped\n");
+      }
+   }
+
+   private static Object batchProof(FormalRunBatch batch) {
+      return Json.parseStrict(tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(batch));
+   }
+
+   private static Map<String, Object> readJsonUnchecked(Path path) {
+      try { return readJson(path); }
+      catch (Exception e) { throw new IllegalStateException(e); }
    }
 
    @Test
