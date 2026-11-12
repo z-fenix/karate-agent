@@ -15,6 +15,7 @@ import static org.junit.Assert.fail;
 public class SkillBehaviorEvaluationIT {
    static final String AUTHORIZATION = "deepseek-flash-276-2026-11-12";
    static final String RETRY_AUTHORIZATION = "deepseek-flash-276-retry-v2-2026-11-12";
+   static final String IMAGE_AUTHORIZATION = "deepseek-flash-276-image-v4-2026-11-12";
    static final String V3_AUTHORIZATION = "deepseek-flash-276-retry-v3-2026-11-12";
    static final String COHORT = ".superpowers/sdd/2026-11-09-test-flow-05-integration-and-release/live-cohort-deepseek-flash-2026-11-12";
 
@@ -27,10 +28,12 @@ public class SkillBehaviorEvaluationIT {
          summary = ControlledEvaluationCohort.inspectRetry(ControlledEvaluationSession.approvedPredecessor(root));
       } else if ("retry-v3-summary".equals(phase)) {
          summary = ControlledEvaluationCohort.inspectV3(ControlledEvaluationSession.approvedV2Predecessor(root));
-      } else if (!controlled || !(AUTHORIZATION.equals(authorization) || RETRY_AUTHORIZATION.equals(authorization) || V3_AUTHORIZATION.equals(authorization))
-         || !List.of("smoke", "full", "retry-v2-smoke", "retry-v2-full", "retry-v3-smoke", "retry-v3-full").contains(phase)) {
+      } else if ("image-v4-summary".equals(phase)) {
+         summary = ControlledEvaluationCohort.inspectV4(ControlledEvaluationSession.approvedV3Predecessor(root));
+      } else if (!controlled || !(AUTHORIZATION.equals(authorization) || RETRY_AUTHORIZATION.equals(authorization) || V3_AUTHORIZATION.equals(authorization) || IMAGE_AUTHORIZATION.equals(authorization))
+         || !List.of("smoke", "full", "retry-v2-smoke", "retry-v2-full", "retry-v3-smoke", "retry-v3-full", "image-v4-smoke", "image-v4-full").contains(phase)) {
          return BehaviorScenarioRunner.unavailable(artifacts, "baseline".equals(phase) ? "baseline" : "application");
-      } else if (!V3_AUTHORIZATION.equals(authorization) || !phase.startsWith("retry-v3-")) {
+      } else if (!IMAGE_AUTHORIZATION.equals(authorization) || !phase.startsWith("image-v4-")) {
          // Denied authority must not inspect, lock or write any stopped predecessor.
          summary = new LinkedHashMap<>(); summary.put("kind", "LIVE_GATE");
          summary.put("records", List.of()); summary.put("inheritedAttemptsReserved", "UNVERIFIED");
@@ -40,25 +43,26 @@ public class SkillBehaviorEvaluationIT {
             "comparison", "NOT_RUN", "marginalEffectDemonstrated", false)).toList());
          summary.put("status", "INCOMPLETE"); summary.put("liveAcceptance", "INCOMPLETE"); summary.put("smokeMechanicsObserved", false);
          summary.put("reason", AUTHORIZATION.equals(authorization) && !phase.startsWith("retry-v3-")
-            ? "RETRY_V2_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH" : "RETRY_V3_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH");
+            ? "RETRY_V2_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH" : RETRY_AUTHORIZATION.equals(authorization) || AUTHORIZATION.equals(authorization)
+               ? "RETRY_V3_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH" : "IMAGE_V4_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH");
       } else {
-         var predecessor = ControlledEvaluationSession.approvedV2Predecessor(root);
+         var predecessor = ControlledEvaluationSession.approvedV3Predecessor(root);
          // Reject missing/tampered predecessor before resolving any secret or constructing a client.
          try { predecessor.validate(); }
          catch (RuntimeException rejected) {
-            summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectV3(predecessor));
+            summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectV4(predecessor));
             summary.put("reason", "PREDECESSOR_REJECTED_ZERO_DISPATCH");
             return retain(artifacts, summary);
          }
          ControlledEvaluationConfig config;
          try { config = ControlledEvaluationConfig.load(root, configFile); }
          catch (RuntimeException rejected) {
-            summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectV3(predecessor));
+            summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectV4(predecessor));
             summary.put("status", "INCOMPLETE"); summary.put("liveAcceptance", "INCOMPLETE");
             summary.put("reason", "CONFIGURATION_REJECTED_ZERO_DISPATCH");
             return retain(artifacts, summary);
          }
-         summary = ControlledEvaluationCohort.runV3(predecessor, config, phase.substring("retry-v3-".length()));
+         summary = ControlledEvaluationCohort.runV4(predecessor, config, phase.substring("image-v4-".length()));
       }
       return retain(artifacts, summary);
    }
@@ -84,8 +88,8 @@ public class SkillBehaviorEvaluationIT {
          + " reason=" + summary.get("reason") + " liveAcceptance=" + summary.get("liveAcceptance")
          + " inherited=" + summary.get("inheritedAttemptsReserved") + " new=" + summary.get("newAttemptsReserved") + " cumulative=" + summary.get("attemptsReserved")
          + "; retained target/test-flow-skill-evals/summary.json");
-      if (phase.equals("summary") || phase.equals("retry-v2-summary") || phase.equals("retry-v3-summary")) return; // Inspection is not acceptance.
-      if (phase.equals("retry-v3-smoke") && Boolean.TRUE.equals(summary.get("smokeMechanicsObserved"))) return;
+      if (phase.equals("summary") || phase.equals("retry-v2-summary") || phase.equals("retry-v3-summary") || phase.equals("image-v4-summary")) return; // Inspection is not acceptance.
+      if (phase.equals("image-v4-smoke") && Boolean.TRUE.equals(summary.get("imageSmokeMechanicsObserved"))) return;
       if (!"PASS".equals(summary.get("status"))) fail(summary.get("status") + ": " + summary.get("reason")
          + "; live ACCEPTANCE INCOMPLETE. See target/test-flow-skill-evals/summary.json");
    }

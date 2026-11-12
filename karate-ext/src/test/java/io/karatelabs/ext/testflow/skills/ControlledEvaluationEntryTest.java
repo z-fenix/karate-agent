@@ -9,11 +9,22 @@ import static org.junit.Assert.*;
 public class ControlledEvaluationEntryTest {
    @Rule public TemporaryFolder temp = new TemporaryFolder();
 
-   @Test public void retryV3ExplicitScopeValidatesFullPredecessorsBeforeConfigAndLegacyV2CannotActivateIt() throws Exception {
+   @Test public void imageV4ScopeAuthenticatesAllPredecessorsBeforeAnyConfiguration() throws Exception {
+      var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "INVALID CONFIG MUST NOT LOAD");
+      var denied = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, SkillBehaviorEvaluationIT.IMAGE_AUTHORIZATION, "image-v4-smoke", "fixture.env");
+      assertEquals("INCOMPLETE", denied.get("status")); assertEquals("PREDECESSOR_REJECTED_ZERO_DISPATCH", denied.get("reason"));
+      var summary = SkillBehaviorEvaluationIT.requestedEvaluation(root, false, "", "image-v4-summary", "fixture.env");
+      assertEquals("IMAGE_V4_LINEAGE_LOCKED_MISSING_OR_INCONSISTENT", summary.get("reason"));
+      assertEquals("UNKNOWN", summary.get("attemptsReserved"));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-image-v4")));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-image-v4.claim")));
+   }
+
+   @Test public void retiredV3ScopeAndOldSummariesCannotLoadConfiguration() throws Exception {
       var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "DO NOT LOAD");
       String authorization = "deepseek-flash-276-retry-v3-2026-11-12";
       var result = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, authorization, "retry-v3-smoke", "fixture.env");
-      assertEquals("INCOMPLETE", result.get("status")); assertEquals("PREDECESSOR_REJECTED_ZERO_DISPATCH", result.get("reason"));
+      assertEquals("INCOMPLETE", result.get("status")); assertEquals("IMAGE_V4_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH", result.get("reason"));
       var summary = SkillBehaviorEvaluationIT.requestedEvaluation(root, false, "", "retry-v3-summary", "fixture.env");
       assertEquals("INCOMPLETE", summary.get("status")); assertEquals("RETRY_V3_LINEAGE_LOCKED_MISSING_OR_INCONSISTENT", summary.get("reason"));
       for (String phase : new String[]{"retry-v2-smoke", "retry-v2-full", "retry-v3-smoke", "retry-v3-full"}) {
@@ -27,9 +38,9 @@ public class ControlledEvaluationEntryTest {
    }
 
    @Test public void retiredAndMismatchedScopesNeverTouchPopulatedStoppedPredecessor() throws Exception {
-      for (String authorization : new String[]{SkillBehaviorEvaluationIT.RETRY_AUTHORIZATION, SkillBehaviorEvaluationIT.AUTHORIZATION, SkillBehaviorEvaluationIT.V3_AUTHORIZATION}) {
-         for (String phase : new String[]{"retry-v2-smoke", "retry-v2-full", "smoke", "full", "retry-v3-smoke", "retry-v3-full"}) {
-            if (authorization.equals(SkillBehaviorEvaluationIT.V3_AUTHORIZATION) && phase.startsWith("retry-v3-")) continue;
+      for (String authorization : new String[]{SkillBehaviorEvaluationIT.RETRY_AUTHORIZATION, SkillBehaviorEvaluationIT.AUTHORIZATION, SkillBehaviorEvaluationIT.V3_AUTHORIZATION, SkillBehaviorEvaluationIT.IMAGE_AUTHORIZATION}) {
+         for (String phase : new String[]{"retry-v2-smoke", "retry-v2-full", "smoke", "full", "retry-v3-smoke", "retry-v3-full", "image-v4-smoke", "image-v4-full"}) {
+            if (authorization.equals(SkillBehaviorEvaluationIT.IMAGE_AUTHORIZATION) && phase.startsWith("image-v4-")) continue;
             var root = temp.newFolder().toPath();
             var synthetic = ControlledEvaluationSessionTest.predecessor(root, ControlledEvaluationConfig.loopback(12345).identity());
             var original = root.resolve(SkillBehaviorEvaluationIT.COHORT); Files.createDirectories(original.getParent()); Files.move(synthetic.root(), original);
@@ -43,13 +54,14 @@ public class ControlledEvaluationEntryTest {
             String scope = authorization + "/" + phase;
             assertEquals(scope, "INCOMPLETE", result.get("status")); assertEquals("INCOMPLETE", result.get("liveAcceptance"));
             assertEquals(authorization.equals(SkillBehaviorEvaluationIT.AUTHORIZATION) && !phase.startsWith("retry-v3-")
-               ? "RETRY_V2_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH" : "RETRY_V3_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH", result.get("reason"));
+               ? "RETRY_V2_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH" : authorization.equals(SkillBehaviorEvaluationIT.AUTHORIZATION) || authorization.equals(SkillBehaviorEvaluationIT.RETRY_AUTHORIZATION)
+                  ? "RETRY_V3_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH" : "IMAGE_V4_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH", result.get("reason"));
             assertFalse(scope + ": denial must not create or acquire an old lock", Files.exists(original.resolve("cohort.lock")));
             try (var paths = Files.walk(original)) {
                assertEquals(before.keySet(), paths.filter(Files::isRegularFile).map(original::relativize).map(Object::toString).collect(java.util.stream.Collectors.toSet()));
             }
             for (var file : before.entrySet()) assertArrayEquals(scope + "/" + file.getKey(), file.getValue(), Files.readAllBytes(original.resolve(file.getKey())));
-            for (String suffix : new String[]{"-retry-v2", "-retry-v2.claim", "-retry-v3", "-retry-v3.claim"}) assertFalse(scope, Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + suffix)));
+            for (String suffix : new String[]{"-retry-v2", "-retry-v2.claim", "-retry-v3", "-retry-v3.claim", "-image-v4", "-image-v4.claim"}) assertFalse(scope, Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + suffix)));
             assertEquals("INVALID SYNTHETIC CONFIG; MUST NOT LOAD", Files.readString(root.resolve("fixture.env")));
             assertEquals("UNVERIFIED", result.get("inheritedAttemptsReserved")); assertEquals("UNKNOWN", result.get("newAttemptsReserved"));
             assertEquals("UNKNOWN", result.get("attemptsReserved")); assertEquals("UNKNOWN", result.get("remainingRequests"));

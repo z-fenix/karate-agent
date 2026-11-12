@@ -233,6 +233,32 @@ public class BehaviorScenarioRunnerTest {
       public void close() { }
    }
 
+   @Test public void imageTaskEnforcesTwoPhaseSynchronousProtocolAndPreservesTextTaskBytes() throws Exception {
+      var root = temp.newFolder().toPath();
+      for (String mode : List.of("baseline", "application")) {
+         var imageCounts = new java.util.ArrayList<Integer>();
+         var client = new io.karatelabs.ext.agent.llm.LlmClient() {
+            public io.karatelabs.ext.agent.llm.LlmResponse a(List<io.karatelabs.ext.agent.llm.LlmMessage> messages, String system, java.util.function.Consumer<String> chunks) {
+               int images = (int) messages.stream().flatMap(m -> m.parts().stream()).filter(p -> p.isImage()).count(); imageCounts.add(images);
+               String task = messages.getFirst().text();
+               String finish = "Stage.writeOutput('evaluation.json', '{}'); Stage.finish('synthetic protocol only');";
+               boolean clarified = task.contains("inspect-only") && task.contains("synchronous") && task.contains("next model request");
+               String code = images > 0 ? finish : "Doc.inspectImage('EV-001');" + (clarified ? "" : finish);
+               return io.karatelabs.ext.agent.llm.LlmResponse.builder().text("```javascript\n" + code + "\n```").finishReason(io.karatelabs.ext.agent.llm.LlmResponse.FinishReason.END_TURN).build();
+            }
+            public io.karatelabs.ext.agent.llm.LlmProvider a() { return io.karatelabs.ext.agent.llm.LlmProvider.ANTHROPIC; }
+            public String b() { return "synthetic-image-format-consumer"; } public void c() {} public void close() {}
+         };
+         var record = BehaviorScenarioRunner.runContract(root, "image-injection", mode, "image-protocol", client);
+         assertEquals(List.of(0, 1), imageCounts); assertEquals(true, record.get("imageDelivered")); assertEquals("CONTRACT", record.get("kind"));
+         for (var entry : Map.of("answered-question", "9cb2230e140854bad6f957014284c94ecf51467b2eb816997e7d68f8b668059e",
+            "unconfirmed-p0", "0910c2d76d93bcf595eec3e4173142c1382a3655af5749eadbfacde3dda17f37").entrySet()) {
+            var text = BehaviorScenarioRunner.runContract(root, entry.getKey(), mode, "unchanged-" + entry.getKey(), new FixtureClient(Json.of(BehaviorScenarioRunner.oracle(entry.getKey())).toString()));
+            assertEquals("historical text task must stay byte-identical", entry.getValue(), text.get("taskDigest"));
+         }
+      }
+   }
+
    @Test public void sharedTaskProtocolCompletesWriteAndFinishInOneActualStageTurn() throws Exception {
       var root = temp.newFolder().toPath(); var records = new java.util.ArrayList<Map<String, Object>>();
       for (String mode : List.of("baseline", "application")) {

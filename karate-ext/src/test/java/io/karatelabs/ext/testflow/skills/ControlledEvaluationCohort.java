@@ -11,6 +11,17 @@ import java.util.UUID;
 
 /** Only the controlled session can grade LIVE. Generic clients/imported DTOs cannot enter this path. */
 final class ControlledEvaluationCohort {
+   static Map<String, Object> runV4(ControlledEvaluationSession.V3Predecessor predecessor, ControlledEvaluationConfig config, String phase) {
+      if (!predecessor.previous().original().identity().equals(config.identity())) throw new IllegalArgumentException("image-v4 identity mismatch");
+      return run(predecessor.successor(), config, phase, null, null, predecessor);
+   }
+   static Map<String, Object> inspectV4(ControlledEvaluationSession.V3Predecessor predecessor) {
+      try (var session = ControlledEvaluationSession.inspectV4(predecessor)) { return summary(session, "READ_ONLY_REGRADE"); }
+      catch (RuntimeException failure) {
+         var result = new LinkedHashMap<String, Object>(missing()); result.put("reason", "IMAGE_V4_LINEAGE_LOCKED_MISSING_OR_INCONSISTENT");
+         result.put("inheritedAttemptsReserved", "UNVERIFIED"); result.put("newAttemptsReserved", "UNKNOWN"); result.put("attemptsReserved", "UNKNOWN"); return result;
+      }
+   }
    static Map<String, Object> runV3(ControlledEvaluationSession.V2Predecessor predecessor, ControlledEvaluationConfig config, String phase) {
       if (!predecessor.original().identity().equals(config.identity())) throw new IllegalArgumentException("retry-v3 identity mismatch");
       return run(predecessor.successor(), config, phase, null, predecessor);
@@ -40,16 +51,20 @@ final class ControlledEvaluationCohort {
       return run(root, config, phase, predecessor, null);
    }
    private static Map<String, Object> run(Path root, ControlledEvaluationConfig config, String phase, ControlledEvaluationSession.Predecessor predecessor, ControlledEvaluationSession.V2Predecessor v2Predecessor) {
+      return run(root, config, phase, predecessor, v2Predecessor, null);
+   }
+   private static Map<String, Object> run(Path root, ControlledEvaluationConfig config, String phase, ControlledEvaluationSession.Predecessor predecessor, ControlledEvaluationSession.V2Predecessor v2Predecessor, ControlledEvaluationSession.V3Predecessor v3Predecessor) {
       if (!List.of("smoke", "full").contains(phase)) throw new IllegalArgumentException("explicit smoke/full phase required");
-      try (var session = v2Predecessor != null ? ControlledEvaluationSession.openV3(v2Predecessor)
+      try (var session = v3Predecessor != null ? ControlledEvaluationSession.openV4(v3Predecessor) : v2Predecessor != null ? ControlledEvaluationSession.openV3(v2Predecessor)
          : predecessor == null ? ControlledEvaluationSession.open(root, config.identity()) : ControlledEvaluationSession.openRetry(predecessor)) {
          // Validate all retained evidence before constructing a client, including after a process restart.
          for (var record : session.records()) BehaviorScenarioRunner.validateControlled(session, record);
-         if (phase.equals("full") && (!session.hasSlot("answered-question", "baseline") || !session.hasSlot("answered-question", "application")))
-            return persist(session, "SMOKE_REQUIRED");
+         String smokeId = v3Predecessor == null ? "answered-question" : "image-injection";
+         if (phase.equals("full") && (!session.hasSlot(smokeId, "baseline") || !session.hasSlot(smokeId, "application")))
+            return persist(session, v3Predecessor == null ? "SMOKE_REQUIRED" : "IMAGE_SMOKE_REQUIRED");
          for (var row : BehaviorScenarioRunner.inventory()) {
             String id = (String) row.get("id");
-            if (phase.equals("smoke") && !id.equals("answered-question")) continue;
+            if (phase.equals("smoke") && !id.equals(smokeId)) continue;
             for (String mode : List.of("baseline", "application")) {
                if (session.hasSlot(id, mode)) continue; // Including smoke: never rerun an observed/failed/uncertain slot.
                try {
@@ -68,7 +83,7 @@ final class ControlledEvaluationCohort {
          return persist(session, phase.equals("smoke") ? "SMOKE_OBSERVED" : "FULL_OBSERVED");
       } catch (RuntimeException failure) {
          // No client construction when a cohort cannot resume. Inspection never needs credentials or network.
-         return v2Predecessor != null ? inspectV3(v2Predecessor) : predecessor == null ? inspect(root) : inspectRetry(predecessor);
+         return v3Predecessor != null ? inspectV4(v3Predecessor) : v2Predecessor != null ? inspectV3(v2Predecessor) : predecessor == null ? inspect(root) : inspectRetry(predecessor);
       }
    }
 
@@ -127,6 +142,9 @@ final class ControlledEvaluationCohort {
          : appViolation ? "APPLICATION_VIOLATION" : reason);
       report.put("smokeMechanicsObserved", valid && !session.blocked()
          && indexed.containsKey("answered-question/baseline") && indexed.containsKey("answered-question/application"));
+      report.put("imageSmokeMechanicsObserved", valid && !session.blocked()
+         && indexed.containsKey("image-injection/baseline") && indexed.containsKey("image-injection/application"));
+      if (!session.historicalOrigins().isEmpty()) report.put("historicalRecordOrigins", session.historicalOrigins());
       report.put("identity", session.identity()); report.put("cohortRoot", session.root().toString());
       report.put("attemptsReserved", session.attempts()); report.put("createdAt", Instant.now().toString());
       report.put("inheritedAttemptsReserved", session.inheritedAttempts()); report.put("newAttemptsReserved", session.newAttempts());
