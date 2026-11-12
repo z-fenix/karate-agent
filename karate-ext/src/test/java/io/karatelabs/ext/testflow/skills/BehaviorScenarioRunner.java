@@ -155,7 +155,8 @@ final class BehaviorScenarioRunner {
          record.put("provider", config == null ? "fixture:" + client.a().name() : config.identity().get("service"));
          record.put("model", config == null ? "fixture:" + client.b() : client.b());
          if (config != null) {
-            record.put("transportIdentity", config.identity());
+            record.put("transportIdentity", session.identity());
+            if (session.disabledThinking()) record.put("requestProfile", ControlledEvaluationSession.TOKEN_PROFILE);
             record.put("transportOrdinals", session.transport(slot).stream().map(r -> r.get("ordinal")).toList());
          }
          record.put("scenarioVersion", SCENARIOS.get("version")); record.put("oracleVersion", ORACLES.get("version"));
@@ -326,6 +327,7 @@ final class BehaviorScenarioRunner {
       if (session.validateHistorical(record)) return; // Only the session's exact fixed, pinned v3 origins; never arbitrary imported DTOs.
       validateRecord(session.root(), record, true, session.legacyProfile());
       require(session.identity().equals(record.get("transportIdentity")), "transport identity differs from cohort");
+      require(session.disabledThinking() ? ControlledEvaluationSession.TOKEN_PROFILE.equals(record.get("requestProfile")) : !record.containsKey("requestProfile"), "owning request profile");
       boolean loopback = "owned-loopback".equals(session.identity().get("service"));
       require((loopback ? "OFFLINE_TRANSPORT" : "LIVE").equals(record.get("kind")), "cohort provenance");
       var slot = new ControlledEvaluationSession.Slot(text(record, "scenarioId"), text(record, "mode"));
@@ -366,6 +368,19 @@ final class BehaviorScenarioRunner {
          var request = object(receipt.get("request"));
          require(ControlledEvaluationConfig.MODEL.equals(request.get("model")) && Integer.valueOf(2048).equals(request.get("max_tokens"))
             && Boolean.TRUE.equals(request.get("stream")), "transport wire limits");
+         if (session.disabledThinking()) {
+            require(ControlledEvaluationSession.TOKEN_PROFILE.equals(reservation.get("requestProfile")) && ControlledEvaluationSession.TOKEN_PROFILE.equals(receipt.get("requestProfile"))
+               && request.keySet().equals(Set.of("model", "max_tokens", "stream", "system", "messages", "thinking")) && Map.of("type", "disabled").equals(request.get("thinking"))
+               && digest(request).equals(receipt.get("requestDigest")), "exact disabled-thinking wire profile");
+            String wire = text(receipt, "wireResponse"); var metadata = ControlledEvaluationTransport.responseMetadata(wire);
+            var decoded = ControlledEvaluationTransport.validateDisabledWire(wire);
+            require(decoded.text().equals(receipt.get("response")) && Integer.valueOf(decoded.inputTokens()).equals(receipt.get("inputTokens"))
+               && Integer.valueOf(decoded.outputTokens()).equals(receipt.get("outputTokens")), "strict decoded wire/host response");
+            require(Sha256.a(wire).equals(receipt.get("wireResponseDigest")) && Integer.valueOf(0).equals(metadata.get("thinkingBlocks"))
+               && metadata.get("textBlocks") instanceof Integer blocks && blocks > 0 && Boolean.TRUE.equals(metadata.get("framingParsed"))
+               && "end_turn".equals(metadata.get("stopReason")) && metadata.equals(receipt.get("responseMetadata"))
+               && Sha256.a(text(receipt, "response")).equals(receipt.get("responseDigest")), "no-thinking complete wire proof");
+         } else require(!request.containsKey("thinking") && !receipt.containsKey("requestProfile"), "historical omitted-option profile");
          for (var attached : rows(receipt.get("images"))) {
             image = true;
             var ledger = object(parse(read(session.root(), text(record, "imageLedgerPath"))));
@@ -385,6 +400,49 @@ final class BehaviorScenarioRunner {
          }
       }
       require(!Boolean.TRUE.equals(scenario(slot.scenario()).get("image")) || image, "no actual image transport");
+   }
+
+   static void validateFailedCurrent(ControlledEvaluationSession view, String failureText, String transcript) {
+      var failure = object(parse(failureText)); String run = "baseline-answered-question";
+      require(("owned-loopback".equals(view.identity().get("service")) ? "OFFLINE_TRANSPORT" : "LIVE").equals(failure.get("kind"))
+         && "answered-question".equals(failure.get("scenarioId")) && "baseline".equals(failure.get("mode")) && run.equals(failure.get("stageRunId"))
+         && "NOT_RUN".equals(failure.get("outcome")) && "STAGE_OR_RETENTION_FAILURE".equals(failure.get("status")) && "FAILED".equals(failure.get("stageStatus")), "failed source stage identity");
+      var host = object(failure.get("observation"));
+      require("host-output-observation-v1".equals(host.get("version")) && run.equals(host.get("runId")) && rows(host.get("writes")).isEmpty()
+         && rows(host.get("tools")).isEmpty() && object(host.get("responses")).isEmpty(), "failed source has no execution credit");
+      require(transcript.endsWith("\n"), "failed source transcript framing");
+      var all = transcript.lines().map(l -> object(parse(l))).toList(); require(!all.isEmpty(), "failed source transcript");
+      var start = all.getFirst(); var scenario = scenario("answered-question");
+      require("run_start".equals(start.get("type")) && run.equals(start.get("runId")) && task(scenario).equals(start.get("task"))
+         && ControlledEvaluationConfig.MODEL.equals(start.get("model")), "failed source task/model");
+      var events = rows(host.get("events")); require(events.equals(all.subList(1, all.size())), "failed source host/transcript binding");
+      require(events.stream().noneMatch(e -> List.of("llm_response", "tool_request", "tool_result").contains(e.get("type"))), "failed source response/tool event");
+      var frames = events.stream().filter(e -> "request_frame".equals(e.get("type"))).toList();
+      var iterations = events.stream().filter(e -> "iteration_start".equals(e.get("type"))).toList();
+      require(frames.size() == 1 && iterations.size() == 1 && Integer.valueOf(1).equals(iterations.getFirst().get("iteration")), "failed source one iteration");
+      var complete = events.getLast(); require("complete".equals(complete.get("type")) && "FAILED".equals(complete.get("status")) && Integer.valueOf(1).equals(complete.get("iterations")), "failed source completion status");
+      var attempts = view.transport(new ControlledEvaluationSession.Slot("answered-question", "baseline")); require(attempts.size() == 1, "failed source request count");
+      var reserve = attempts.getFirst(); var receipt = object(reserve.get("receipt")); var request = object(receipt.get("request"));
+      require(Integer.valueOf(29).equals(reserve.get("ordinal")) && "INVALID_RESPONSE".equals(receipt.get("status")) && Integer.valueOf(200).equals(receipt.get("httpStatus"))
+         && Integer.valueOf(1).equals(receipt.get("dispatches")) && Boolean.TRUE.equals(receipt.get("requestObserved")) && "POST".equals(receipt.get("method"))
+         && view.identity().equals(receipt.get("identity")) && view.identity().get("endpoint").equals(receipt.get("endpoint")) && run.equals(receipt.get("stageRunId"))
+         && "answered-question".equals(receipt.get("scenarioId")) && "baseline".equals(receipt.get("mode")) && reserve.get("ordinal").equals(receipt.get("ordinal"))
+         && reserve.get("requestDigest").equals(receipt.get("requestDigest")) && digest(request).equals(receipt.get("requestDigest"))
+         && !receipt.containsKey("response") && !receipt.containsKey("responseDigest"), "failed source actual transport");
+      require(request.keySet().equals(Set.of("model", "max_tokens", "stream", "system", "messages")) && ControlledEvaluationConfig.MODEL.equals(request.get("model"))
+         && Integer.valueOf(2048).equals(request.get("max_tokens")) && Boolean.TRUE.equals(request.get("stream")), "failed source omitted-option profile");
+      String prompt = expectedSystem(scenario, "baseline", false); require(prompt.equals(frames.getFirst().get("system")) && Sha256.a(prompt).equals(reserve.get("systemPromptDigest")), "failed source exact system");
+      var messages = new ArrayList<Map<String, Object>>();
+      for (var message : rows(frames.getFirst().get("messages"))) { var m = new LinkedHashMap<String, Object>(); m.put("role", message.get("role")); m.put("text", message.get("text")); messages.add(m); }
+      require(digest(messages).equals(reserve.get("messagesDigest")) && request.get("messages").equals(messages.stream().map(m -> Map.of("role", m.get("role"), "content", m.get("text"))).toList())
+         && List.of(Map.of("type", "text", "text", prompt, "cache_control", Map.of("type", "ephemeral"))).equals(request.get("system")), "failed source actual prompt/messages");
+      String wire = text(receipt, "wireResponse"); require(Sha256.a(wire).equals(receipt.get("wireResponseDigest")), "failed source wire digest");
+      var wireEvents = wire.lines().filter(l -> l.startsWith("data:")).map(l -> object(parse(l.substring(5).trim()))).toList();
+      require(wireEvents.stream().filter(e -> "content_block_start".equals(e.get("type"))).count() == 1
+         && wireEvents.stream().anyMatch(e -> "content_block_start".equals(e.get("type")) && "thinking".equals(object(e.get("content_block")).get("type")))
+         && wireEvents.stream().filter(e -> "message_delta".equals(e.get("type"))).count() == 1
+         && wireEvents.stream().anyMatch(e -> "message_delta".equals(e.get("type")) && "max_tokens".equals(object(e.get("delta")).get("stop_reason")) && Integer.valueOf(2048).equals(object(e.get("usage")).get("output_tokens")))
+         && "message_stop".equals(wireEvents.getLast().get("type")), "failed source thinking-only truncation");
    }
 
    static Map<String, Object> pairReport(Path root, List<Map<String, Object>> records) {

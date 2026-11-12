@@ -46,7 +46,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
    ControlledEvaluationTransport(ControlledEvaluationSession session, ControlledEvaluationSession.Slot slot,
                                  ControlledEvaluationConfig config, long timeout) {
       super(config.endpoint().toString(), ControlledEvaluationConfig.MODEL, config.secret(), 2048, -1, List.of());
-      if (timeout <= 0 || timeout > 60000 || !config.identity().equals(session.identity()))
+      if (timeout <= 0 || timeout > 60000 || !identity(config, session).equals(session.identity()))
          throw new IllegalArgumentException("invalid controlled transport scope");
       this.session = session; this.slot = slot; this.config = config;
       deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
@@ -72,6 +72,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
    @Override public LlmResponse a(List<LlmMessage> messages, String system, Consumer<String> chunks) {
       if (cancelled || System.nanoTime() >= deadline) throw new IllegalStateException("controlled slot deadline/cancellation");
       Map<String, Object> body = b(messages, system); // Existing Anthropic serialization, including image bytes.
+      if (session.disabledThinking()) body.put("thinking", Map.of("type", "disabled"));
       String request = Json.of(body).toString();
       // Leave room for retained escaped wire and metadata within the unchanged 2MiB receipt ceiling.
       if (Json.of(Map.of("request", body)).toStringPretty().getBytes(StandardCharsets.UTF_8).length > 512 * 1024
@@ -85,7 +86,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
       var wire = new Wire();
       Map<String, Object> receipt = new LinkedHashMap<>();
       receipt.put("ordinal", ordinal); receipt.put("scenarioId", slot.scenario()); receipt.put("mode", slot.mode());
-      receipt.put("stageRunId", slot.runId()); receipt.put("identity", config.identity()); receipt.put("requestDigest", Sha256.a(request));
+      receipt.put("stageRunId", slot.runId()); receipt.put("identity", session.identity()); receipt.put("requestDigest", Sha256.a(request));
       receipt.put("request", BehaviorScenarioRunner.parse(config.redactor().apply(request)));
       List<Map<String, Object>> images = new ArrayList<>();
       for (var message : messages) for (var part : message.parts()) if (part.isImage()) {
@@ -93,6 +94,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          images.add(Map.of("mediaType", part.mediaType(), "sha256", Sha256.a(bytes), "size", bytes.length));
       }
       receipt.put("images", images);
+      if (session.disabledThinking()) receipt.put("requestProfile", ControlledEvaluationSession.TOKEN_PROFILE);
       String status = "TRANSPORT_FAILURE";
       LlmResponse response = null;
       try {
@@ -107,7 +109,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          if (wire.code != 200) { status = "HTTP_ERROR"; throw new IllegalStateException(); }
          status = "INVALID_RESPONSE";
          if (!wire.sse) throw new IllegalStateException();
-         response = decode(wire.validText());
+         response = decode(wire.validText(), session.disabledThinking());
          receipt.put("responseDigest", Sha256.a(response.text()));
          receipt.put("inputTokens", response.inputTokens()); receipt.put("outputTokens", response.outputTokens());
          receipt.put("cacheReadTokens", response.cacheReadTokens()); receipt.put("cacheCreationTokens", response.cacheCreationTokens());
@@ -131,7 +133,9 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          receipt.put("status", status); receipt.put("httpStatus", wire.code);
          receipt.put("wireBytes", wire.size()); receipt.put("wireBytesReceived", wire.received());
          receipt.put("wireLimitBytes", 512 * 1024); receipt.put("wireBytesDigest", wire.digest());
-         String raw = wire.text(); receipt.put("wireResponseDigest", Sha256.a(raw));
+         String raw = wire.text();
+         if (session.disabledThinking()) receipt.put("responseMetadata", responseMetadata(raw));
+         receipt.put("wireResponseDigest", Sha256.a(raw));
          receipt.put("wireResponse", config.redactor().apply(raw));
          session.settle(slot, ordinal, receipt);
       }
@@ -139,7 +143,39 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          + " (reserved body bytes=" + requestBytes + ", observed entity bytes=" + observedBytes + ")");
       return response;
    }
-   private LlmResponse decode(String source) {
+   private static Map<String, Object> identity(ControlledEvaluationConfig config, ControlledEvaluationSession session) {
+      var expected = new LinkedHashMap<>(config.identity());
+      if (session.disabledThinking()) expected.put("requestProfile", ControlledEvaluationSession.TOKEN_PROFILE);
+      return expected;
+   }
+   /** Non-content counts survive rejection; malformed/absent framing never implies compatibility. */
+   static Map<String, Object> responseMetadata(String source) {
+      var result = new LinkedHashMap<String, Object>(); int thinking = 0, text = 0, events = 0;
+      try {
+         for (String line : source.lines().toList()) if (line.startsWith("data:")) {
+            if (++events > 8192) throw new IllegalStateException();
+            var event = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(line.substring(5).trim()));
+            if ("content_block_start".equals(event.get("type"))) {
+               Object type = BehaviorScenarioRunner.object(event.get("content_block")).get("type");
+               if ("thinking".equals(type)) thinking++; if ("text".equals(type)) text++;
+            }
+            if ("message_delta".equals(event.get("type"))) {
+               Object reason = BehaviorScenarioRunner.object(event.get("delta")).get("stop_reason");
+               result.put("stopReason", List.of("end_turn", "max_tokens", "refusal", "tool_use").contains(reason) ? reason : "UNSUPPORTED");
+               Object usage = BehaviorScenarioRunner.object(event.get("usage")).get("output_tokens");
+               if (usage instanceof Integer n && n >= 0 && n <= 2048) result.put("outputTokens", n);
+            }
+         }
+         result.put("framingParsed", events > 0);
+      } catch (RuntimeException malformed) { result.put("framingParsed", false); }
+      result.put("thinkingBlocks", thinking); result.put("textBlocks", text); return Map.copyOf(result);
+   }
+   private LlmResponse decode(String source, boolean disabledThinking) {
+      return decode(source, disabledThinking, (event, text, builder) -> a(event, text, builder, null));
+   }
+   static LlmResponse validateDisabledWire(String source) { return decode(source, true, null); }
+   @FunctionalInterface private interface EventDecoder { void accept(Map<String, Object> event, StringBuilder text, LlmResponse.Builder builder); }
+   private static LlmResponse decode(String source, boolean disabledThinking, EventDecoder decoder) {
       StringBuilder text = new StringBuilder(); var builder = LlmResponse.builder().model(ControlledEvaluationConfig.MODEL);
       boolean started = false, delta = false, stopped = false;
       int nextIndex = 0, activeIndex = -1, events = 0, thinkingChars = 0, signatureChars = 0;
@@ -176,6 +212,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
                      throw new IllegalStateException("unsupported text block");
                   sawText = true; text.append(initial);
                } else if ("thinking".equals(activeType)) {
+                  if (disabledThinking) throw new IllegalStateException("disabled-thinking profile rejected thinking block");
                   if (sawText || !block.keySet().equals(java.util.Set.of("type", "thinking", "signature"))
                      || !(block.get("thinking") instanceof String thought) || !(block.get("signature") instanceof String signature))
                      throw new IllegalStateException("unsupported thinking block");
@@ -224,8 +261,18 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
             default -> throw new IllegalStateException();
          }
          // Never send thinking/signature metadata through an executable-text decoder.
-         if (!List.of("content_block_start", "content_block_delta", "content_block_stop").contains(type) || "text".equals(activeType))
-            a(event, text, builder, null);
+         if (!List.of("content_block_start", "content_block_delta", "content_block_stop").contains(type) || "text".equals(activeType)) {
+            if (decoder != null) decoder.accept(event, text, builder);
+            else { // Constructor/client-free owning-proof replay; the same strict state machine above remains authoritative.
+               if ("content_block_delta".equals(type)) text.append(BehaviorScenarioRunner.object(event.get("delta")).get("text"));
+               else if ("message_start".equals(type)) {
+                  var usage = BehaviorScenarioRunner.object(BehaviorScenarioRunner.object(event.get("message")).get("usage"));
+                  builder.inputTokens((Integer) usage.get("input_tokens")).cacheReadTokens((Integer) usage.getOrDefault("cache_read_input_tokens", 0))
+                     .cacheCreationTokens((Integer) usage.getOrDefault("cache_creation_input_tokens", 0));
+               } else if ("message_delta".equals(type)) builder.outputTokens((Integer) BehaviorScenarioRunner.object(event.get("usage")).get("output_tokens"))
+                  .rawFinishReason("end_turn").finishReason(LlmResponse.FinishReason.END_TURN);
+            }
+         }
          if (text.length() > 32768 || thinkingChars > 32768 || signatureChars > 8192) throw new IllegalStateException("content character bound");
       }
       if (!stopped || text.isEmpty() || text.toString().isBlank()) throw new IllegalStateException();

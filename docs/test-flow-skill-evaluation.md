@@ -2,71 +2,62 @@
 
 ## Status and authority
 
-The controller authenticated **28/276 actual spent requests**. Original12 records/six legacy pairs (9PASS/3VIOLATION), the two v5 image VIOLATION records and all uncertain/failed receipts remain immutable. Format-v6's separately measured current image pair is **PASS/PASS**, with real PNG/ledger/host/write/finish and the unchanged exact oracle; this is repaired-version evidence, not same-prompt v5 improvement or resource-only causality. Current-version required coverage is **1/46**, with45 pairs still unobserved. Original ordinal1 final usage/charge is UNKNOWN; candidate-count's ordinal20 max_tokens failure remains historical. V6 is exhausted and must not reopen.
+The controller authenticated **29/276 actual spent requests**. All sixteen completed source records remain immutable: fourteen legacy grades plus the two format-v6 image PASS observations under unspecified thinking configuration. Current-v7's ordinal29 failed with HTTP200, thinking-only output usage2048, max_tokens termination, no decoded response or executable tools/write/finish, own completed0. Its source journal has HEADER/BEGIN/RESERVE/SETTLE and no STOP: a failed SETTLE already blocks the session. Current-v7 is permanently retired. Historical current-task coverage1/46 does not become same-configuration credit for a changed profile. Original ordinal1 final usage/charge remains UNKNOWN.
 
-Under the user's delegated final-product goal, the controller expressly selected one separate **current-v7 remaining-cohort operation**, pending independent Spec+Quality review. It inherits28, carries only the authenticated compatible v6 image pair and collects the other45 scenarios/both modes once (90 new slots) in stable inventory order/baseline then application. First new ordinal29, operation maximum248/global276;248 is an upper bound, not a target or retry authority. Cross-lineage caps and max_tokens2048 remain unchanged. **Current-v7 actual collection is NOT_RUN; current LIVE/product acceptance is INCOMPLETE.** This task changes no prompt, resource, scenario, oracle, production schema, transport or image lifecycle: the current contract stays **format-v6**. Old14 grades receive no current coverage credit.
+Under the user's delegated goal, the controller selected **token-v8**, a fail-closed compatibility hypothesis test, pending controller preflight and independent SpecPASS AND QualityPASS. The sole added request option is top-level `"thinking":{"type":"disabled"}`. This shape is documented in a local Anthropic reference, **not verified DeepSeek documentation/support**. Deployed acceptance/honoring and token-v8 actual collection are **NOT_RUN/UNVERIFIED**. Implementers may run owned-loopback tests only, never load actual credentials or dispatch paid calls.
 
-Default behavior is unchanged: neither `TEST_FLOW_SKILL_EVAL=true`, ordinary baseline/application modes, filling `.env`, a supplied `LlmClient`, nor imported artifacts activate live transport. Without the dedicated flags below the gate makes no client, credential, discovery or network call, writes `EVALUATION_UNAVAILABLE` with all 46 pairs `NOT_RUN`, and fails JUnit (not an assumption skip).
+The exact new request profile is **anthropic-thinking-disabled-v8**; decision format remains **format-v6**. The fixed endpoint/model/max_tokens2048/stream/sampling omission/deadline/system/task/resources/oracles remain unchanged. No production serializer, SDK, env variables, skills, schemas or oracle hints change. Explicit disabled-thinking configuration is a new experimental condition: **no old record/image carry**, new gate initially0/46. All16 old grades/origins remain separately authenticated historical evidence.
 
-Existing behavior ITs and packaged-resource checks remain useful offline contracts, not live baselines. This gate does not reinterpret their skips, resource assertions, or fixture values as behavioral evidence. No paid agent-generated fixtures are used.
+Default behavior remains network-free. Ordinary baseline/application modes, `TEST_FLOW_SKILL_EVAL=true` alone, a supplied generic client or imported records cannot grant paid transport. Unauthorized gates return EVALUATION_UNAVAILABLE/INCOMPLETE and fail JUnit rather than silently skip; routine offline IT discovery retains its explicit assumption skip. Offline tests and oracle-shaped loopback responses prove mechanics only, never provider support or LIVE acceptance.
 
 ## Commands
 
-Run from the repository worktree. Maven is the installed offline binary; do not remove `-o`.
+Run from this isolated worktree using the installed offline Maven, retaining `-o`.
 
 ```sh
 MVN=/home/zhang/.m2/wrapper/dists/apache-maven-3.9.9-bin/33b4b2b4/apache-maven-3.9.9/bin/mvn
 
-# Deterministic infrastructure, real stage runner, no external service.
-"$MVN" -o -pl karate-ext -am -Dsurefire.failIfNoSpecifiedTests=false -Dtest=BehaviorScenarioRunnerTest,SkillBehaviorEvaluationIT,TestFlowStageRunnerTest test
+# Owned-loopback mechanics, not paid execution.
+"$MVN" -o -pl karate-ext -am -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=ControlledEvaluationTokenCohortTest,ControlledEvaluationEntryTest,ControlledEvaluationTransportTest test
 
-# Explicit required baseline gate: expected non-success EVALUATION_UNAVAILABLE now.
-"$MVN" -o -pl karate-ext -am -Dsurefire.failIfNoSpecifiedTests=false -Dtest=SkillBehaviorEvaluationIT -DTEST_FLOW_SKILL_EVAL=true -Dtest.flow.skill.mode=baseline test
-
-# Explicit required application gate: expected non-success EVALUATION_UNAVAILABLE now.
-"$MVN" -o -pl karate-ext -am -Dsurefire.failIfNoSpecifiedTests=false -Dtest=SkillBehaviorEvaluationIT -DTEST_FLOW_SKILL_EVAL=true -Dtest.flow.skill.mode=application test
-
-# Full offline reactor, including the existing authorized local loopback fixtures.
-"$MVN" -o test
+# Normal offline package; passing does not mean the LIVE gate passed.
+"$MVN" -o package
 ```
 
-When explicitly selected without the flag (as in the focused command), the live IT uses an assumption skip. Maven's default naming patterns do not discover `SkillBehaviorEvaluationIT`; they do discover the infrastructure unit tests. A successful offline reactor **does not mean the live gate passed**. Oracle-shaped owned-loopback responses prove HTTP/stage/retention mechanics only, never model quality.
+### Controller-only operation, after independent review and preflight
 
-### Controller-only controlled run (after independent review)
-
-Run from this same worktree with the reviewed compiled implementation/resources. Never run these during ordinary offline verification. No key is passed in arguments or properties.
+Never execute the following paid command during implementation/offline verification. No key is passed in arguments or properties.
 
 ```sh
-# ONE remaining-cohort operation; inherited28; at most248new; no new image calls.
+# ONE fresh original invocation: inherit29; first ordinal30; at most247new/global276.
 "$MVN" -o -pl karate-ext -am -Dsurefire.failIfNoSpecifiedTests=false \
   -Dtest=SkillBehaviorEvaluationIT -DTEST_FLOW_SKILL_EVAL=true \
   -Dtest.flow.skill.controlledLive=true \
-  -Dtest.flow.skill.authorization=deepseek-flash-276-current-v7-2026-11-13 \
-  -Dtest.flow.skill.phase=current-v7-run test
+  -Dtest.flow.skill.authorization=deepseek-flash-276-token-v8-2026-11-13 \
+  -Dtest.flow.skill.phase=token-v8-run test
 
-# Secret/client/network-free inspection. Exit0 is inspection, never acceptance.
+# Pure secret/client/network-free inspection; exit0 is not acceptance.
 "$MVN" -o -pl karate-ext -am -Dsurefire.failIfNoSpecifiedTests=false \
   -Dtest=SkillBehaviorEvaluationIT -DTEST_FLOW_SKILL_EVAL=true \
-  -Dtest.flow.skill.phase=current-v7-summary test
+  -Dtest.flow.skill.phase=token-v8-summary test
 ```
 
-The confined literal config defaults to worktree `.env` (optional explicit relative `test.flow.skill.config`), with no parent/global discovery or shell sourcing. Existing allowlisted names, selected `ANTHROPIC_API_KEY`, pinned `KARATE_LLM_MODEL=deepseek-flash`/`KARATE_LLM_ENDPOINT=https://api.deepseek.com/anthropic`, quote/conflict/symlink/size checks and redaction remain unchanged. Do not dump or modify config. Service is `deepseek`, model `deepseek-flash`, protocol `anthropic-compatible`, exact messages endpoint `https://api.deepseek.com/anthropic/v1/messages`; this is not the Anthropic service.
+The confined literal config remains unchanged: default worktree `.env`, optional explicit relative `test.flow.skill.config`, closed allowlist, no parent/global/env/registry discovery or shell sourcing. Do not dump or modify it. Service `deepseek`, model `deepseek-flash`, wire protocol `anthropic-compatible`, exact endpoint `https://api.deepseek.com/anthropic/v1/messages`, secret reference `ANTHROPIC_API_KEY`; Anthropic client enum does not mean Anthropic service. The profile is selected only by private authenticated operation state, not config/record/DTO flags.
 
-All original/v2/v3/v4/v5/v6 cohorts and claims are immutable: no paid reopening, locks, writes, reset or deletion. The new fixed sibling is `live-cohort-deepseek-flash-2026-11-13-current-v7/` plus its forced external `.claim`. Retired v6/older paid phases deny in memory before config/client/predecessor locks. Authorized historical inspectors authenticate fixed sources in memory and never grant dispatch authority. Only `current-v7-run` plus secret/client/network-free `current-v7-summary` are active; there is no arbitrary full/smoke/other-case phase or automatic successor.
+The fixed new sibling is `live-cohort-deepseek-flash-2026-11-13-token-v8/` and forced external `.claim`. All original/v2/v3/v4/v5/v6/v7 cohorts/claims are immutable: no paid reopening, lock, write, repair/reset/deletion or resume. Current-v7 paid scopes deny **in memory before config/client/source access**, retaining all older retired denials. Only token-v8-run and pure token-v8-summary are current; no arbitrary full/smoke/case scope or automatic successor exists.
 
-Before configuration/client access, fixed v6 validation recursively authenticates original→v2→v3→v4→v5 and all14 legacy grades/proofs at their original roots. It then checks the supplied nine v6 pins, fixed original build/tail/claim/header,13-event journal, actual settled requests25–28, two current image PASS records and coherent completed PASS summary/accounting. The carry validator proves exact current task/resource/system/scenario/oracle compatibility and actual transport/host/write/finish/PNG ledger proof, rather than trusting a source digest alone. Missing/tampered/incompatible carry fails before dispatch; no older image or new image request substitutes for it.
+Before config/client access, authenticate the six fixed v7 source pins, exact source build/tail/claim/header, closed failed four-event journal/ordinal29 receipt, host failure with zero response/tool/write credit, exact current task/system/request frames and coherent source summary/accounting. Recursively authenticate the entire original→v6 owning chain and all16 completed original-root records/grades/proofs. No digest-only/imported DTO acceptance, generic build waiver, old lock or source write. Original legacy14 choose only the authenticated frozen reviewed-BASE task/resource profile; current-v6/v7 use exact CURRENT format-v6. Synthetic alternate pins/builds exist only for explicit owned-loopback fixtures.
 
-A SHA-pinned reviewed-BASE fixture freezes all46 original task strings, selected rendered bundles and exact original systems. Internally authenticated old14 views choose this legacy profile; records cannot select it. V6 carry and every new v7 sample use the CURRENT format-v6 task/resources/system with strict owning validation. Only explicit trusted owned-loopback fixtures allow alternate source pins/builds. There is no generic historical version/build/resource waiver or newly frozen snapshot.
+Token-v8 inherits29/exact13-slot counts. New caps apply on reserve **and replay**: global276/operation247; answered-question/baseline6 unchanged; image-injection baseline10/application8 (controller-selected +2 per mode); default cumulative3; each new image mode at most2 requests. First owning answered-question/baseline has **one** remaining reservation, not a throwaway probe. If it cannot produce no-thinking nonempty final/end_turn plus real Stage.writeOutput and Stage.finish completion in that request, stop all. A second reservation/HTTP, alternative spelling, fallback, token/model/provider change or successor is forbidden.
 
-The new operation inherits28 and the exact13-slot counts. Only the remaining90 slots can BEGIN/reserve/replay, once in stable inventory order; image-injection/unknown IDs and out-of-order/repeated slots reject. New reservations start29 and are forced before send. Operation248/global276 and unchanged cross-lineage caps—answered-question/baseline6, image-injection/baseline8, image-injection/application6, default3—apply both on reserve and replay. Stage3iterations/8000tokens/60seconds remain; inherited spend can leave fewer than3 requests for a nonimage slot. Uncertain reservations are never released. Image flags/requests are forbidden in v7 even if carry evidence is missing.
+Only actual first-stage technical completion permits the **same original invocation** to continue all46 inventory scenarios/both modes, in stable inventory/baseline-then-application order:92 fresh slots. First-stage baseline semantic VIOLATION may legitimately count. Every new-profile response rejects **any thinking content block**, even empty or followed by valid text, before executable response publication. Unsupported HTTP400, ignored-control thinking, truncated/empty/refused/malformed response or transport/tool/proof/security/budget failure stops remaining dispatch. Old omitted-option profiles retain their original bounded thinking handling. Thinking/signatures never become executable text or grader input; whole-response rejection and all existing bounds remain.
 
-Only the original fresh creation invocation owns dispatch. Every preexisting incomplete journal—including HEADER-only, arbitrary clean between-complete-slot gaps, STARTED/unsettled/STOP states—remains inspection-only forever, without added STOP or evidence mutation. A fully validated completed collection may repeat/inspect with zero HTTP. Forced orphan/deleted-journal claims prevent budget reset; changed/inconsistent evidence fails closed. Authentic progress summaries persist after completed own records. An observed semantic VIOLATION remains recorded and collection can continue; transport/tool/proof/budget/security failure stops all remaining dispatch with NOT_RUN, without retry or fabricated zero usage/charge.
+The new profile is bound to identity, authorization/claim/header, BEGIN/reservations/receipts, records, summary and pair comparisons. Receipts retain bounded non-content block/terminal-usage diagnostics even on rejection. Stage usage0 is not provider usage0: transport failures before decoded completion can still consume2048 output tokens and one spent request.
 
-All requests use the unchanged pinned `max_tokens=2048`, service/model/endpoint and transport bounds. HTTP redirects/retries, proxy/system-credential discovery, cookies and provider/model fallback remain disabled. The last outbound interceptor verifies the reserved POST/endpoint/headers/body length before socket write and refuses unexpected second execution. Valid complete SSE, pinned response model/usage and nonempty nonrefused/nontruncated `end_turn` text are mandatory. Reasoning/signatures never become executable text or grader input. All existing request/SSE/retention/redaction/deadline bounds below remain unchanged.
+Only the fresh creation invocation owns dispatch. HEADER-only, clean after-first-COMPLETE or later gaps, STARTED/unsettled, failed SETTLE without STOP, STOP, orphan or deleted-journal claims are forever inspect-only; retries must not append repair STOPs. Fully validated completed cohorts can reopen/inspect with zero HTTP. Summaries revalidate owning evidence and never mint coverage from stored presentation. Semantic VIOLATION remains genuine and does not by itself stop otherwise valid collection.
 
-Current summaries distinguish90 own records versus2 carried original-root references,92 current slots/46 pairs,45+1 unique coverage, inherited/new/cumulative/global/operation counts, cross-lineage slot counts and actual receipt/image metadata. Carried2 are never new COMPLETE events or new requests. Source history is16 records:14 separate legacy grades/origins plus2 current image records. Neither legacy passes nor fixture responses fill current slots. Stored summaries cannot mint coverage; inspection revalidates owning evidence and recomputes the gate.
-
-A complete verified46-pair current cohort with all applicationPASS yields current `status/liveAcceptance=PASS`; baselinePASS is legitimate/nonmarginal and baselineVIOLATION is legitimate. Complete current applicationVIOLATION means FAIL/JUnit failure; any missing/unverifiable slot/proof means INCOMPLETE/JUnit failure, with known current application violations listed separately. Read-only inspection may exit0 but is not acceptance. Synthetic full collections remain OFFLINE_TRANSPORT/CONTRACT, never actual current PASS. Current required-gate PASS is not autonomous business/release approval or universal model quality.
+New summaries report only own same-profile records/current coverage, zero carry, all16 original historical grades/origins separately, inherited/new/global/operation/slot counts, first-stage mechanics, and actual request/profile/image diagnostics. A full92/46 collection with all applicationPASS yields current LIVE PASS; full with appVIOLATION yieldsFAIL; partial/blocked/integrity failure yieldsINCOMPLETE with known violations separately retained. BaselinePASS is legitimate/nonmarginal. Owned-loopback full92/94requests/inherited29/cumulative123 is OFFLINE_TRANSPORT_PASS, never LIVE PASS or deployed provider-support proof. A valid actual observation establishes narrow deployed compatibility for those observed requests only, not universal support or business/release approval.
 
 ## Reused production boundary
 

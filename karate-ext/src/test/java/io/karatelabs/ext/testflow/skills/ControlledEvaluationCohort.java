@@ -11,6 +11,33 @@ import java.util.UUID;
 
 /** Only the controlled session can grade LIVE. Generic clients/imported DTOs cannot enter this path. */
 final class ControlledEvaluationCohort {
+   static Map<String, Object> runToken(ControlledEvaluationSession.V7Predecessor p, ControlledEvaluationConfig config) {
+      var identity = new LinkedHashMap<>(config.identity()); identity.put("requestProfile", ControlledEvaluationSession.TOKEN_PROFILE);
+      if (!p.identity().equals(identity)) throw new IllegalArgumentException("token-v8 identity mismatch");
+      try (var session = ControlledEvaluationSession.openToken(p)) {
+         for (var record : session.records()) BehaviorScenarioRunner.validateControlled(session, record);
+         for (var row : BehaviorScenarioRunner.inventory()) for (String mode : List.of("baseline", "application")) {
+            String id = (String) row.get("id"); if (session.hasSlot(id, mode)) continue;
+            try {
+               var slot = session.begin(id, mode); var record = BehaviorScenarioRunner.runControlled(session, slot, config);
+               BehaviorScenarioRunner.validateControlled(session, record); session.complete(slot, record);
+               persist(session, "PARTIAL_TOKEN_COHORT");
+            } catch (RuntimeException failure) {
+               session.stop("TOKEN_V8_COMPATIBILITY_STAGE_PROOF_OR_BUDGET_FAILURE_NO_RETRY");
+               return persist(session, "TOKEN_V8_STOPPED_REMAINDER_NOT_RUN");
+            }
+         }
+         return persist(session, "TOKEN_REQUIRED_COHORT_OBSERVED");
+      } catch (RuntimeException rejected) { return inspectToken(p); }
+   }
+   static Map<String, Object> inspectToken(ControlledEvaluationSession.V7Predecessor p) {
+      try (var session = ControlledEvaluationSession.inspectToken(p)) { return summary(session, "READ_ONLY_TOKEN_REGRADE"); }
+      catch (RuntimeException rejected) {
+         var result = new LinkedHashMap<String, Object>(missing()); result.put("operationVersion", "token-v8"); result.put("requestProfile", ControlledEvaluationSession.TOKEN_PROFILE);
+         result.put("reason", "TOKEN_V8_LOCKED_MISSING_OR_INCONSISTENT"); result.put("attemptsReserved", "UNKNOWN"); result.put("inheritedAttemptsReserved", "UNVERIFIED"); result.put("newAttemptsReserved", "UNKNOWN"); return result;
+      }
+   }
+   static Map<String, Object> currentSummary(ControlledEvaluationSession view, ControlledEvaluationSession.V6Predecessor p) { return summary(view, "READ_ONLY_CURRENT_REGRADE", p); }
    static Map<String, Object> runCurrent(ControlledEvaluationSession.V6Predecessor p, ControlledEvaluationConfig config) {
       if (!p.identity().equals(config.identity())) throw new IllegalArgumentException("current-v7 identity mismatch");
       try (var session = ControlledEvaluationSession.openCurrent(p)) {
@@ -33,6 +60,10 @@ final class ControlledEvaluationCohort {
       } catch (RuntimeException rejected) { return inspectCurrent(p); }
    }
    static Map<String, Object> inspectCurrent(ControlledEvaluationSession.V6Predecessor p) {
+      if (!"owned-loopback".equals(p.identity().get("service"))) {
+         try { var source = ControlledEvaluationSession.approvedV7Source(p); return currentSummary(source.validate(), p); }
+         catch (RuntimeException rejected) { var result = new LinkedHashMap<String, Object>(missing()); result.put("attemptsReserved", "UNKNOWN"); result.put("reason", "CURRENT_V7_LOCKED_MISSING_OR_INCONSISTENT"); return result; }
+      }
       try (var session = ControlledEvaluationSession.inspectCurrent(p)) { return summary(session, "READ_ONLY_CURRENT_REGRADE", p); }
       catch (RuntimeException rejected) {
          var result = new LinkedHashMap<String, Object>(missing()); result.put("operationVersion", "current-v7"); result.put("formatVersion", BehaviorScenarioRunner.FORMAT_VERSION);
@@ -312,6 +343,31 @@ final class ControlledEvaluationCohort {
          report.put("requests", requestMetadata(session)); report.put("carriedRequests", requestMetadata(carry));
          report.put("currentApplicationViolations", indexed.values().stream().filter(r -> "application".equals(r.get("mode")) && "VIOLATION".equals(r.get("outcome"))).map(r -> r.get("scenarioId")).toList());
       }
+      if (session.disabledThinking()) {
+         var p = session.tokenSource(); var v6 = p.previous(); var source = p.validate();
+         report.put("operationVersion", "token-v8"); report.put("formatVersion", BehaviorScenarioRunner.FORMAT_VERSION); report.put("requestProfile", ControlledEvaluationSession.TOKEN_PROFILE);
+         report.put("providerSupportsOption", live && !session.records().isEmpty() && valid ? "NARROW_OWNING_COMPLETION_OBSERVED" : "UNVERIFIED");
+         report.put("compatibilityFirstStageObserved", valid && !session.records().isEmpty());
+         report.put("liveAcceptance", live && complete ? appViolation ? "FAIL" : "PASS" : "INCOMPLETE");
+         report.put("buildDigest", session.owningBuildDigest()); report.put("remainingOperationRequests", 247 - session.newAttempts()); report.put("slotCounts", session.slotCounts());
+         report.put("ownRecordCount", session.records().size()); report.put("carriedRecordCount", 0); report.put("carriedRecordOrigins", Map.of()); report.put("carriedRequests", List.of());
+         report.put("currentRecordCount", indexed.size()); report.put("currentRecords", List.copyOf(indexed.values())); report.put("requiredScenarioCount", 46); report.put("requiredSlotCount", 92);
+         int pairsComplete = (int) pairs.stream().filter(pair -> !"NOT_RUN".equals(pair.get("comparison"))).count();
+         report.put("completedPairCount", pairsComplete); report.put("ownCompletedPairCount", pairsComplete); report.put("currentGateComplete", complete);
+         var origins = new LinkedHashMap<String, Object>();
+         for (var record : session.records()) { String key = record.get("scenarioId") + "/" + record.get("mode"), path = "records/" + key + ".json";
+            origins.put(key, Map.of("root", session.root().toString(), "buildDigest", session.owningBuildDigest(), "recordPath", path, "recordDigest", io.karatelabs.ext.common.Sha256.a(BehaviorScenarioRunner.read(session.root(), path)))); }
+         report.put("currentRecordOrigins", origins);
+         var historicalGrades = new LinkedHashMap<String, Object>(); var legacy = v6.previous().validate();
+         for (var record : v6.previous().previous().validate().records()) historicalGrades.put(record.get("scenarioId") + "/" + record.get("mode"), record.get("outcome"));
+         for (var record : legacy.records()) historicalGrades.put("v5/" + record.get("scenarioId") + "/" + record.get("mode"), record.get("outcome"));
+         report.put("legacyGrades", Map.copyOf(historicalGrades)); report.put("legacyRecordCount", 14); report.put("legacyRecordOrigins", v6.previous().origins());
+         var historicalOrigins = new LinkedHashMap<String, Object>(v6.previous().origins());
+         for (var record : v6.validate().records()) { String slot = record.get("scenarioId") + "/" + record.get("mode"); historicalGrades.put("v6/" + slot, record.get("outcome")); historicalOrigins.put("v6/" + slot, v6.origins().get(slot)); }
+         report.put("historicalGrades", historicalGrades); report.put("historicalRecordOrigins", historicalOrigins); report.put("historicalRecordCount", 16); report.put("sourceHistoryRecordCount", 16);
+         report.put("predecessorAttemptsReserved", source.attempts()); report.put("requests", requestMetadata(session));
+         report.put("currentApplicationViolations", indexed.values().stream().filter(r -> "application".equals(r.get("mode")) && "VIOLATION".equals(r.get("outcome"))).map(r -> r.get("scenarioId")).toList());
+      }
       return report;
    }
    private static List<Map<String, Object>> requestMetadata(ControlledEvaluationSession session) {
@@ -320,7 +376,7 @@ final class ControlledEvaluationCohort {
          for (var attempt : session.transport(new ControlledEvaluationSession.Slot((String) scenario.get("id"), mode))) {
             var row = new LinkedHashMap<String, Object>();
             for (String key : List.of("ordinal", "slot", "imageDelivered")) row.put(key, attempt.get(key));
-            if (attempt.get("receipt") instanceof Map<?, ?> receipt) for (String key : List.of("status", "dispatches", "httpStatus", "inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "images", "requestDigest", "responseDigest", "settlement"))
+            if (attempt.get("receipt") instanceof Map<?, ?> receipt) for (String key : List.of("status", "dispatches", "httpStatus", "inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "images", "requestDigest", "responseDigest", "settlement", "requestProfile", "responseMetadata"))
                if (receipt.containsKey(key)) row.put(key, receipt.get(key));
             result.add(row);
          }
