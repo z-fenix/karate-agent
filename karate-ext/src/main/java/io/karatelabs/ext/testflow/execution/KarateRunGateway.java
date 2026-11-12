@@ -80,6 +80,7 @@ public final class KarateRunGateway implements RunGateway {
       this.observationAdapter = java.util.Objects.requireNonNull(observationAdapter,
          "observationAdapter");
       if (observationAdapter instanceof ProtocolRunCapture capture) runner.withRunListener(capture);
+      else if (observationAdapter instanceof RunnerFormalObservationAdapter capture) runner.withRunListener(capture);
    }
 
    @Override
@@ -146,6 +147,15 @@ public final class KarateRunGateway implements RunGateway {
       try {
          if (observationAdapter instanceof ProtocolRunCapture capture) {
             writeAtomic(runsRoot.resolve(runId).resolve("testflow-native-protocol.json"), MAPPER.writeValueAsBytes(capture.proof(runId)));
+         }
+         if (observationAdapter instanceof RunnerFormalObservationAdapter capture && source.path() != null) {
+            byte[] sourceBytes = read(source.path());
+            if (!Sha256.a(sourceBytes).equals(source.digest())) throw new SecurityException("transport source changed during run");
+            var receipt = capture.transportReceipt(request, runId, sourceBytes);
+            if (!receipt.isEmpty()) {
+               writeAtomic(runsRoot.resolve(runId).resolve("testflow-source.feature"), sourceBytes);
+               writeAtomic(runsRoot.resolve(runId).resolve("testflow-native-transport.json"), MAPPER.writeValueAsBytes(receipt));
+            }
          }
          // Finalize meta before capturing its digest in the run evidence inventory.
          mergeMeta(request, runId, source, observation);
@@ -606,6 +616,8 @@ public final class KarateRunGateway implements RunGateway {
       addArtifact(artifacts, "runs/" + runId + "/" + EVENTS_FILE);
       addArtifact(artifacts, "runs/" + runId + "/" + EVIDENCE_FILE);
       addArtifact(artifacts, "runs/" + runId + "/testflow-native-protocol.json");
+      addArtifact(artifacts, "runs/" + runId + "/testflow-native-transport.json");
+      addArtifact(artifacts, "runs/" + runId + "/testflow-source.feature");
       for (String name : NATIVE_REPORT_FILES) {
          addArtifact(artifacts, "runs/" + runId + "/" + name);
       }

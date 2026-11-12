@@ -353,7 +353,9 @@ public final class ExecutionReportService {
             "followUps", repair.followUps(), "disclosures", repair.disclosures()));
       }
       sections.put("9-failures-repairs", section(TestReport.SECTION_TITLES.get(8),
-         map("failures", failures, "repairs", repairs, "helperHistory", request.helperHistory())));
+         map("failures", failures, "repairs", repairs,
+            "helperHistory", request.helperHistory().stream().filter(h -> !"native-transport".equals(h.get("kind"))).toList(),
+            "transportDiagnostics", request.helperHistory().stream().filter(h -> "native-transport".equals(h.get("kind"))).toList())));
       List<Map<String, Object>> analyses = new ArrayList<>();
       for (ReportRequest.AnalysisSummary analysis : request.analyses()) {
          analyses.add(map("kind", analysis.kind(), "path", analysis.path(),
@@ -463,7 +465,8 @@ public final class ExecutionReportService {
       Map<String, LinkInfo> links = latestLinks(workspace, issues);
       Map<String, String> eligibility = readEligibility(workspace, selected, true, issues);
       List<ReportRequest.RepairSummary> repairs = readRepairs(workspace, issues);
-      var helperHistory = io.karatelabs.ext.testflow.automation.StaleWaitProof.readCompletedHistory(workspace, issues);
+      var helperHistory = new ArrayList<>(io.karatelabs.ext.testflow.automation.StaleWaitProof.readCompletedHistory(workspace, issues));
+      helperHistory.addAll(io.karatelabs.ext.testflow.execution.NativeTransportProof.readHistory(workspace, issues));
       Map<String, List<DurableClassification>> durableClassifications =
          readDurableClassifications(workspace, bugs, repairs, approvedIndex, issues, helperHistory);
       Map<String, Map<String, Object>> runsByCase = batch == null

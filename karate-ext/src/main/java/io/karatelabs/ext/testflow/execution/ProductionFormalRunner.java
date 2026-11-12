@@ -120,9 +120,10 @@ final class ProductionFormalRunner {
                              String configVersion, Map<String, String> props) {
       ResolvedRequest request = resolveRestRequest(workspace, approvedCase, manifest, policy);
       enforceWriteCleanup(policy, approvedCase, request.method(), false);
-      RunObservation.Adapter adapter = new RunnerFormalObservationAdapter(projectRoot,
+      RunnerFormalObservationAdapter adapter = new RunnerFormalObservationAdapter(projectRoot,
          manifest.sourceDigest(), manifest.approvedCaseDigest(), policy.targetEnvironment(),
          "rest", policy.allowedHosts(), policy.protocols(), request.url());
+      adapter.bindApproval(workspace);
       KarateRunGateway gateway = new KarateRunGateway(projectRoot, adapter);
       SuiteRequest suiteRequest = SuiteRequest.builder()
          .paths(workspace.resolve(manifest.scriptRef()).toString())

@@ -69,6 +69,7 @@ public final class RepairExecutionBridge {
          manifest.sourceDigest(), manifest.approvedCaseDigest(), policy.targetEnvironment(),
          "rest", policy.allowedHosts(), policy.protocols(), "", RunEvidence.ORIGIN_AUTHORING,
          SuiteRequest.MODE_AUTHORING);
+      adapter.bindApproval(workspace);
       KarateRunGateway gateway = new KarateRunGateway(projectRoot, adapter);
       SuiteRequest request = SuiteRequest.builder()
          .paths(script)
@@ -88,6 +89,7 @@ public final class RepairExecutionBridge {
          .environment(policy.targetEnvironment())
          .build();
       RunRecord record = gateway.suite(request);
+      NativeTransportProof.retainAuthoring(workspace, record);
       return gateway.readEvidence(record.runId());
    }
 

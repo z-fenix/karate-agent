@@ -26,6 +26,11 @@ import java.util.Objects;
  */
 public final class FailureDiagnosisService {
 
+   /** A separately authenticated transport capability; incomplete business evidence is unchanged. */
+   public FailureAnalysis diagnoseUnavailableTarget(io.karatelabs.ext.testflow.execution.NativeTransportProof proof) {
+      return Objects.requireNonNull(proof, "authenticated native transport proof").analysis();
+   }
+
    private static final List<String> LOCATOR_SIGNALS =
       List.of("locator", "locator-miss", "locator-failure");
 

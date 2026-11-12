@@ -177,6 +177,14 @@ public final class FormalExecutionService {
       return loadOwnedBatch(request.workspace(), string(operation.get("batchId")));
    }
 
+   /** Diagnostic-only read: exact settled owner/receipts, never eligibility or replay authority. */
+   public FormalRunBatch reconcileForDiagnosis(ExecutionRequest request, String operationId) {
+      var operation = map(map(new FlowStore(request.workspace()).load().data().get("formalOperations")).get(operationId));
+      if (!"completed".equals(operation.get("status")) || !requestBinding(request).equals(operation.get("binding")))
+         throw new SecurityException("diagnostic operation has no compatible owned completion");
+      return loadOwnedBatch(request.workspace(), string(operation.get("batchId")), true);
+   }
+
    private String requestBinding(ExecutionRequest request) {
       var workspace = request.workspace();
       var approvals = new ApprovalService(workspace.projectRoot());
@@ -202,7 +210,18 @@ public final class FormalExecutionService {
       return loadOwnedBatch(workspace, batchId);
    }
 
+   public static FormalRunBatch readDiagnosticHistory(Workspace workspace, String batchId) {
+      var approvals = new ApprovalService(workspace.projectRoot());
+      var approval = approvals.casesApproval(workspace.flowId());
+      if (approval == null || !approvals.isCurrentCasesReadOnly(approval)) throw new SecurityException("diagnostic history requires current R/T");
+      return loadOwnedBatch(workspace, batchId, true);
+   }
+
    private static FormalRunBatch loadOwnedBatch(Workspace workspace, String batchId) {
+      return loadOwnedBatch(workspace, batchId, false);
+   }
+
+   private static FormalRunBatch loadOwnedBatch(Workspace workspace, String batchId, boolean diagnosticOnly) {
       Object historyValue = new FlowStore(workspace).load().data().get(FormalRunBatch.HISTORY_DATA_KEY);
       if (!(historyValue instanceof List<?> entries)) throw new SecurityException("formal batch ownership missing");
       var history = entries.stream().map(value -> FormalRunBatch.BatchHistory.fromMap(map(value)))
@@ -224,9 +243,16 @@ public final class FormalExecutionService {
          for (var artifact : record.artifacts()) verifyReceipt(workspace, artifact);
          var mirror = MAPPER.readValue(io.karatelabs.ext.testflow.automation.ApprovedAuthoring.read(workspace,
             "runs/" + record.runId() + "/testflow-run-evidence.json"), RunEvidence.class);
-         if (!evidence.equals(mirror) || !evidence.runId().equals(record.runId()) || !evidence.settled()
-            || !record.settled() || !RunEvidence.ORIGIN_FORMAL.equals(evidence.origin()))
+         if (!evidence.equals(mirror) || !evidence.runId().equals(record.runId()) || !evidence.settled() || !record.settled())
             throw new SecurityException("formal original run receipt unavailable");
+         if (!RunEvidence.ORIGIN_FORMAL.equals(evidence.origin())) {
+            if (!diagnosticOnly || !Boolean.TRUE.equals(value.get("incomplete")) || Boolean.TRUE.equals(value.get("observed")))
+               throw new SecurityException("formal original run observation unavailable");
+            var manifestDocument = map(Json.parseStrict(new String(io.karatelabs.ext.testflow.automation.ApprovedAuthoring.read(workspace, ApprovedEvidenceIndex.MANIFEST_FILE), StandardCharsets.UTF_8)));
+            var manifest = ((List<?>) manifestDocument.get("manifests")).stream().map(m -> MAPPER.convertValue(m, AutomationManifest.class))
+               .filter(m -> m.caseId().equals(value.get("caseId")) && m.scriptRef().equals(value.get("scriptRef"))).findFirst().orElseThrow();
+            NativeTransportProof.verifyOriginal(workspace, manifest, record, evidence, "formal");
+         }
          runs.add(new FormalRunBatch.FormalRun(string(value.get("caseId")), string(value.get("scriptRef")), string(value.get("eligibility")),
             record, evidence, string(value.get("evidenceRef")), Boolean.TRUE.equals(value.get("observed")), Boolean.TRUE.equals(value.get("confirmationKeyed")),
             string(value.get("confirmationState")), strings(value.get("issues")), Boolean.TRUE.equals(value.get("incomplete"))));

@@ -23,7 +23,85 @@ import java.util.regex.Pattern;
  * a source hash mismatch, or a host outside the authorized range fails closed as
  * {@link RunObservation#unsupported()}.</p>
  */
-final class RunnerFormalObservationAdapter implements RunObservation.Adapter {
+final class RunnerFormalObservationAdapter implements RunObservation.Adapter, io.karatelabs.core.RunListener {
+
+   private io.karatelabs.core.Suite nativeSuite;
+   private io.karatelabs.core.ScenarioRuntime attemptedRuntime;
+   private String attemptedUrl = "", attemptedMethod = "", nativeSource = "", scenarioId = "", clientClass = "";
+   private int stepLine, attempts, responses, errors;
+   private boolean exited, invalid;
+   private final List<String> causeTypes = new java.util.ArrayList<>();
+   private final List<String> sequence = new java.util.ArrayList<>();
+   private Map<String, Object> approvalBinding = Map.of();
+
+   void bindApproval(io.karatelabs.ext.testflow.core.Workspace workspace) {
+      var approvals = new io.karatelabs.ext.testflow.core.ApprovalService(workspace.projectRoot());
+      var approval = approvals.casesApproval(workspace.flowId());
+      if (approval == null || !approvals.isCurrentCasesReadOnly(approval)) throw new SecurityException("native capture requires current R/T");
+      var snapshot = io.karatelabs.ext.testflow.automation.ApprovedAuthoring.snapshot(workspace, approval);
+      approvalBinding = Map.of("flowId", workspace.flowId(), "approvalId", approval.approvalId(),
+         "approvalSnapshot", approval.snapshot().sha256(), "selectedCaseIds", snapshot.get("selectedCaseIds"));
+   }
+
+
+   @Override public synchronized boolean onEvent(io.karatelabs.core.RunEvent event) {
+      if (exited) { invalid = true; return true; } // A capture is scoped to exactly one native Suite.
+      if (event instanceof io.karatelabs.core.SuiteRunEvent e && e.getType() == io.karatelabs.core.RunEventType.SUITE_ENTER) {
+         if (nativeSuite != null) invalid = true;
+         nativeSuite = e.source();
+      } else if (event instanceof io.karatelabs.core.HttpRunEvent e) {
+         if (e.scenarioRuntime().getFeatureRuntime().getSuite() != nativeSuite) invalid = true;
+         if (e.getType() == io.karatelabs.core.RunEventType.HTTP_ENTER) {
+            attempts++;
+            attemptedRuntime = e.scenarioRuntime(); attemptedUrl = e.request().getUrlAndPath();
+            attemptedMethod = e.request().getMethod(); stepLine = e.getCurrentStep().getLine();
+            clientClass = e.scenarioRuntime().getHttp().getClient().getClass().getName();
+            scenarioId = attemptedRuntime.getScenario().getTagsEffective().stream().map(t -> t.getText())
+               .filter(t -> t.startsWith("scenario=")).map(t -> t.substring(9)).findFirst().orElse("");
+            sequence.add("HTTP_ENTER");
+         } else { responses++; sequence.add("HTTP_EXIT"); }
+      } else if (event instanceof io.karatelabs.core.ErrorRunEvent e) {
+         errors++;
+         if (attemptedRuntime != e.scenarioRuntime() || e.scenarioRuntime().getCurrentStep().getLine() != stepLine) invalid = true;
+         Throwable cause = e.error();
+         for (int depth = 0; cause != null && depth < 8; depth++, cause = cause.getCause()) causeTypes.add(cause.getClass().getName());
+         sequence.add("ERROR");
+      } else if (event instanceof io.karatelabs.core.FeatureRunEvent e && e.getType() == io.karatelabs.core.RunEventType.FEATURE_EXIT) {
+         if (e.source().getSuite() != nativeSuite || !nativeSource.isBlank()) invalid = true;
+         nativeSource = String.valueOf(e.result().toJson().get("sourceHash")); sequence.add("FEATURE_EXIT");
+      } else if (event instanceof io.karatelabs.core.SuiteRunEvent e && e.getType() == io.karatelabs.core.RunEventType.SUITE_EXIT) {
+         exited = e.source() == nativeSuite; sequence.add("SUITE_EXIT");
+      }
+      return true;
+   }
+
+   synchronized Map<String, Object> transportReceipt(SuiteRequest request, String runId, byte[] source) {
+      if (attempts == 0 || io.karatelabs.ext.testflow.automation.ChannelContext.containsRawSecret(attemptedUrl)) return Map.of();
+      java.net.URI target;
+      try { target = java.net.URI.create(attemptedUrl); } catch (RuntimeException invalidTarget) { return Map.of(); }
+      if (target.getUserInfo() != null) return Map.of();
+      var parsed = ProductionFormalRunner.parseRequests(source);
+      boolean exact = !parsed.unresolved() && parsed.requests().size() == 1
+         && parsed.requests().getFirst().url().equals(attemptedUrl) && parsed.requests().getFirst().method().equals(attemptedMethod);
+      boolean refused = causeTypes.contains("org.apache.hc.client5.http.HttpHostConnectException")
+         || causeTypes.contains("java.net.ConnectException");
+      boolean supported = !invalid && exited && attempts == 1 && responses == 0 && errors == 1 && exact
+         && nativeSource.equals(expectedSourceDigest) && allowed(attemptedUrl) && refused && !scenarioId.isBlank()
+         && "io.karatelabs.http.ApacheHttpClient".equals(clientClass)
+         && Set.of("127.0.0.1", "localhost", "[::1]", "::1").contains(target.getHost())
+         && (expectedUrl.isBlank() || expectedUrl.equals(attemptedUrl))
+         && sequence.equals(List.of("HTTP_ENTER", "ERROR", "FEATURE_EXIT", "SUITE_EXIT"));
+      Map<String, Object> receipt = new java.util.LinkedHashMap<>(approvalBinding);
+      receipt.put("schema", "karate-test-flow-native-transport/v1"); receipt.put("runId", runId);
+      receipt.put("condition", supported ? "connection-refused" : "unsupported");
+      receipt.put("purpose", request.origin()); receipt.put("caseId", request.caseId());
+      receipt.put("sourceDigest", nativeSource); receipt.put("approvedCaseDigest", approvedCaseDigest);
+      receipt.put("configVersion", request.configVersion()); receipt.put("environment", environment);
+      receipt.put("provider", provider); receipt.put("httpClientClass", clientClass); receipt.put("url", attemptedUrl); receipt.put("method", attemptedMethod);
+      receipt.put("scenarioId", scenarioId); receipt.put("stepLine", stepLine); receipt.put("causeTypes", List.copyOf(causeTypes));
+      receipt.put("sequence", List.copyOf(sequence)); receipt.put("businessObserved", false);
+      return receipt;
+   }
 
    private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
    private static final Set<String> METHODS = Set.of(

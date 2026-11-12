@@ -168,7 +168,19 @@ public final class PostApprovalCoordinator {
          batch = execution.bindCompletedRegression(executionRequest(), operationId, batchId);
          store.update(value -> { var data = new LinkedHashMap<>(value.data()); data.remove("postApprovalRepairBatch"); return value.withData(data); });
       } else {
-         batch = recover ? execution.reconcile(executionRequest(), operationId) : execution.executeOnce(executionRequest(), operationId);
+         if (recover) batch = execution.reconcileForDiagnosis(executionRequest(), operationId);
+         else {
+            try { batch = execution.executeOnce(executionRequest(), operationId); }
+            catch (SecurityException unavailableObservation) {
+               // The real run may already be settled. Only its exact owned diagnostic receipt
+               // can bridge the missing business observation; never execute a second request.
+               try { batch = execution.reconcileForDiagnosis(executionRequest(), operationId); }
+               catch (RuntimeException noDiagnosticCompletion) {
+                  unavailableObservation.addSuppressed(noDiagnosticCompletion);
+                  throw unavailableObservation;
+               }
+            }
+         }
       }
       return new Work(TestFlowState.DIAGNOSING, List.of(ref("execution/formal/batches/" + batch.batchId() + ".json")));
    }
@@ -179,12 +191,20 @@ public final class PostApprovalCoordinator {
       return execution.reconcile(executionRequest(), id);
    }
 
+   private FormalRunBatch diagnosticBatch() {
+      Object operationId = store.load().data().get("postApprovalFormalOperation");
+      if (!(operationId instanceof String id)) throw new SecurityException("current diagnostic operation ownership missing");
+      return execution.reconcileForDiagnosis(executionRequest(), id);
+   }
+
    private Work diagnose(Scope scope) {
       List<ArtifactRef> artifacts = new ArrayList<>();
       boolean repair = false;
-      for (var run : currentBatch().runs()) {
+      for (var run : diagnosticBatch().runs()) {
          if (!RunEvidence.STATUS_FAILED.equals(run.terminalStatus())) continue;
          var manifest = manifests().stream().filter(value -> value.caseId().equals(run.caseId()) && value.scriptRef().equals(run.scriptRef())).findFirst().orElseThrow();
+         var transport = NativeTransportProof.find(workspace, manifest, run.runId(), "formal");
+         if (transport.isPresent()) { artifacts.add(transport.get().save(workspace)); continue; }
          var evidence = run.evidence();
          var failure = evidence.assertions().stream().filter(value -> value.actualAssertion() && RunEvidence.STATUS_FAILED.equals(value.status())
             && manifest.assertionIds().contains(value.assertionId())).findFirst().orElse(null);
@@ -275,8 +295,16 @@ public final class PostApprovalCoordinator {
 
    private Work report(Scope scope) throws ApprovalRequiredException {
       var bugs = new BugDraftService();
-      for (var run : currentBatch().runs()) {
+      for (var run : diagnosticBatch().runs()) {
          if (!RunEvidence.STATUS_FAILED.equals(run.terminalStatus())) continue;
+         var manifestForTransport = manifests().stream().filter(m -> m.caseId().equals(run.caseId()) && m.scriptRef().equals(run.scriptRef())).findFirst().orElseThrow();
+         var transport = NativeTransportProof.find(workspace, manifestForTransport, run.runId(), "formal");
+         if (transport.isPresent()) {
+            var transportIssues = new ArrayList<String>();
+            if (NativeTransportProof.readHistory(workspace, transportIssues).stream().noneMatch(h -> run.runId().equals(h.get("runId"))) || !transportIssues.isEmpty())
+               throw new SecurityException("saved transport diagnosis changed");
+            continue; // Diagnostic-only history never enters the business Bug gate.
+         }
          var analysis = savedAnalysis(run, scope);
          if (!analysis.productDefectCandidate()) continue;
          var manifest = manifests().stream().filter(value -> value.caseId().equals(run.caseId()) && value.scriptRef().equals(run.scriptRef())).findFirst().orElseThrow();
@@ -338,6 +366,7 @@ public final class PostApprovalCoordinator {
          artifacts.add(workspace.replaceAtomic("automation/validation/" + manifest.caseId() + "/technical-validation.json", MAPPER.writeValueAsBytes(validation)));
          var refreshed = manifest.withTechnicalValidation(validation.status()).withAutomationStatus(validation.automationStatus())
             .withEvidenceRef(path).withAuthoringRunIds(java.util.stream.Stream.concat(manifest.authoringRunIds().stream(), java.util.stream.Stream.of(evidence.runId())).distinct().toList());
+         NativeTransportProof.find(workspace, refreshed, evidence.runId(), "authoring").ifPresent(proof -> artifacts.add(proof.save(workspace)));
          results.add(new AuthoringResult(refreshed, List.of(), false, "yes"));
       }
       ConditionalAuthoringService.publish(workspace, results);

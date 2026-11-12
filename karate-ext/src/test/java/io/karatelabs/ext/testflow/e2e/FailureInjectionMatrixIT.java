@@ -88,7 +88,8 @@ public class FailureInjectionMatrixIT {
          assertTrue(batch == null || batch.executed() == 0);
          assertNoBug(flow);
          assertPending(flow);
-         AcceptanceSupport.summary(flow, "authoring-environment", "environment-interruption", List.of("owned loopback listener stopped before real native technical run"));
+         assertEnvironment(flow, AcceptanceSupport.manifest(flow).authoringRunIds().getLast(), "authoring");
+         AcceptanceSupport.summary(flow, "authoring-environment", "environment-blocker", List.of("authenticated native attempted request/typed refusal; business remains incomplete"));
       }
    }
 
@@ -104,11 +105,10 @@ public class FailureInjectionMatrixIT {
          assertFalse(batch.runs().getFirst().evidence().target().navigationReached());
          assertFalse(batch.runs().getFirst().observed());
          assertEquals("failed", batch.runs().getFirst().terminalStatus());
-         assertEquals(TestFlowState.BLOCKED, flow.state());
-         assertFalse("no authenticated unavailable-target diagnosis exists; disclose this gap", Files.exists(flow.workspace().resolve("failures/" + batch.runs().getFirst().runId() + ".json")));
+         assertEnvironment(flow, batch.runs().getFirst().runId(), "formal");
          assertNoBug(flow);
          assertPending(flow);
-         AcceptanceSupport.summary(flow, "formal-environment", "incomplete", List.of("real native connection refusal; no target observation, no product assertion"));
+         AcceptanceSupport.summary(flow, "formal-environment", "environment-blocker", List.of("real native typed connection refusal; authenticated diagnostic only, no business observation"));
       }
    }
 
@@ -231,6 +231,119 @@ public class FailureInjectionMatrixIT {
       }
       AcceptanceSupport.summary(flow, technical.equals("validated-product-red") ? "authoring-product" : "formal-product",
          "product-defect-candidate", List.of("native authoring + independent native formal; exact trusted Bug; report/restart nonexecution"));
+   }
+
+   private void assertEnvironment(FlowProbe flow, String runId, String phase) throws Exception {
+      var path = flow.workspace().resolve("failures/" + runId + ".json");
+      assertTrue("actual authenticated unavailable-target diagnosis must be persisted", Files.isRegularFile(path));
+      var diagnosis = FlowProbe.read(path);
+      var manifest = AcceptanceSupport.manifest(flow);
+      assertEquals("environment-blocker", diagnosis.get("classification"));
+      assertEquals(phase, diagnosis.get("phase"));
+      assertEquals(runId, diagnosis.get("runId"));
+      assertEquals(manifest.sourceDigest(), diagnosis.get("sourceDigest"));
+      assertEquals(manifest.approvedCaseDigest(), diagnosis.get("approvedCaseDigest"));
+      assertEquals(flow.service.approvals().casesApproval(FlowProbe.FLOW_ID).approvalId(), diagnosis.get("approvalId"));
+      assertEquals("", diagnosis.get("expected")); assertEquals("", diagnosis.get("actual"));
+      assertEquals("", diagnosis.get("failedAssertionId"));
+      assertEquals(true, diagnosis.get("diagnosticOnly"));
+      var transportReceipt = FlowProbe.read(flow.workspace().resolve("runs/" + runId + "/testflow-native-transport.json"));
+      assertEquals(diagnosis.get("approvalId"), transportReceipt.get("approvalId"));
+      assertEquals(FlowProbe.FLOW_ID, transportReceipt.get("flowId"));
+      assertEquals(List.of("API-BOUNDARY"), transportReceipt.get("selectedCaseIds"));
+      assertTrue(((List<?>) diagnosis.get("evidenceRefs")).contains("runs/" + runId + "/testflow-native-transport.json"));
+      var reports = new ExecutionReportService();
+      var report = reports.build(reports.load(flow.workspace(), null));
+      assertFalse(report.integrityIssues().toString(), report.integrityIssues().stream().anyMatch(i -> i.startsWith("diagnosis.")));
+      assertEquals(1, ((List<?>) FlowProbe.map(report.sections().get("9-failures-repairs")).get("transportDiagnostics")).size());
+      int requests = flow.sut.requests().size();
+      var before = AcceptanceSupport.inventory(flow.project.resolve("runs"));
+      flow.service.export(FlowProbe.FLOW_ID);
+      var restarted = new TestFlowService(flow.project, new io.karatelabs.ext.testflow.stage.TestFlowStageRunner(flow.model));
+      restarted.resume(FlowProbe.FLOW_ID); restarted.resume(FlowProbe.FLOW_ID);
+      assertEquals(requests, flow.sut.requests().size());
+      assertEquals(before, AcceptanceSupport.inventory(flow.project.resolve("runs")));
+      assertEquals(diagnosis, FlowProbe.read(path));
+      assertFalse(Files.exists(flow.workspace().resolve("analyses/repairs")));
+      if (phase.equals("formal")) {
+         var batch = AcceptanceSupport.batch(flow);
+         assertThrows(SecurityException.class, () -> FormalExecutionService.readOwnedHistory(flow.workspace(), batch.batchId()));
+         var diagnostic = FormalExecutionService.readDiagnosticHistory(flow.workspace(), batch.batchId());
+         assertTrue(diagnostic.incomplete()); assertFalse(diagnostic.runs().getFirst().observed());
+         var originalReceipt = flow.project.resolve("runs/" + runId + "/testflow-native-transport.json");
+         byte[] originalBytes = Files.readAllBytes(originalReceipt);
+         try {
+            Files.writeString(originalReceipt, "{}");
+            assertThrows(SecurityException.class, () -> FormalExecutionService.readDiagnosticHistory(flow.workspace(), batch.batchId()));
+            assertTrue(NativeTransportProof.find(flow.workspace(), manifest, runId, phase).isEmpty());
+            var issues = new java.util.ArrayList<String>();
+            assertTrue(NativeTransportProof.readHistory(flow.workspace(), issues).isEmpty());
+            assertTrue(issues.toString(), issues.stream().anyMatch(i -> i.startsWith("diagnosis.transport.invalid:")));
+         } finally { Files.write(originalReceipt, originalBytes); }
+      } else {
+         rejectTransportReceiptVariants(flow, manifest, runId);
+      }
+      var ledger = flow.workspace().resolve("requirements/ledger.md"); byte[] original = Files.readAllBytes(ledger);
+      try {
+         Files.writeString(ledger, new String(original, java.nio.charset.StandardCharsets.UTF_8) + "\nChanged current requirement\n");
+         assertTrue(NativeTransportProof.find(flow.workspace(), manifest, runId, phase).isEmpty());
+      } finally { Files.write(ledger, original); }
+      assertTrue(NativeTransportProof.find(flow.workspace(), manifest, runId, phase).isPresent());
+      assertEquals(before, AcceptanceSupport.inventory(flow.project.resolve("runs")));
+   }
+
+   /** Negative-only re-signing challenges semantic authentication, not merely stale digests. */
+   private void rejectTransportReceiptVariants(FlowProbe flow, AutomationManifest manifest, String runId) throws Exception {
+      var json = tools.jackson.databind.json.JsonMapper.builder().build();
+      String relative = "runs/" + runId + "/testflow-native-transport.json";
+      var nativePath = flow.project.resolve(relative); var mirror = flow.workspace().resolve(relative);
+      var ownerPath = flow.workspace().resolve("runs/" + runId + "/original-authoring-record.json");
+      byte[] receiptBytes = Files.readAllBytes(mirror), ownerBytes = Files.readAllBytes(ownerPath);
+      var store = new FlowStore(flow.workspace()); var owners = new java.util.LinkedHashMap<>(FlowProbe.map(store.load().data().get("nativeAuthoringRuns")));
+      int requests = flow.sut.requests().size();
+      for (String variant : List.of("missing-receipt", "original-tamper", "no-cause", "no-attempt", "foreign-source", "foreign-run", "foreign-target", "foreign-case", "foreign-config", "foreign-approval", "foreign-flow", "foreign-selection", "foreign-purpose", "response", "generic-error", "foreign-client")) {
+         try {
+            if (variant.equals("missing-receipt")) Files.delete(mirror);
+            else if (variant.equals("original-tamper")) Files.writeString(nativePath, "{}");
+            else {
+               var altered = new java.util.LinkedHashMap<>(FlowProbe.read(mirror));
+               switch (variant) {
+                  case "no-cause" -> altered.put("causeTypes", List.of());
+                  case "no-attempt" -> altered.put("sequence", List.of("ERROR", "FEATURE_EXIT", "SUITE_EXIT"));
+                  case "foreign-source" -> altered.put("sourceDigest", "0".repeat(64));
+                  case "foreign-run" -> altered.put("runId", "foreign-run");
+                  case "foreign-target" -> altered.put("url", "http://127.0.0.1:1/foreign");
+                  case "foreign-case" -> altered.put("approvedCaseDigest", "0".repeat(64));
+                  case "foreign-config" -> altered.put("configVersion", "0".repeat(64));
+                  case "foreign-approval" -> altered.put("approvalId", "foreign-approval");
+                  case "foreign-flow" -> altered.put("flowId", "foreign-flow");
+                  case "foreign-selection" -> altered.put("selectedCaseIds", List.of("API-RED"));
+                  case "foreign-purpose" -> altered.put("purpose", "formal");
+                  case "response" -> altered.put("sequence", List.of("HTTP_ENTER", "HTTP_EXIT", "ERROR", "FEATURE_EXIT", "SUITE_EXIT"));
+                  case "generic-error" -> altered.put("causeTypes", List.of("java.lang.RuntimeException"));
+                  case "foreign-client" -> altered.put("httpClientClass", "caller.FakeClient");
+                  default -> throw new AssertionError(variant);
+               }
+               byte[] changed = json.writeValueAsBytes(altered); Files.write(mirror, changed); Files.write(nativePath, changed);
+               var owner = new java.util.LinkedHashMap<>(FlowProbe.read(ownerPath));
+               var artifacts = ((List<?>) owner.get("artifacts")).stream().map(FlowProbe::map).map(a ->
+                  relative.equals(a.get("path")) ? java.util.Map.of("path", relative, "sha256", io.karatelabs.ext.common.Sha256.a(changed), "size", changed.length) : a).toList();
+               owner.put("artifacts", artifacts); byte[] modifiedOwner = json.writeValueAsBytes(owner); Files.write(ownerPath, modifiedOwner);
+               var modifiedOwners = new java.util.LinkedHashMap<>(owners);
+               modifiedOwners.put(runId, java.util.Map.of("path", "runs/" + runId + "/original-authoring-record.json", "sha256", io.karatelabs.ext.common.Sha256.a(modifiedOwner), "size", modifiedOwner.length));
+               store.update(f -> { var data = new java.util.LinkedHashMap<>(f.data()); data.put("nativeAuthoringRuns", modifiedOwners); return f.withData(data); });
+            }
+            assertTrue(variant, NativeTransportProof.find(flow.workspace(), manifest, runId, "authoring").isEmpty());
+            var issues = new java.util.ArrayList<String>();
+            assertTrue(variant, NativeTransportProof.readHistory(flow.workspace(), issues).isEmpty());
+            assertTrue(variant + issues, issues.stream().anyMatch(i -> i.startsWith("diagnosis.transport.invalid:")));
+         } finally {
+            Files.write(mirror, receiptBytes); Files.write(nativePath, receiptBytes); Files.write(ownerPath, ownerBytes);
+            store.update(f -> { var data = new java.util.LinkedHashMap<>(f.data()); data.put("nativeAuthoringRuns", owners); return f.withData(data); });
+         }
+         assertTrue(variant, NativeTransportProof.find(flow.workspace(), manifest, runId, "authoring").isPresent());
+         assertEquals(requests, flow.sut.requests().size());
+      }
    }
 
    private static void assertNoBug(FlowProbe flow) { assertFalse(Files.exists(flow.workspace().resolve("bugs/bugs.json"))); }
