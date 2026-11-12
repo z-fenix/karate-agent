@@ -9,6 +9,23 @@ import static org.junit.Assert.*;
 public class ControlledEvaluationEntryTest {
    @Rule public TemporaryFolder temp = new TemporaryFolder();
 
+   @Test public void retryV3ExplicitScopeValidatesFullPredecessorsBeforeConfigAndLegacyV2CannotActivateIt() throws Exception {
+      var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "DO NOT LOAD");
+      String authorization = "deepseek-flash-276-retry-v3-2026-11-12";
+      var result = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, authorization, "retry-v3-smoke", "fixture.env");
+      assertEquals("INCOMPLETE", result.get("status")); assertEquals("PREDECESSOR_REJECTED_ZERO_DISPATCH", result.get("reason"));
+      var summary = SkillBehaviorEvaluationIT.requestedEvaluation(root, false, "", "retry-v3-summary", "fixture.env");
+      assertEquals("INCOMPLETE", summary.get("status")); assertEquals("RETRY_V3_LINEAGE_LOCKED_MISSING_OR_INCONSISTENT", summary.get("reason"));
+      for (String phase : new String[]{"retry-v2-smoke", "retry-v2-full", "retry-v3-smoke", "retry-v3-full"}) {
+         var legacy = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, SkillBehaviorEvaluationIT.RETRY_AUTHORIZATION, phase, "fixture.env");
+         assertEquals("INCOMPLETE", legacy.get("status")); assertEquals("RETRY_V3_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH", legacy.get("reason"));
+      }
+      assertEquals("EVALUATION_UNAVAILABLE", SkillBehaviorEvaluationIT.requestedEvaluation(root, false, authorization, "retry-v3-smoke", "fixture.env").get("status"));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT)));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-retry-v3")));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-retry-v3.claim")));
+   }
+
    @Test public void ordinaryModeAndMissingAuthorizationNeverReadConfigOrConstructTransport() throws Exception {
       var root = temp.newFolder().toPath();
       for (String phase : new String[]{"baseline", "application", "smoke", "full"}) {
@@ -37,11 +54,11 @@ public class ControlledEvaluationEntryTest {
       assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-retry-v2")));
    }
 
-   @Test public void retryV2PinsMustValidateBeforeCredentialLoadingAndSummaryNeverLoadsConfig() throws Exception {
+   @Test public void retiredRetryV2CannotLoadCredentialsAndItsSummaryStaysPure() throws Exception {
       var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "DO NOT READ THIS CONFIG");
       String authorization = "deepseek-flash-276-retry-v2-2026-11-12";
       var run = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, authorization, "retry-v2-smoke", "fixture.env");
-      assertEquals("INCOMPLETE", run.get("status")); assertEquals("PREDECESSOR_REJECTED_ZERO_DISPATCH", run.get("reason"));
+      assertEquals("INCOMPLETE", run.get("status")); assertEquals("RETRY_V3_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH", run.get("reason"));
       var summary = SkillBehaviorEvaluationIT.requestedEvaluation(root, false, "", "retry-v2-summary", "fixture.env");
       assertEquals("INCOMPLETE", summary.get("status")); assertEquals("RETRY_LINEAGE_LOCKED_MISSING_OR_INCONSISTENT", summary.get("reason"));
       assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT)));

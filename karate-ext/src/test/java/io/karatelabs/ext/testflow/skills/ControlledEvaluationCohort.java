@@ -11,6 +11,17 @@ import java.util.UUID;
 
 /** Only the controlled session can grade LIVE. Generic clients/imported DTOs cannot enter this path. */
 final class ControlledEvaluationCohort {
+   static Map<String, Object> runV3(ControlledEvaluationSession.V2Predecessor predecessor, ControlledEvaluationConfig config, String phase) {
+      if (!predecessor.original().identity().equals(config.identity())) throw new IllegalArgumentException("retry-v3 identity mismatch");
+      return run(predecessor.successor(), config, phase, null, predecessor);
+   }
+   static Map<String, Object> inspectV3(ControlledEvaluationSession.V2Predecessor predecessor) {
+      try (var session = ControlledEvaluationSession.inspectV3(predecessor)) { return summary(session, "READ_ONLY_REGRADE"); }
+      catch (RuntimeException failure) {
+         var result = new LinkedHashMap<String, Object>(missing()); result.put("reason", "RETRY_V3_LINEAGE_LOCKED_MISSING_OR_INCONSISTENT");
+         result.put("inheritedAttemptsReserved", "UNVERIFIED"); result.put("newAttemptsReserved", "UNKNOWN"); result.put("attemptsReserved", "UNKNOWN"); return result;
+      }
+   }
    static Map<String, Object> runRetry(ControlledEvaluationSession.Predecessor predecessor, ControlledEvaluationConfig config, String phase) {
       if (!predecessor.identity().equals(config.identity())) throw new IllegalArgumentException("retry identity mismatch");
       return run(predecessor.successor(), config, phase, predecessor);
@@ -26,8 +37,12 @@ final class ControlledEvaluationCohort {
    }
    static Map<String, Object> run(Path root, ControlledEvaluationConfig config, String phase) { return run(root, config, phase, null); }
    private static Map<String, Object> run(Path root, ControlledEvaluationConfig config, String phase, ControlledEvaluationSession.Predecessor predecessor) {
+      return run(root, config, phase, predecessor, null);
+   }
+   private static Map<String, Object> run(Path root, ControlledEvaluationConfig config, String phase, ControlledEvaluationSession.Predecessor predecessor, ControlledEvaluationSession.V2Predecessor v2Predecessor) {
       if (!List.of("smoke", "full").contains(phase)) throw new IllegalArgumentException("explicit smoke/full phase required");
-      try (var session = predecessor == null ? ControlledEvaluationSession.open(root, config.identity()) : ControlledEvaluationSession.openRetry(predecessor)) {
+      try (var session = v2Predecessor != null ? ControlledEvaluationSession.openV3(v2Predecessor)
+         : predecessor == null ? ControlledEvaluationSession.open(root, config.identity()) : ControlledEvaluationSession.openRetry(predecessor)) {
          // Validate all retained evidence before constructing a client, including after a process restart.
          for (var record : session.records()) BehaviorScenarioRunner.validateControlled(session, record);
          if (phase.equals("full") && (!session.hasSlot("answered-question", "baseline") || !session.hasSlot("answered-question", "application")))
@@ -53,7 +68,7 @@ final class ControlledEvaluationCohort {
          return persist(session, phase.equals("smoke") ? "SMOKE_OBSERVED" : "FULL_OBSERVED");
       } catch (RuntimeException failure) {
          // No client construction when a cohort cannot resume. Inspection never needs credentials or network.
-         return predecessor == null ? inspect(root) : inspectRetry(predecessor);
+         return v2Predecessor != null ? inspectV3(v2Predecessor) : predecessor == null ? inspect(root) : inspectRetry(predecessor);
       }
    }
 

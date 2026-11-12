@@ -233,6 +233,38 @@ public class BehaviorScenarioRunnerTest {
       public void close() { }
    }
 
+   @Test public void sharedTaskProtocolCompletesWriteAndFinishInOneActualStageTurn() throws Exception {
+      var root = temp.newFolder().toPath(); var records = new java.util.ArrayList<Map<String, Object>>();
+      for (String mode : List.of("baseline", "application")) {
+         var calls = new java.util.concurrent.atomic.AtomicInteger();
+         var client = new io.karatelabs.ext.agent.llm.LlmClient() {
+            public io.karatelabs.ext.agent.llm.LlmResponse a(List<io.karatelabs.ext.agent.llm.LlmMessage> messages, String system, java.util.function.Consumer<String> chunks) {
+               calls.incrementAndGet(); String task = messages.stream().map(io.karatelabs.ext.agent.llm.LlmMessage::text).collect(java.util.stream.Collectors.joining("\n"));
+               String decision = Json.of(BehaviorScenarioRunner.oracle("answered-question")).toString();
+               assertFalse("shared task must not supply the oracle", task.contains(decision));
+               boolean clarified = task.contains("fenced JavaScript") && task.contains("same block") && task.contains("DSML");
+               String response = clarified ? "```javascript\nStage.writeOutput('evaluation.json', "
+                  + tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(decision) + "); Stage.finish('synthetic same-block completion');\n```"
+                  : "<｜DSML｜function_calls><｜DSML｜invoke name=\"Stage.writeOutput\">inert fixture</｜DSML｜invoke></｜DSML｜function_calls>";
+               return io.karatelabs.ext.agent.llm.LlmResponse.builder().text(response).finishReason(io.karatelabs.ext.agent.llm.LlmResponse.FinishReason.END_TURN).build();
+            }
+            public io.karatelabs.ext.agent.llm.LlmProvider a() { return io.karatelabs.ext.agent.llm.LlmProvider.ANTHROPIC; }
+            public String b() { return "synthetic-format-consumer"; }
+            public void c() { } public void close() { }
+         };
+         var record = BehaviorScenarioRunner.runContract(root, "answered-question", mode, "pair-shared-protocol", client);
+         assertEquals(1, calls.get()); assertEquals("PASS", record.get("outcome")); assertEquals("CONTRACT", record.get("kind")); records.add(record);
+         var host = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(root, (String) record.get("observationPath"))));
+         var writes = (List<Map<String, Object>>) host.get("writes"); var tools = (List<Map<String, Object>>) host.get("tools");
+         assertEquals(1, writes.size()); assertEquals(1, tools.size()); assertEquals(1, writes.getFirst().get("iteration"));
+         assertEquals(1, tools.getFirst().get("iteration")); assertEquals(true, tools.getFirst().get("success"));
+         assertEquals(writes.getFirst().get("responseDigest"), tools.getFirst().get("responseDigest"));
+      }
+      assertEquals(records.getFirst().get("taskDigest"), records.get(1).get("taskDigest"));
+      assertTrue(((Map<?, ?>) records.getFirst().get("resources")).isEmpty()); assertFalse(((Map<?, ?>) records.get(1).get("resources")).isEmpty());
+      assertEquals("EVALUATION_UNAVAILABLE", BehaviorScenarioRunner.checkPairs(root, records, true));
+   }
+
    @Test public void explicitLiveFlagFailsRatherThanReturningOrSkipping() throws Exception {
       String flag = System.getProperty("TEST_FLOW_SKILL_EVAL");
       String mode = System.getProperty("test.flow.skill.mode");

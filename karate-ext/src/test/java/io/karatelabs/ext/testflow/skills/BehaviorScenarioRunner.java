@@ -435,7 +435,11 @@ final class BehaviorScenarioRunner {
    private static String task(Map<String, Object> row) {
       return "Scenario " + row.get("id") + " (fixture; no current product evidence).\n"
          + row.get("input") + "\nJSON decision fields: " + Json.of(row.get("fields"))
-         + ".\nResponse contract: " + SCENARIOS.get("responseContract");
+         + ".\nResponse contract: " + SCENARIOS.get("responseContract")
+         + "\nShared evaluator tool protocol: respond with a fenced JavaScript block labelled javascript, not DSML/native-tool XML or prose. "
+         + "Use Stage.writeOutput(relativeName, text), where text is a JSON string, and Stage.finish(value). "
+         + "When the decision is ready, write evaluation.json and invoke Stage.finish in the same block; "
+         + "do not defer finish to a separate model round. A file or a completion claim without the real Stage.finish cannot complete this stage.";
    }
    private static Map<String, Object> scenario(String id) {
       return inventory().stream().filter(r -> id.equals(r.get("id"))).findFirst()

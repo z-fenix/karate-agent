@@ -82,6 +82,85 @@ final class ControlledEvaluationSession implements AutoCloseable {
             && Integer.valueOf(1).equals(summary.get("attemptsReserved")) && List.of().equals(summary.get("records")));
       }
    }
+   record V2Predecessor(Predecessor original, Map<String, String> hashes, Map<String, Integer> sizes, String buildDigest, String finalHash) {
+      V2Predecessor {
+         hashes = Map.copyOf(hashes); sizes = Map.copyOf(sizes);
+         check(java.util.Set.of("journal.jsonl", "transport/2.json", "transport/3.json", "summary.json", "claim").equals(hashes.keySet()) && sizes.keySet().equals(hashes.keySet()));
+         check("owned-loopback".equals(original.identity().get("service")) || (V2_HASHES.equals(hashes) && V2_SIZES.equals(sizes)
+            && V2_BUILD.equals(buildDigest) && V2_TAIL.equals(finalHash)));
+      }
+      Path root() { return original.successor(); }
+      Path successor() { return original.root().resolveSibling(original.root().getFileName() + "-retry-v3"); }
+      Path claim() { return successor().resolveSibling(successor().getFileName() + ".claim"); }
+      Map<String, Object> binding() {
+         return Map.ofEntries(Map.entry("authorization", SkillBehaviorEvaluationIT.V3_AUTHORIZATION), Map.entry("original", original.binding()),
+            Map.entry("predecessor", root().toString()), Map.entry("hashes", hashes), Map.entry("sizes", sizes), Map.entry("buildDigest", buildDigest),
+            Map.entry("finalHash", finalHash), Map.entry("inheritedAttempts", 3), Map.entry("inheritedSlots", Map.of("answered-question/baseline", 3)),
+            Map.entry("slotLimitException", Map.of("answered-question/baseline", 6)), Map.entry("defaultSlotLimit", 3), Map.entry("globalRequestLimit", 276));
+      }
+      void validate() {
+         original.validate(); var texts = new LinkedHashMap<String, String>();
+         for (String file : hashes.keySet()) {
+            String text = file.equals("claim") ? BehaviorScenarioRunner.read(original.claim().getParent(), original.claim().getFileName().toString())
+               : BehaviorScenarioRunner.read(root(), file);
+            byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+            check(bytes.length == sizes.get(file) && Sha256.a(bytes).equals(hashes.get(file))); texts.put(file, text);
+         }
+         var expectedClaim = Map.of("version", "controlled-retry-v2", "identity", original.identity(), "lineage", original.binding(), "buildDigest", buildDigest);
+         check(expectedClaim.equals(BehaviorScenarioRunner.parse(texts.get("claim"))));
+         String journal = texts.get("journal.jsonl"), previous = "GENESIS"; check(journal.endsWith("\n")); var lines = journal.lines().toList(); check(lines.size() == 7);
+         List<Map<String, Object>> events = new ArrayList<>();
+         for (int i = 0; i < lines.size(); i++) {
+            var event = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(lines.get(i))); var unsigned = new LinkedHashMap<>(event); var hash = unsigned.remove("hash");
+            check(Integer.valueOf(i + 1).equals(event.get("sequence")) && previous.equals(event.get("previous")) && Sha256.a(Json.of(unsigned).toString()).equals(hash));
+            previous = (String) hash; events.add(event);
+         }
+         check(finalHash.equals(previous)); var header = events.getFirst();
+         check("HEADER".equals(header.get("type")) && "controlled-cohort-v1".equals(header.get("version")) && buildDigest.equals(header.get("buildDigest"))
+            && original.identity().equals(header.get("identity")) && original.binding().equals(header.get("lineage")));
+         check("BEGIN".equals(events.get(1).get("type")) && "answered-question/baseline".equals(events.get(1).get("slot"))
+            && "STOP".equals(events.getLast().get("type")) && events.getLast().get("reason") instanceof String);
+         for (int ordinal = 2; ordinal <= 3; ordinal++) {
+            var reserve = events.get(2 * ordinal - 2); var settle = events.get(2 * ordinal - 1); String path = "transport/" + ordinal + ".json";
+            check("RESERVE".equals(reserve.get("type")) && "SETTLE".equals(settle.get("type"))
+               && Integer.valueOf(ordinal).equals(reserve.get("ordinal")) && Integer.valueOf(ordinal).equals(settle.get("ordinal"))
+               && "answered-question/baseline".equals(reserve.get("slot")) && "answered-question/baseline".equals(settle.get("slot"))
+               && Boolean.FALSE.equals(reserve.get("imageDelivered")) && path.equals(settle.get("receiptPath"))
+               && hashes.get(path).equals(settle.get("receiptDigest")) && "OBSERVED".equals(settle.get("status")));
+            for (String field : List.of("requestDigest", "systemPromptDigest", "messagesDigest")) check(reserve.get(field) instanceof String value && value.matches("[a-f0-9]{64}"));
+            // Only pinned accounting metadata is consumed, never reasoning or an intermediate decision as proof.
+            var receipt = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(texts.get(path)));
+            check("OBSERVED".equals(receipt.get("status")) && "RESPONSE_OBSERVED".equals(receipt.get("settlement")) && "end_turn".equals(receipt.get("finishReason"))
+               && Integer.valueOf(ordinal).equals(receipt.get("ordinal")) && Integer.valueOf(1).equals(receipt.get("dispatches"))
+               && Boolean.TRUE.equals(receipt.get("requestObserved")) && Integer.valueOf(200).equals(receipt.get("httpStatus"))
+               && receipt.get("requestBytes") instanceof Integer bytes && bytes > 0 && receipt.get("requestBytes").equals(receipt.get("observedBytes"))
+               && "answered-question".equals(receipt.get("scenarioId")) && "baseline".equals(receipt.get("mode")) && "baseline-answered-question".equals(receipt.get("stageRunId"))
+               && "POST".equals(receipt.get("method")) && original.identity().get("endpoint").equals(receipt.get("endpoint"))
+               && original.identity().equals(receipt.get("identity")) && "deepseek-flash".equals(receipt.get("model"))
+               && reserve.get("requestDigest").equals(receipt.get("requestDigest")) && receipt.get("responseDigest") instanceof String digest && digest.matches("[a-f0-9]{64}"));
+            var request = BehaviorScenarioRunner.object(receipt.get("request"));
+            check(Integer.valueOf(2048).equals(request.get("max_tokens")) && "deepseek-flash".equals(request.get("model")) && Boolean.TRUE.equals(request.get("stream")));
+            for (String field : List.of("inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens"))
+               check(receipt.get(field) instanceof Integer n && n >= 0 && n <= (field.equals("outputTokens") ? 2048 : 1000000));
+         }
+         var summary = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(texts.get("summary.json")));
+         check("INCOMPLETE".equals(summary.get("status")) && "INCOMPLETE".equals(summary.get("liveAcceptance")) && original.identity().equals(summary.get("identity"))
+            && Integer.valueOf(3).equals(summary.get("attemptsReserved")) && Integer.valueOf(1).equals(summary.get("inheritedAttemptsReserved"))
+            && Integer.valueOf(2).equals(summary.get("newAttemptsReserved")) && List.of().equals(summary.get("records"))
+            && Integer.valueOf(273).equals(summary.get("remainingRequests")) && Boolean.FALSE.equals(summary.get("smokeMechanicsObserved"))
+            && original.binding().equals(summary.get("lineage")) && root().toString().equals(summary.get("cohortRoot")));
+      }
+   }
+   private static final String V2_BUILD = "cc68090b401600feccfb33fd5ff016dfa8fd487319fdf981011e54b9da4d1b90";
+   private static final String V2_TAIL = "7be621f925705ed9a0e7b27f6f21b6766226f83d3ba5152dd9653aaf95cbe815";
+   private static final Map<String, String> V2_HASHES = Map.of("journal.jsonl", "eb9cc29527efa33cd0a3dd094dc9fd26af3ca6c4f3c0d94640bfa74b4dad8ca6",
+      "transport/2.json", "87b7dec23b500d3ae71921b2680b7dd800491bcb76f00a8591c0d240cf52f279", "transport/3.json", "8ddbe14c9739560791b729415e3df6900c8c203f69885faed299e59609c5d3f5",
+      "summary.json", "2fd8cdfa05c5ad594d2bca5c31944f485551a822c53a76be00afce44ad8069ac", "claim", "a30bb635f3c907acba8867365adafe0085134ed8d8c5d64f22ad5893f683f3f0");
+   private static final Map<String, Integer> V2_SIZES = Map.of("journal.jsonl", 3867, "transport/2.json", 63521, "transport/3.json", 61236, "summary.json", 212243, "claim", 1416);
+   static V2Predecessor approvedV2Predecessor(Path root) { return new V2Predecessor(approvedPredecessor(root), V2_HASHES, V2_SIZES, V2_BUILD, V2_TAIL); }
+   static ControlledEvaluationSession openV3(V2Predecessor predecessor) { return open(predecessor.successor(), predecessor.original().identity(), true, null, predecessor); }
+   static ControlledEvaluationSession inspectV3(V2Predecessor predecessor) { return open(predecessor.successor(), predecessor.original().identity(), false, null, predecessor); }
+
    private static final String OLD_BUILD = "6ba59dc3090c6e1217160a87553f0fd2d6c4322d8ef30ef91120cd52d5a88e93";
    private static final String OLD_TAIL = "573110184f48df27a8ee0c1972d7a8090289545fbb07b67aff6367de1e28e172";
    private static final Map<String, String> LIVE_HASHES = Map.of("journal.jsonl", "83fe1c5cc3c07b441b16aa6e67eb1d320c8983845708db7d3e4fcb90075fafef",
@@ -101,8 +180,9 @@ final class ControlledEvaluationSession implements AutoCloseable {
       return open(predecessor.successor(), predecessor.identity(), false, predecessor);
    }
    synchronized int newAttempts() { return reservations.size(); }
-   int inheritedAttempts() { return predecessor == null ? 0 : 1; }
-   private int inheritedSlot(String slot) { return predecessor != null && "answered-question/baseline".equals(slot) ? 1 : 0; }
+   int inheritedAttempts() { return v2Predecessor != null ? 3 : predecessor == null ? 0 : 1; }
+   private int inheritedSlot(String slot) { return "answered-question/baseline".equals(slot) ? inheritedAttempts() : 0; }
+   private int slotLimit(String slot) { return v2Predecessor != null && "answered-question/baseline".equals(slot) ? 6 : 3; }
 
    private static final String BUILD_DIGEST = buildDigest();
    private static String buildDigest() {
@@ -125,6 +205,7 @@ final class ControlledEvaluationSession implements AutoCloseable {
    private final Path root;
    private final Map<String, Object> identity;
    private final Predecessor predecessor;
+   private final V2Predecessor v2Predecessor;
    private FileChannel lockChannel, journal;
    private FileLock lock;
    private final Map<String, String> slots = new LinkedHashMap<>();
@@ -134,8 +215,8 @@ final class ControlledEvaluationSession implements AutoCloseable {
    private String previous = "GENESIS";
    private boolean stopped;
 
-   private ControlledEvaluationSession(Path root, Map<String, Object> identity, Predecessor predecessor) {
-      this.root = root; this.identity = Map.copyOf(identity); this.predecessor = predecessor;
+   private ControlledEvaluationSession(Path root, Map<String, Object> identity, Predecessor predecessor, V2Predecessor v2Predecessor) {
+      this.root = root; this.identity = Map.copyOf(identity); this.predecessor = predecessor; this.v2Predecessor = v2Predecessor;
    }
    static ControlledEvaluationSession open(Path root, Map<String, Object> identity) { return open(root, identity, true, null); }
    static ControlledEvaluationSession inspect(Path root) {
@@ -144,9 +225,16 @@ final class ControlledEvaluationSession implements AutoCloseable {
       return open(root, BehaviorScenarioRunner.object(header.get("identity")), false, null);
    }
    private static ControlledEvaluationSession open(Path root, Map<String, Object> identity, boolean writable, Predecessor predecessor) {
-      var session = new ControlledEvaluationSession(root.toAbsolutePath().normalize(), identity, predecessor);
+      return open(root, identity, writable, predecessor, null);
+   }
+   private static ControlledEvaluationSession open(Path root, Map<String, Object> identity, boolean writable, Predecessor predecessor, V2Predecessor v2Predecessor) {
+      var session = new ControlledEvaluationSession(root.toAbsolutePath().normalize(), identity, predecessor, v2Predecessor);
       try {
-         if (predecessor == null) check(!Files.exists(session.root.resolveSibling(session.root.getFileName() + ".claim"), LinkOption.NOFOLLOW_LINKS));
+         if (predecessor == null && v2Predecessor == null) check(!Files.exists(session.root.resolveSibling(session.root.getFileName() + ".claim"), LinkOption.NOFOLLOW_LINKS));
+         if (v2Predecessor != null) {
+            check(session.root.equals(v2Predecessor.successor())); v2Predecessor.validate();
+            if (!writable) check(Files.isRegularFile(BehaviorScenarioRunner.confined(root, "journal.jsonl"), LinkOption.NOFOLLOW_LINKS));
+         }
          if (predecessor != null) {
             check(session.root.equals(predecessor.successor())); predecessor.validate();
             if (!writable) check(Files.isRegularFile(BehaviorScenarioRunner.confined(root, "journal.jsonl"), LinkOption.NOFOLLOW_LINKS));
@@ -157,15 +245,17 @@ final class ControlledEvaluationSession implements AutoCloseable {
          session.lock = session.lockChannel.tryLock();
          check(session.lock != null);
          Path journalPath = BehaviorScenarioRunner.confined(root, "journal.jsonl");
-         if (predecessor != null) {
-            String claim = Json.of(Map.of("version", "controlled-retry-v2", "identity", identity, "lineage", predecessor.binding(), "buildDigest", BUILD_DIGEST)).toStringPretty();
+         if (predecessor != null || v2Predecessor != null) {
+            Path claimPath = v2Predecessor != null ? v2Predecessor.claim() : predecessor.claim();
+            String claim = Json.of(Map.of("version", v2Predecessor != null ? "controlled-retry-v3" : "controlled-retry-v2",
+               "identity", identity, "lineage", session.lineage(), "buildDigest", BUILD_DIGEST)).toStringPretty();
             if (Files.exists(journalPath, LinkOption.NOFOLLOW_LINKS)) {
                check(BehaviorScenarioRunner.parse(claim).equals(BehaviorScenarioRunner.parse(
-                  BehaviorScenarioRunner.read(predecessor.claim().getParent(), predecessor.claim().getFileName().toString()))));
+                  BehaviorScenarioRunner.read(claimPath.getParent(), claimPath.getFileName().toString()))));
             } else {
-               check(writable && !Files.exists(predecessor.claim(), LinkOption.NOFOLLOW_LINKS));
+               check(writable && !Files.exists(claimPath, LinkOption.NOFOLLOW_LINKS));
                // An orphan claim is deliberately not recoverable: it prevents reset after a crash/deletion.
-               writeNew(predecessor.claim().getParent(), predecessor.claim().getFileName().toString(), claim);
+               writeNew(claimPath.getParent(), claimPath.getFileName().toString(), claim);
             }
          }
          if (Files.exists(journalPath)) {
@@ -186,7 +276,7 @@ final class ControlledEvaluationSession implements AutoCloseable {
             StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS);
          if (session.sequence == 0) {
             var header = new LinkedHashMap<String, Object>(); header.put("identity", identity); header.put("version", "controlled-cohort-v1"); header.put("buildDigest", BUILD_DIGEST);
-            if (predecessor != null) header.put("lineage", predecessor.binding());
+            if (!session.lineage().isEmpty()) header.put("lineage", session.lineage());
             session.append("HEADER", header);
          }
          return session;
@@ -205,8 +295,9 @@ final class ControlledEvaluationSession implements AutoCloseable {
    }
    synchronized int reserve(Slot slot, String request, String prompt, String messages, boolean image) {
       if (predecessor != null) predecessor.validate();
+      if (v2Predecessor != null) v2Predecessor.validate();
       check(!stopped && "STARTED".equals(slots.get(slot.key())) && attempts() < 276);
-      check(inheritedSlot(slot.key()) + reservations.values().stream().filter(r -> slot.key().equals(r.get("slot"))).count() < 3);
+      check(inheritedSlot(slot.key()) + reservations.values().stream().filter(r -> slot.key().equals(r.get("slot"))).count() < slotLimit(slot.key()));
       check(reservations.size() == receipts.size());
       for (String hash : List.of(request, prompt, messages)) check(hash.matches("[a-f0-9]{64}"));
       int ordinal = attempts() + 1;
@@ -231,7 +322,7 @@ final class ControlledEvaluationSession implements AutoCloseable {
    }
    synchronized void stop(String reason) { if (!stopped) append("STOP", Map.of("reason", reason)); }
    synchronized int attempts() { return inheritedAttempts() + reservations.size(); }
-   Map<String, Object> lineage() { return predecessor == null ? Map.of() : predecessor.binding(); }
+   Map<String, Object> lineage() { return v2Predecessor != null ? v2Predecessor.binding() : predecessor == null ? Map.of() : predecessor.binding(); }
    synchronized boolean blocked() { return stopped || reservations.size() != receipts.size() || slots.containsValue("STARTED"); }
    synchronized boolean hasSlot(String scenario, String mode) { return slots.containsKey(scenario + "/" + mode); }
    synchronized List<Map<String, Object>> records() { return List.copyOf(records); }
@@ -268,13 +359,13 @@ final class ControlledEvaluationSession implements AutoCloseable {
       switch (type) {
          case "HEADER" -> check(sequence == 0 && identity.equals(event.get("identity")) && "controlled-cohort-v1".equals(event.get("version"))
             && BUILD_DIGEST.equals(event.get("buildDigest"))
-            && (predecessor == null ? !event.containsKey("lineage") : predecessor.binding().equals(event.get("lineage"))));
+            && (lineage().isEmpty() ? !event.containsKey("lineage") : lineage().equals(event.get("lineage"))));
          case "BEGIN" -> { check(!stopped && !slots.containsKey(key) && !slots.containsValue("STARTED")); slots.put(key, "STARTED"); }
          case "RESERVE" -> {
             int ordinal = ((Number) event.get("ordinal")).intValue();
             check(!stopped && "STARTED".equals(slots.get(key)) && ordinal == attempts() + 1 && ordinal <= 276
                && reservations.size() == receipts.size()
-               && inheritedSlot(key) + reservations.values().stream().filter(r -> key.equals(r.get("slot"))).count() < 3);
+               && inheritedSlot(key) + reservations.values().stream().filter(r -> key.equals(r.get("slot"))).count() < slotLimit(key));
             reservations.put(ordinal, event);
          }
          case "SETTLE" -> {

@@ -15,6 +15,65 @@ import static org.junit.Assert.*;
 public class ControlledEvaluationCohortTest {
    @Rule public TemporaryFolder temp = new TemporaryFolder();
 
+   @Test public void retryV3UsesOnlyNewCompletedRecordsWithInheritedThreeAndFreshProcessSmokeReuse() throws Exception {
+      var calls = new AtomicInteger(); var server = server(calls, false);
+      var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
+      var p = ControlledEvaluationSessionTest.v2Predecessor(temp.newFolder().toPath(), config.identity());
+      try {
+         var smoke = ControlledEvaluationCohort.runV3(p, config, "smoke");
+         assertEquals(5, smoke.get("attemptsReserved")); assertEquals(3, smoke.get("inheritedAttemptsReserved")); assertEquals(2, smoke.get("newAttemptsReserved"));
+         assertEquals(2, calls.get()); assertEquals(2, ((List<?>) smoke.get("records")).size());
+         assertEquals(List.of(4), ((Map<?, ?>) ((List<?>) smoke.get("records")).getFirst()).get("transportOrdinals"));
+         var original = p.original(); var manifest = original.root().resolveSibling("synthetic-v3-pins.json");
+         Files.writeString(manifest, Json.of(Map.of("original", Map.of("root", original.root().toString(), "identity", original.identity(), "hashes", original.hashes(), "sizes", original.sizes(),
+            "buildDigest", original.buildDigest(), "finalHash", original.finalHash()), "hashes", p.hashes(), "sizes", p.sizes(), "buildDigest", p.buildDigest(), "finalHash", p.finalHash())).toString());
+         var log = original.root().resolveSibling("v3-offline-restart.log");
+         var process = new ProcessBuilder(PathJava(), "-cp", System.getProperty("java.class.path"), ControlledEvaluationCohortTest.class.getName(), manifest.toString(), "v3")
+            .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+         assertTrue(process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)); assertEquals(Files.readString(log), 0, process.exitValue());
+         assertEquals(5, ControlledEvaluationCohort.runV3(p, config, "smoke").get("attemptsReserved")); assertEquals(2, calls.get());
+         var full = ControlledEvaluationCohort.runV3(p, config, "full");
+         assertEquals(94, calls.get()); assertEquals(97, full.get("attemptsReserved")); assertEquals(94, full.get("newAttemptsReserved"));
+         assertEquals("OFFLINE_TRANSPORT_PASS", full.get("status")); assertEquals("INCOMPLETE", full.get("liveAcceptance"));
+         assertEquals(92, ((List<?>) full.get("records")).size());
+         assertEquals(97, ControlledEvaluationCohort.inspectV3(p).get("attemptsReserved")); assertEquals(94, calls.get());
+         assertEquals("OFFLINE_TRANSPORT_PASS", ControlledEvaluationCohort.runV3(p, config, "full").get("status")); assertEquals(94, calls.get());
+         Files.writeString(p.original().claim(), "tampered synthetic v2 claim");
+         assertEquals("INCOMPLETE", ControlledEvaluationCohort.runV3(p, config, "full").get("status")); assertEquals(94, calls.get());
+      } finally { server.stop(0); }
+   }
+
+   @Test public void retryV3DsmlRemainsInertAndWrittenDecisionWithoutRealFinishNeverEarnsCreditOrRetry() throws Exception {
+      for (String kind : List.of("dsml", "write-without-finish")) {
+         var calls = new AtomicInteger(); var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+         String decision = tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(Json.of(BehaviorScenarioRunner.oracle("answered-question")).toString());
+         String output = kind.equals("dsml") ? "<｜DSML｜function_calls><｜DSML｜invoke name=\"Stage.writeOutput\">Stage.writeOutput('execution-canary.txt','no'); Stage.finish('no');</｜DSML｜invoke></｜DSML｜function_calls>"
+            : "```javascript\nStage.writeOutput('evaluation.json'," + decision + ");\n```";
+         server.createContext("/anthropic/v1/messages", e -> {
+            calls.incrementAndGet(); e.getRequestBody().readAllBytes(); byte[] bytes = ControlledEvaluationTransportTest.stream(output, "end_turn").getBytes(StandardCharsets.UTF_8);
+            e.getResponseHeaders().set("Content-Type", "text/event-stream"); e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); e.close();
+         }); server.start();
+         var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
+         var p = ControlledEvaluationSessionTest.v2Predecessor(temp.newFolder().toPath(), config.identity());
+         try {
+            var failed = ControlledEvaluationCohort.runV3(p, config, "smoke");
+            assertEquals(kind, 3, calls.get()); assertEquals(6, failed.get("attemptsReserved")); assertEquals(3, failed.get("newAttemptsReserved"));
+            assertEquals("INCOMPLETE", failed.get("status")); assertTrue(((List<?>) failed.get("records")).isEmpty());
+            var failure = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(p.successor(), "observed/pair-answered-question/baseline/failure.json")));
+            var observation = (Map<?, ?>) failure.get("observation");
+            assertEquals(kind.equals("dsml"), ((List<?>) observation.get("writes")).isEmpty());
+            if (kind.equals("dsml")) {
+               assertTrue(((List<?>) observation.get("tools")).isEmpty());
+               assertTrue(((List<Map<String, Object>>) observation.get("events")).stream().noneMatch(e -> "tool_request".equals(e.get("type"))));
+            }
+            try (var files = Files.walk(p.successor())) { assertTrue(files.noneMatch(f -> "execution-canary.txt".equals(f.getFileName().toString()))); }
+            assertEquals("INCOMPLETE", ControlledEvaluationCohort.runV3(p, config, "smoke").get("status"));
+            assertEquals("INCOMPLETE", ControlledEvaluationCohort.runV3(p, config, "full").get("status"));
+            assertEquals(6, ControlledEvaluationCohort.inspectV3(p).get("attemptsReserved")); assertEquals(3, calls.get());
+         } finally { server.stop(0); }
+      }
+   }
+
    @Test public void retryV2SmokeFullUsesInheritedOrdinalAndCannotReplayFailedSuccessor() throws Exception {
       var calls = new AtomicInteger(); var server = server(calls, false, true);
       var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
@@ -211,7 +270,16 @@ public class ControlledEvaluationCohortTest {
    private static String PathJava() { return java.nio.file.Path.of(System.getProperty("java.home"), "bin/java").toString(); }
    public static void main(String[] args) {
       Map<String, Object> summary;
-      if (args.length == 2 && "retry".equals(args[1])) {
+      if (args.length == 2 && "v3".equals(args[1])) {
+         var pins = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(java.nio.file.Path.of(args[0]).getParent(), java.nio.file.Path.of(args[0]).getFileName().toString())));
+         var original = BehaviorScenarioRunner.object(pins.get("original")); var identity = BehaviorScenarioRunner.object(original.get("identity"));
+         if (!"owned-loopback".equals(identity.get("service"))) throw new AssertionError("synthetic loopback only");
+         var first = new ControlledEvaluationSession.Predecessor(java.nio.file.Path.of((String) original.get("root")), identity,
+            (Map) original.get("hashes"), (Map) original.get("sizes"), (String) original.get("buildDigest"), (String) original.get("finalHash"));
+         var p = new ControlledEvaluationSession.V2Predecessor(first, (Map) pins.get("hashes"), (Map) pins.get("sizes"), (String) pins.get("buildDigest"), (String) pins.get("finalHash"));
+         summary = ControlledEvaluationCohort.inspectV3(p);
+         if (!Integer.valueOf(5).equals(summary.get("attemptsReserved"))) throw new AssertionError("inherited three lost");
+      } else if (args.length == 2 && "retry".equals(args[1])) {
          var pins = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(java.nio.file.Path.of(args[0]).getParent(), java.nio.file.Path.of(args[0]).getFileName().toString())));
          var identity = BehaviorScenarioRunner.object(pins.get("identity"));
          if (!"owned-loopback".equals(identity.get("service"))) throw new AssertionError("synthetic loopback only");

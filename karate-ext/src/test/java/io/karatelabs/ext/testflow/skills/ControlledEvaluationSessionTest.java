@@ -143,6 +143,119 @@ public class ControlledEvaluationSessionTest {
       assertThrows(RuntimeException.class, () -> ControlledEvaluationSession.openRetry(p));
    }
 
+   static ControlledEvaluationSession.V2Predecessor v2Predecessor(java.nio.file.Path parent, Map<String, Object> identity) throws Exception {
+      var original = predecessor(parent, identity);
+      try (var session = ControlledEvaluationSession.openRetry(original)) {
+         var slot = session.begin("answered-question", "baseline");
+         for (int n = 2; n <= 3; n++) {
+            int ordinal = session.reserve(slot, "a".repeat(64), "b".repeat(64), "c".repeat(64), false);
+            var receipt = new java.util.LinkedHashMap<>(BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(Files.readString(original.root().resolve("transport/1.json")))));
+            receipt.put("ordinal", ordinal); receipt.put("status", "OBSERVED"); receipt.put("settlement", "RESPONSE_OBSERVED");
+            receipt.put("finishReason", "end_turn"); receipt.put("model", "deepseek-flash"); receipt.put("inputTokens", 17); receipt.put("outputTokens", 19);
+            receipt.put("cacheReadTokens", 0); receipt.put("cacheCreationTokens", 0);
+            String response = n == 2 ? "<DSML>synthetic inert final text</DSML>" : "```javascript\nStage.writeOutput('evaluation.json','{}');\n```";
+            receipt.put("response", response); receipt.put("responseDigest", io.karatelabs.ext.common.Sha256.a(response)); session.settle(slot, ordinal, receipt);
+         }
+         session.stop("SYNTHETIC_PROTOCOL_NOT_FINISHED");
+      }
+      Files.writeString(original.successor().resolve("summary.json"), io.karatelabs.common.Json.of(Map.ofEntries(Map.entry("status", "INCOMPLETE"), Map.entry("liveAcceptance", "INCOMPLETE"),
+         Map.entry("identity", identity), Map.entry("attemptsReserved", 3), Map.entry("inheritedAttemptsReserved", 1), Map.entry("newAttemptsReserved", 2), Map.entry("records", java.util.List.of()),
+         Map.entry("remainingRequests", 273), Map.entry("smokeMechanicsObserved", false), Map.entry("lineage", original.binding()), Map.entry("cohortRoot", original.successor().toString()))).toString());
+      Files.writeString(original.successor().resolve("evaluation.json"), "{\"synthetic\":\"uncompleted-intermediate\"}");
+      String journal = Files.readString(original.successor().resolve("journal.jsonl"));
+      var lines = journal.lines().toList();
+      return v2Pins(original, (String) BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(lines.getFirst())).get("buildDigest"),
+         (String) BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(lines.getLast())).get("hash"));
+   }
+   private static ControlledEvaluationSession.V2Predecessor v2Pins(ControlledEvaluationSession.Predecessor original, String build, String tail) throws Exception {
+      var hashes = new java.util.LinkedHashMap<String, String>(); var sizes = new java.util.LinkedHashMap<String, Integer>();
+      for (String file : java.util.List.of("journal.jsonl", "transport/2.json", "transport/3.json", "summary.json", "claim")) {
+         byte[] bytes = Files.readAllBytes(file.equals("claim") ? original.claim() : original.successor().resolve(file));
+         hashes.put(file, io.karatelabs.ext.common.Sha256.a(bytes)); sizes.put(file, bytes.length);
+      }
+      return new ControlledEvaluationSession.V2Predecessor(original, hashes, sizes, build, tail);
+   }
+
+   @Test public void retryV3InheritsThreeAndOnlyNamedBaselineHasSixAcrossLineage() throws Exception {
+      var p = v2Predecessor(temp.newFolder().toPath(), ControlledEvaluationConfig.loopback(12345).identity());
+      var original = Files.readAllBytes(p.original().root().resolve("journal.jsonl")); var v2 = Files.readAllBytes(p.root().resolve("journal.jsonl"));
+      try (var session = ControlledEvaluationSession.openV3(p)) {
+         assertEquals(3, session.attempts()); assertEquals(0, session.newAttempts()); assertTrue(session.records().isEmpty());
+         assertEquals(Map.of("answered-question/baseline", 6), session.lineage().get("slotLimitException"));
+         var baseline = session.begin("answered-question", "baseline");
+         for (int n = 4; n <= 6; n++) {
+            assertEquals(n, session.reserve(baseline, "a".repeat(64), "b".repeat(64), "c".repeat(64), false)); session.settle(baseline, n, Map.of("status", "OBSERVED"));
+         }
+         assertThrows(RuntimeException.class, () -> session.reserve(baseline, "a".repeat(64), "b".repeat(64), "c".repeat(64), false)); session.complete(baseline, Map.of("outcome", "VIOLATION"));
+         outer: for (var row : BehaviorScenarioRunner.inventory()) for (String mode : new String[]{"baseline", "application"}) {
+            if (session.attempts() == 276) break outer;
+            if (row.get("id").equals("answered-question") && mode.equals("baseline")) continue;
+            var slot = session.begin((String) row.get("id"), mode);
+            for (int n = 0; n < 3; n++) {
+               int ordinal = session.reserve(slot, "a".repeat(64), "b".repeat(64), "c".repeat(64), false); session.settle(slot, ordinal, Map.of("status", "OBSERVED"));
+            }
+            assertThrows(RuntimeException.class, () -> session.reserve(slot, "a".repeat(64), "b".repeat(64), "c".repeat(64), false)); session.complete(slot, Map.of("outcome", "VIOLATION"));
+         }
+         assertEquals(276, session.attempts()); assertEquals(273, session.newAttempts());
+      }
+      try (var session = ControlledEvaluationSession.openV3(p)) {
+         assertEquals(276, session.attempts());
+         var row = BehaviorScenarioRunner.inventory().getLast(); var remaining = session.begin((String) row.get("id"), "application");
+         assertThrows(RuntimeException.class, () -> session.reserve(remaining, "a".repeat(64), "b".repeat(64), "c".repeat(64), false));
+      }
+      assertArrayEquals(original, Files.readAllBytes(p.original().root().resolve("journal.jsonl"))); assertArrayEquals(v2, Files.readAllBytes(p.root().resolve("journal.jsonl")));
+      assertThrows(RuntimeException.class, () -> ControlledEvaluationSession.openRetry(p.original()));
+   }
+
+   @Test public void retryV3RejectsEveryPinnedPredecessorOrClaimTamperAndDeletedSuccessor() throws Exception {
+      for (String file : java.util.List.of("original", "journal.jsonl", "transport/2.json", "transport/3.json", "summary.json", "claim")) {
+         var p = v2Predecessor(temp.newFolder().toPath(), ControlledEvaluationConfig.loopback(12345).identity());
+         var path = file.equals("original") ? p.original().root().resolve("journal.jsonl") : file.equals("claim") ? p.original().claim() : p.root().resolve(file);
+         Files.writeString(path, "tampered"); assertThrows(file, RuntimeException.class, () -> ControlledEvaluationSession.openV3(p));
+         assertFalse(Files.exists(p.successor().resolve("journal.jsonl")));
+      }
+      var p = v2Predecessor(temp.newFolder().toPath(), ControlledEvaluationConfig.loopback(12345).identity());
+      try (var ignored = ControlledEvaluationSession.openV3(p)) { assertThrows(RuntimeException.class, () -> ControlledEvaluationSession.openV3(p)); }
+      try (var paths = Files.walk(p.successor())) { for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(path); }
+      assertThrows(RuntimeException.class, () -> ControlledEvaluationSession.openV3(p));
+      assertThrows(RuntimeException.class, () -> ControlledEvaluationSession.open(p.successor(), p.original().identity()));
+   }
+
+   @Test public void retryV3RejectsRehashedV2ClaimHeaderReceiptAndCountIncoherence() throws Exception {
+      for (String mutation : java.util.List.of("claim", "header", "receipt", "summary", "summary-lineage", "chain", "stop")) {
+         var p = v2Predecessor(temp.newFolder().toPath(), ControlledEvaluationConfig.loopback(12345).identity());
+         if (mutation.equals("receipt")) {
+            var receipt = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(Files.readString(p.root().resolve("transport/2.json")))); receipt.put("dispatches", 2);
+            Files.writeString(p.root().resolve("transport/2.json"), io.karatelabs.common.Json.of(receipt).toStringPretty());
+         }
+         if (mutation.equals("summary") || mutation.equals("summary-lineage")) {
+            var summary = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(Files.readString(p.root().resolve("summary.json"))));
+            if (mutation.equals("summary")) summary.put("inheritedAttemptsReserved", 0); else summary.put("lineage", Map.of());
+            Files.writeString(p.root().resolve("summary.json"), io.karatelabs.common.Json.of(summary).toStringPretty());
+         }
+         var result = new StringBuilder(); String previous = "GENESIS";
+         for (String line : Files.readString(p.root().resolve("journal.jsonl")).lines().toList()) {
+            var event = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(line)); event.remove("hash"); event.put("previous", previous);
+            if (event.get("type").equals("HEADER")) {
+               if (mutation.equals("chain")) event.put("previous", "wrong");
+               if (mutation.equals("header")) BehaviorScenarioRunner.object(event.get("lineage")).put("inheritedAttempts", 0);
+               if (mutation.equals("header") || mutation.equals("claim")) {
+                  var claim = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(Files.readString(p.original().claim())));
+                  if (mutation.equals("header")) claim.put("lineage", event.get("lineage"));
+                  else BehaviorScenarioRunner.object(claim.get("lineage")).put("inheritedAttempts", 0);
+                  Files.writeString(p.original().claim(), io.karatelabs.common.Json.of(claim).toStringPretty());
+               }
+            }
+            if (event.get("type").equals("SETTLE")) event.put("receiptDigest", io.karatelabs.ext.common.Sha256.a(Files.readString(p.root().resolve((String) event.get("receiptPath")))));
+            if (mutation.equals("stop") && event.get("type").equals("STOP")) event.put("type", "COMPLETE");
+            previous = io.karatelabs.ext.common.Sha256.a(io.karatelabs.common.Json.of(event).toString()); event.put("hash", previous); result.append(io.karatelabs.common.Json.of(event)).append('\n');
+         }
+         Files.writeString(p.root().resolve("journal.jsonl"), result);
+         var repinned = v2Pins(p.original(), p.buildDigest(), previous);
+         assertThrows(mutation, RuntimeException.class, () -> ControlledEvaluationSession.openV3(repinned)); assertFalse(Files.exists(p.successor().resolve("journal.jsonl")));
+      }
+   }
+
    @Test public void durableReservationPrecedesDispatchAndInterruptedSlotCannotReplay() throws Exception {
       var root = temp.newFolder().toPath();
       var config = ControlledEvaluationConfig.loopback(12345);
