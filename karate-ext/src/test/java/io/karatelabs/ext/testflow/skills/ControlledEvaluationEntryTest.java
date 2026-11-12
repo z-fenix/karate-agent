@@ -9,15 +9,31 @@ import static org.junit.Assert.*;
 public class ControlledEvaluationEntryTest {
    @Rule public TemporaryFolder temp = new TemporaryFolder();
 
-   @Test public void formatV6RequiresAuthenticatedHistoryBeforeConfigAndRetiresV5InMemory() throws Exception {
+   @Test public void currentV7AuthenticatesCarryBeforeConfigAndRetiresV6WithoutPredecessorAccess() throws Exception {
+      var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "INVALID MUST NOT LOAD");
+      String auth = "deepseek-flash-276-current-v7-2026-11-13";
+      assertEquals("PREDECESSOR_REJECTED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, "current-v7-run", "fixture.env").get("reason"));
+      for (String phase : new String[]{"current-v7-full", "format-v6-run", "full", "image-injection"})
+         assertEquals("CURRENT_V7_ONLY_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, phase, "fixture.env").get("reason"));
+      assertEquals("CURRENT_V7_REQUIRED_V6_RETIRED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, SkillBehaviorEvaluationIT.FORMAT_AUTHORIZATION, "format-v6-run", "fixture.env").get("reason"));
+      assertEquals("UNKNOWN", SkillBehaviorEvaluationIT.requestedEvaluation(root, false, "", "current-v7-summary", "fixture.env").get("attemptsReserved"));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT))); // Not even an old lock/directory.
+      var stopped = root.resolve(SkillBehaviorEvaluationIT.COHORT + "-format-v6"); Files.createDirectories(stopped); Files.writeString(stopped.resolve("journal.jsonl"), "untrusted stopped predecessor; must not inspect for retired run");
+      var before = ControlledEvaluationFormatTest.snapshot(stopped);
+      assertEquals("CURRENT_V7_REQUIRED_V6_RETIRED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, SkillBehaviorEvaluationIT.FORMAT_AUTHORIZATION, "full", "fixture.env").get("reason"));
+      assertEquals("CURRENT_V7_ONLY_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, "full", "fixture.env").get("reason"));
+      ControlledEvaluationFormatTest.assertSnapshot(before, stopped); assertFalse(Files.exists(stopped.resolve("cohort.lock")));
+   }
+
+   @Test public void retiredFormatV6DeniesBeforeConfigAndRetainsPureHistoricalSummary() throws Exception {
       var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "INVALID MUST NOT LOAD");
       var result = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, "deepseek-flash-276-format-v6-2026-11-12", "format-v6-run", "fixture.env");
-      assertEquals("PREDECESSOR_REJECTED_ZERO_DISPATCH", result.get("reason"));
+      assertEquals("CURRENT_V7_REQUIRED_V6_RETIRED_ZERO_DISPATCH", result.get("reason"));
       var old = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, SkillBehaviorEvaluationIT.PAIR_AUTHORIZATION, "image-pair-v5-run", "fixture.env");
       assertEquals("FORMAT_V6_REQUIRED_V5_RETIRED_ZERO_DISPATCH", old.get("reason"));
       assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-image-pair-v5")));
       for (String phase : new String[]{"format-v6-full", "image-v4-full", "image-pair-v5-run", "full", "candidate-count"}) {
-         assertEquals("FORMAT_V6_ONLY_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, "deepseek-flash-276-format-v6-2026-11-12", phase, "fixture.env").get("reason"));
+         assertEquals("CURRENT_V7_REQUIRED_V6_RETIRED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, "deepseek-flash-276-format-v6-2026-11-12", phase, "fixture.env").get("reason"));
       }
       assertEquals("UNKNOWN", SkillBehaviorEvaluationIT.requestedEvaluation(root, false, "", "format-v6-summary", "fixture.env").get("attemptsReserved"));
       assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-format-v6")));
