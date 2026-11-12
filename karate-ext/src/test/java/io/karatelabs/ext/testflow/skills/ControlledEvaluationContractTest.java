@@ -71,8 +71,17 @@ public class ControlledEvaluationContractTest {
             int end = 1, seen = 0;
             if (complete > 0) for (int i = 1; i < all.size(); i++) if ("COMPLETE".equals(all.get(i).get("type")) && ++seen == complete) { end = i + 1; break; }
             Files.writeString(journal, ControlledEvaluationFormatTest.rehash(all.subList(0, end)));
-            fresh(p, 123 + complete, complete, true, "INCOMPLETE"); fresh(p, 123 + complete, complete, false, "INCOMPLETE");
-            assertThrows(RuntimeException.class, () -> ControlledEvaluationSession.openContract(p));
+            // Keep future artifacts: rejection must precede a retry that could append BEGIN/STOP before hitting them.
+            var evidence = ControlledEvaluationFormatTest.snapshot(p.successor()); byte[] claim = Files.readAllBytes(p.claim());
+            assertThrows("clean prefix " + complete + " must reject writable open before retry", RuntimeException.class, () -> {
+               try (var unexpected = ControlledEvaluationSession.openContract(p)) { }
+            });
+            ControlledEvaluationFormatTest.assertSnapshot(evidence, p.successor()); assertArrayEquals(claim, Files.readAllBytes(p.claim()));
+            fresh(p, 123 + complete, complete, true, "INCOMPLETE");
+            ControlledEvaluationFormatTest.assertSnapshot(evidence, p.successor()); assertArrayEquals(claim, Files.readAllBytes(p.claim()));
+            fresh(p, 123 + complete, complete, false, "INCOMPLETE");
+            ControlledEvaluationFormatTest.assertSnapshot(evidence, p.successor()); assertArrayEquals(claim, Files.readAllBytes(p.claim()));
+            ControlledEvaluationCurrentCohortTest.unchanged(old, claims); assertEquals(before + 94, f.http().calls().get());
          } finally { Files.writeString(journal, raw); }
          try { Files.writeString(journal, ControlledEvaluationFormatTest.rehash(all.subList(0, 2))); fresh(p, 123, 0, true, "INCOMPLETE"); }
          finally { Files.writeString(journal, raw); }
@@ -234,7 +243,7 @@ public class ControlledEvaluationContractTest {
       var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin/java").toString(), "-cp", System.getProperty("java.class.path"), ControlledEvaluationContractTest.class.getName(), path.toString(), String.valueOf(attempts), String.valueOf(records), String.valueOf(retry), status).redirectErrorStream(true).redirectOutput(log.toFile()).start();
       assertTrue(child.waitFor(120, java.util.concurrent.TimeUnit.SECONDS)); assertEquals(Files.readString(log), 0, child.exitValue());
    }
-   public static void main(String[] args) {
+   public static void main(String[] args) throws Exception {
       Path path = Path.of(args[0]); var m = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(path.getParent(), path.getFileName().toString()))); var a = BehaviorScenarioRunner.object(m.get("original")); var identity = BehaviorScenarioRunner.object(a.get("identity")); if (!"owned-loopback".equals(identity.get("service"))) throw new AssertionError("synthetic only");
       var one = new ControlledEvaluationSession.Predecessor(Path.of((String) a.get("root")), identity, (Map) a.get("hashes"), (Map) a.get("sizes"), (String) a.get("build"), (String) a.get("tail"));
       a = BehaviorScenarioRunner.object(m.get("v2")); var two = new ControlledEvaluationSession.V2Predecessor(one, (Map) a.get("hashes"), (Map) a.get("sizes"), (String) a.get("build"), (String) a.get("tail"));
@@ -244,7 +253,13 @@ public class ControlledEvaluationContractTest {
       a = BehaviorScenarioRunner.object(m.get("v6")); var six = new ControlledEvaluationSession.V6Predecessor(five, (Map) a.get("hashes"), (Map) a.get("sizes"), (String) a.get("build"), (String) a.get("tail"));
       a = BehaviorScenarioRunner.object(m.get("v7")); var seven = new ControlledEvaluationSession.V7Predecessor(six, (Map) a.get("hashes"), (Map) a.get("sizes"), (String) a.get("build"), (String) a.get("tail"));
       a = BehaviorScenarioRunner.object(m.get("v8")); var p = new ControlledEvaluationSession.V8Predecessor(seven, (Map) a.get("hashes"), (Map) a.get("sizes"), (String) a.get("build"), (String) a.get("tail"));
+      // An incomplete child must not poison a clean prefix while still satisfying accounting/zero-HTTP assertions.
+      var evidence = "INCOMPLETE".equals(args[4]) ? ControlledEvaluationFormatTest.snapshot(p.successor()) : null;
+      byte[] claim = Files.readAllBytes(p.claim());
       var result = Boolean.parseBoolean(args[3]) ? ControlledEvaluationCohort.runContract(p, ControlledEvaluationConfig.loopback(java.net.URI.create((String) identity.get("endpoint")).getPort())) : ControlledEvaluationCohort.inspectContract(p);
       if (!Integer.valueOf(Integer.parseInt(args[1])).equals(result.get("attemptsReserved")) || ((List<?>) result.get("records")).size() != Integer.parseInt(args[2]) || !args[4].equals(result.get("status")) || !"INCOMPLETE".equals(result.get("liveAcceptance"))) throw new AssertionError("fresh contract accounting/proof: " + result.get("reason"));
+      if (evidence != null) {
+         ControlledEvaluationFormatTest.assertSnapshot(evidence, p.successor()); assertArrayEquals(claim, Files.readAllBytes(p.claim()));
+      }
    }
 }
