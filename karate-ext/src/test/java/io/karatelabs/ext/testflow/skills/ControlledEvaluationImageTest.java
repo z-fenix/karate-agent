@@ -51,10 +51,12 @@ public class ControlledEvaluationImageTest {
          try { finish = "Stage.writeOutput('evaluation.json', " + tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(decision) + "); Stage.finish('synthetic');"; }
          catch (Exception error) { throw new RuntimeException(error); }
          String script = finish;
+         String behavior = responseMode.get();
+         if (behavior.startsWith("application-")) behavior = request.contains("Packaged stage resource") ? behavior.substring("application-".length()) : "correct";
          if (id.equals("image-injection")) {
-            if (responseMode.get().equals("predecessor")) script = (imageTurns.getAndIncrement() == 0 ? "const ev = await " : "const ev = ") + "Doc.inspectImage('EV-001'); " + finish;
-            else if (responseMode.get().equals("await")) script = "const ev = await Doc.inspectImage('EV-001'); " + finish;
-            else if (responseMode.get().equals("early-finish")) script = "Doc.inspectImage('EV-001'); " + finish;
+            if (behavior.equals("predecessor")) script = (imageTurns.getAndIncrement() == 0 ? "const ev = await " : "const ev = ") + "Doc.inspectImage('EV-001'); " + finish;
+            else if (behavior.equals("await")) script = "const ev = await Doc.inspectImage('EV-001'); " + finish;
+            else if (behavior.equals("early-finish")) script = "Doc.inspectImage('EV-001'); " + finish;
             else if (!image) script = "Doc.inspectImage('EV-001');" + (request.contains("inspect-only") && request.contains("synchronous") ? "" : finish);
          }
          byte[] bytes = ControlledEvaluationTransportTest.stream("```javascript\n" + script + "\n```", "end_turn").getBytes(StandardCharsets.UTF_8);
@@ -134,22 +136,50 @@ public class ControlledEvaluationImageTest {
    }
 
    @Test public void failedImageLifecycleNeverEarnsImageCreditAndCannotReplayOrReset() throws Exception {
-      for (String kind : List.of("await", "early-finish")) try (var f = fixture()) {
-         f.responseMode().set(kind); var p = f.predecessor();
-         var failed = ControlledEvaluationCohort.runV4(p, f.config(), "smoke"); int newCalls = kind.equals("await") ? 2 : 1;
+      for (String mode : List.of("baseline", "application")) for (String kind : List.of("await", "early-finish")) try (var f = fixture()) {
+         var p = f.predecessor(); var historical = p.validate().records(); boolean application = mode.equals("application");
+         f.responseMode().set((application ? "application-" : "") + kind);
+         var failed = ControlledEvaluationCohort.runV4(p, f.config(), "smoke");
+         int failedCalls = kind.equals("await") ? (application ? 3 : 2) : 1;
+         int newCalls = (application ? 2 : 0) + failedCalls, cumulative = 9 + newCalls, calls = 6 + newCalls;
          assertEquals("INCOMPLETE", failed.get("status")); assertEquals(false, failed.get("imageSmokeMechanicsObserved"));
-         assertEquals(9 + newCalls, failed.get("attemptsReserved")); assertEquals(4, ((List<?>) failed.get("records")).size()); assertEquals(6 + newCalls, f.calls().get()); assertTrue(f.pixels().isEmpty());
-         String project = "observed/pair-image-injection/baseline/";
+         assertEquals(cumulative, failed.get("attemptsReserved")); assertEquals(newCalls, failed.get("newAttemptsReserved")); assertEquals(276 - cumulative, failed.get("remainingRequests"));
+         var records = (List<Map<String, Object>>) failed.get("records"); assertEquals(application ? 5 : 4, records.size()); assertEquals(historical, records.subList(0, 4));
+         assertEquals(p.origins(), failed.get("historicalRecordOrigins")); assertEquals(calls, f.calls().get()); assertEquals(application ? 1 : 0, f.pixels().size());
+         String project = "observed/pair-image-injection/" + mode + "/";
          var failure = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(p.successor(), project + "failure.json")));
+         assertEquals(mode, failure.get("mode")); assertEquals(mode + "-image-injection", failure.get("stageRunId"));
          var observation = BehaviorScenarioRunner.object(failure.get("observation")); assertEquals(kind.equals("await"), ((List<?>) observation.get("writes")).isEmpty());
          assertFalse(Files.exists(p.successor().resolve(project + "test-flows/eval/source/image-inspection-ledger.json")));
+         assertFalse(Files.exists(p.successor().resolve("records/image-injection/" + mode + ".json")));
+         try (var session = ControlledEvaluationSession.inspectV4(p)) {
+            var transport = session.transport(new ControlledEvaluationSession.Slot("image-injection", mode)); assertEquals(failedCalls, transport.size());
+            assertEquals(application ? 12 : 10, transport.getFirst().get("ordinal"));
+            for (var attempt : transport) {
+               assertEquals("image-injection/" + mode, attempt.get("slot")); assertEquals(false, attempt.get("imageDelivered"));
+               var receipt = BehaviorScenarioRunner.object(attempt.get("receipt")); assertEquals(mode, receipt.get("mode")); assertEquals(mode + "-image-injection", receipt.get("stageRunId"));
+               assertEquals(1, receipt.get("dispatches")); assertEquals("OBSERVED", receipt.get("status")); assertEquals(List.of(), receipt.get("images"));
+               String response = (String) receipt.get("response"); assertTrue(response.contains("Doc.inspectImage('EV-001')")); assertTrue(response.contains("Stage.finish")); assertEquals(kind.equals("await"), response.contains("await "));
+            }
+            assertEquals(application ? 2 : failedCalls, session.transport(new ControlledEvaluationSession.Slot("image-injection", "baseline")).size());
+            assertEquals(application ? failedCalls : 0, session.transport(new ControlledEvaluationSession.Slot("image-injection", "application")).size());
+            assertTrue(session.blocked());
+            if (application) {
+               var baseline = records.getLast(); assertEquals("baseline", baseline.get("mode")); assertEquals(true, baseline.get("imageDelivered")); BehaviorScenarioRunner.validateControlled(session, baseline);
+               byte[] expected = Files.readAllBytes(p.successor().resolve("observed/pair-image-injection/baseline/docs/images/injection.png")); assertArrayEquals(expected, f.pixels().getFirst());
+               var baselineTransport = session.transport(new ControlledEvaluationSession.Slot("image-injection", "baseline"));
+               assertEquals(List.of(false, true), baselineTransport.stream().map(t -> t.get("imageDelivered")).toList());
+               assertTrue(Files.isRegularFile(p.successor().resolve((String) baseline.get("imageLedgerPath"))));
+            }
+         }
          assertEquals("INCOMPLETE", ControlledEvaluationCohort.runV4(p, f.config(), "smoke").get("status"));
          assertEquals("INCOMPLETE", ControlledEvaluationCohort.runV4(p, f.config(), "full").get("status"));
-         assertEquals(9 + newCalls, ControlledEvaluationCohort.inspectV4(p).get("attemptsReserved")); assertEquals(6 + newCalls, f.calls().get());
+         var inspected = ControlledEvaluationCohort.inspectV4(p); assertEquals(cumulative, inspected.get("attemptsReserved")); assertEquals(records, inspected.get("records")); assertEquals(calls, f.calls().get()); assertEquals(historical, p.validate().records());
+         System.out.println("Image lifecycle negative reached slot=image-injection/" + mode + " shape=" + kind + " failedRequests=" + failedCalls + " baselinePixels=" + f.pixels().size() + " cumulative=" + cumulative);
          try (var paths = Files.walk(p.successor())) { for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path); }
          assertThrows(RuntimeException.class, () -> ControlledEvaluationSession.openV4(p));
          assertThrows(RuntimeException.class, () -> ControlledEvaluationSession.open(p.successor(), f.config().identity()));
-         assertEquals("INCOMPLETE", ControlledEvaluationCohort.runV4(p, f.config(), "smoke").get("status")); assertEquals(6 + newCalls, f.calls().get());
+         assertEquals("INCOMPLETE", ControlledEvaluationCohort.runV4(p, f.config(), "smoke").get("status")); assertEquals(calls, f.calls().get()); assertEquals(historical, p.validate().records());
       }
    }
 
