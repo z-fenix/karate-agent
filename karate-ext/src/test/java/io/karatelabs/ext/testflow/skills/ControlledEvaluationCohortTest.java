@@ -158,11 +158,17 @@ public class ControlledEvaluationCohortTest {
          + "Stage.writeOutput('evaluation.json'," + decision + "); Stage.finish('prefix must not execute');\n```";
       var fixtures = new java.util.LinkedHashMap<>(ControlledEvaluationTransportTest.invalidLifecycles(script));
       fixtures.putAll(ControlledEvaluationTransportTest.invalidThinking(script));
+      fixtures.put("del-envelope-bound", ControlledEvaluationTransportTest.delCommentStream(script, 360000));
+      fixtures.put("del-envelope-bound-chunked", ControlledEvaluationTransportTest.delCommentStream(script, 360000));
       for (var fixture : fixtures.entrySet()) {
          var calls = new AtomicInteger(); var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
          server.createContext("/anthropic/v1/messages", e -> {
             calls.incrementAndGet(); e.getRequestBody().readAllBytes(); byte[] bytes = fixture.getValue().getBytes(StandardCharsets.UTF_8);
-            e.getResponseHeaders().set("Content-Type", "text/event-stream"); e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); e.close();
+            e.getResponseHeaders().set("Content-Type", "text/event-stream");
+            try {
+               if (fixture.getKey().endsWith("-chunked")) ControlledEvaluationTransportTest.sendChunked(e, bytes);
+               else { e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); }
+            } finally { e.close(); }
          }); server.start();
          var root = evidenceRoot(); var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
          try {
@@ -184,9 +190,16 @@ public class ControlledEvaluationCohortTest {
             assertTrue(((List<?>) observation.get("tools")).isEmpty());
             assertTrue(((List<Map<String, Object>>) observation.get("events")).stream()
                .noneMatch(e -> List.of("llm_response", "tool_request").contains(e.get("type"))));
+            assertTrue(fixture.getKey() + ": actual transport failure receipt must be retained", Files.exists(root.resolve("transport/1.json")));
+            assertTrue(Files.size(root.resolve("transport/1.json")) <= 2097152);
             var receipt = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(root, "transport/1.json")));
-            assertEquals(fixture.getKey(), List.of("over-wire-bytes", "escaped-envelope-bound").contains(fixture.getKey())
+            assertEquals(fixture.getKey(), List.of("over-wire-bytes", "escaped-envelope-bound", "del-envelope-bound", "del-envelope-bound-chunked").contains(fixture.getKey())
                ? "TRANSPORT_FAILURE" : "INVALID_RESPONSE", receipt.get("status"));
+            if (fixture.getKey().startsWith("del-envelope-bound")) {
+               assertTrue(((String) receipt.get("errorDetail")).contains("controlled escaped wire envelope byte bound"));
+               assertEquals("UNCERTAIN_SPENT_DO_NOT_REPLAY", receipt.get("settlement"));
+               assertFalse(receipt.containsKey("response"));
+            }
             assertFalse(BehaviorScenarioRunner.read(root, "transport/1.json").contains("FakeKey-OnlyForLoopback123"));
             assertEquals("INCOMPLETE", ControlledEvaluationCohort.run(root, config, "full").get("status"));
             assertEquals("INCOMPLETE", ControlledEvaluationCohort.run(root, config, "smoke").get("status"));

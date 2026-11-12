@@ -73,6 +73,73 @@ public class ControlledEvaluationTransportTest {
       return cases;
    }
 
+   static String delCommentStream(String decision, int count) {
+      return stream(decision, "end_turn") + ":FakeKey-OnlyForLoopback123" + "\u007f".repeat(count) + "\n";
+   }
+   static void sendChunked(com.sun.net.httpserver.HttpExchange exchange, byte[] bytes) throws java.io.IOException {
+      exchange.sendResponseHeaders(200, 0);
+      for (int offset = 0; offset < bytes.length; offset += 509) {
+         exchange.getResponseBody().write(bytes, offset, Math.min(509, bytes.length - offset)); exchange.getResponseBody().flush();
+      }
+   }
+
+   @Test public void escapedWireUpperBoundCoversOwningSerializerControlCharacters() {
+      var values = new java.util.ArrayList<String>();
+      for (int c = 0; c <= 159; c++) values.add(String.valueOf((char) c));
+      values.addAll(List.of(String.valueOf((char) 8232), String.valueOf((char) 8233), "中文", new String(Character.toChars(0x10000)), "\"\\\n\u007f\u0080\u009f"));
+      for (String value : values) {
+         int actual = io.karatelabs.common.StringUtils.formatJsonString(value).getBytes(StandardCharsets.UTF_8).length;
+         int pretty = Json.of(Map.of("value", value)).toStringPretty().getBytes(StandardCharsets.UTF_8).length
+            - Json.of(Map.of("value", "")).toStringPretty().getBytes(StandardCharsets.UTF_8).length + 2;
+         assertEquals("owning pretty serializer/string formatter parity", actual, pretty);
+         int bound = 2;
+         for (byte b : value.getBytes(StandardCharsets.UTF_8)) bound += ControlledEvaluationTransport.escapedWireByteBound(b & 255);
+         assertTrue("escaped byte bound for U+" + Integer.toHexString(value.charAt(0)) + ": " + bound + " < " + actual, bound >= actual);
+      }
+      assertEquals(8, io.karatelabs.common.StringUtils.formatJsonString("\u007f").getBytes(StandardCharsets.UTF_8).length);
+   }
+
+   @Test public void chunkedDelCommentsHonorExactEscapedWireBoundary() throws Exception {
+      String base = delCommentStream("final text only", 0);
+      // Only framing LF is conservatively six instead of the owner's two-byte short escape.
+      int baseBound = io.karatelabs.common.StringUtils.formatJsonString(base).getBytes(StandardCharsets.UTF_8).length
+         + 4 * (int) base.chars().filter(c -> c == '\n').count();
+      for (int offset : new int[]{-1, 0, 1}) {
+         int space = 1048576 + offset - baseBound;
+         String wire = delCommentStream("final text only", space / 6);
+         wire = wire.substring(0, wire.length() - 1) + "x".repeat(space % 6) + "\n";
+         byte[] bytes = wire.getBytes(StandardCharsets.UTF_8);
+         assertTrue(bytes.length < 524288);
+         var calls = new AtomicInteger(); var root = temp.newFolder().toPath();
+         var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+         server.createContext("/anthropic/v1/messages", e -> {
+            calls.incrementAndGet(); e.getRequestBody().readAllBytes(); e.getResponseHeaders().set("Content-Type", "text/event-stream");
+            try { sendChunked(e, bytes); } finally { e.close(); }
+         }); server.start();
+         var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
+         try {
+            try (var session = ControlledEvaluationSession.open(root, config.identity())) {
+               var slot = session.begin("answered-question", "baseline");
+               try (var client = new ControlledEvaluationTransport(session, slot, config, 10000)) {
+                  if (offset <= 0) assertEquals("final text only", client.a(List.of(LlmMessage.user("fixture")), "fixture", null).text());
+                  else assertThrows(RuntimeException.class, () -> client.a(List.of(LlmMessage.user("fixture")), "fixture", null));
+                  assertEquals(1, session.attempts());
+                  assertTrue(Files.exists(root.resolve("transport/1.json"))); assertTrue(Files.size(root.resolve("transport/1.json")) <= 2097152);
+                  var receipt = (Map<?, ?>) session.transport(slot).getFirst().get("receipt");
+                  assertEquals(offset <= 0 ? "OBSERVED" : "TRANSPORT_FAILURE", receipt.get("status"));
+                  if (offset > 0) {
+                     assertTrue(((String) receipt.get("errorDetail")).contains("controlled escaped wire envelope byte bound"));
+                     assertFalse(receipt.containsKey("response"));
+                     assertThrows(RuntimeException.class, () -> client.a(List.of(LlmMessage.user("again")), "fixture", null));
+                  }
+                  assertFalse(Files.readString(root.resolve("transport/1.json")).contains("FakeKey-OnlyForLoopback123"));
+               }
+            }
+            assertEquals(1, calls.get()); assertThrows(RuntimeException.class, () -> ControlledEvaluationSession.open(root, config.identity()));
+         } finally { server.stop(0); }
+      }
+   }
+
    @Test public void thinkingWireOverheadAboveOldLimitReturnsOnlyFinalText() throws Exception {
       String wire = thinkingStream("final decision only", 1200).replace("\"thinking\":\"\"",
          "\"thinking\":\"Stage.finish('FakeKey-OnlyForLoopback123 must not execute');\"");

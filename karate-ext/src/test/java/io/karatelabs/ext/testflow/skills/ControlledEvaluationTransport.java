@@ -266,6 +266,12 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
       }
    }
 
+   // Parity-tested against StringUtils.formatJsonString / Json.toStringPretty: DEL also needs six bytes.
+   // Short C0 escapes and non-ASCII UTF-8 are intentionally overcounted, including replacement diagnostics.
+   static int escapedWireByteBound(int b) {
+      return b < 32 || b == 127 ? 6 : b >= 128 ? 3 : b == 34 || b == 92 ? 2 : 1;
+   }
+
    private static final class Wire extends AbstractBinResponseConsumer<Void> {
       private volatile int code;
       private volatile boolean sse;
@@ -283,7 +289,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          while (scan.hasRemaining()) {
             int b = scan.get() & 255;
             // Invalid UTF-8 becomes U+FFFD in diagnostic rendering (up to three bytes per input byte).
-            escaped += b < 32 ? 6 : b >= 128 ? 3 : b == 34 || b == 92 ? 2 : 1;
+            escaped += escapedWireByteBound(b);
          }
          if (escaped > 1024 * 1024) throw new java.io.IOException("controlled escaped wire envelope byte bound");
          byte[] bytes = new byte[data.remaining()]; data.get(bytes); body.write(bytes); escapedBytes = escaped;
