@@ -526,7 +526,7 @@
       "sourceSha256": "f69aff292f1de6140ad1af41ae1d487d2dc1d95ab973a2ae1d90d1565792a896",
       "classification": "normative",
       "path": "META-INF/karate/skills/requirement-clarification-test/skill.md",
-      "sha256": "516cdb6a617ecc00699b736c34f49c028ba59b2bcf4abf6b589484bf047398a3",
+      "sha256": "3c716bb4b0448c6a396f7faa5f29f4ec0aa29db1c6603754130bf9e705995920",
       "references": []
     },
     {
@@ -535,7 +535,7 @@
       "sourceSha256": "f02b2a326eb37c4f7aad1460eaaf69e90058eb6c56f7b887a500aa9a9477afa5",
       "classification": "normative",
       "path": "META-INF/karate/skills/requirement-clarification-test/topics/output-contract.md",
-      "sha256": "a0053f03c00b163730cf1472c88414c69efda2f744d2a31667d2992d758d4467",
+      "sha256": "6001d838ba886b2b52415546232cc1786fa657a6dcd96fb09cf62bd85f795a9c",
       "references": []
     },
     {

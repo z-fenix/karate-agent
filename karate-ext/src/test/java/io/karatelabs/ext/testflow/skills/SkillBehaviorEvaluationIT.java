@@ -13,6 +13,7 @@ import static org.junit.Assert.fail;
 
 /** Dedicated trusted opt-in. Ordinary baseline/application requests remain unavailable and network-free. */
 public class SkillBehaviorEvaluationIT {
+   static final String FORMAT_AUTHORIZATION = "deepseek-flash-276-format-v6-2026-11-12";
    static final String PAIR_AUTHORIZATION = "deepseek-flash-276-image-pair-v5-2026-11-12";
    static final String AUTHORIZATION = "deepseek-flash-276-2026-11-12";
    static final String RETRY_AUTHORIZATION = "deepseek-flash-276-retry-v2-2026-11-12";
@@ -33,15 +34,19 @@ public class SkillBehaviorEvaluationIT {
          summary = ControlledEvaluationCohort.inspectV4(ControlledEvaluationSession.approvedV3Predecessor(root));
       } else if ("image-pair-v5-summary".equals(phase)) {
          summary = ControlledEvaluationCohort.inspectPair(ControlledEvaluationSession.approvedPairPredecessor(root));
-      } else if (PAIR_AUTHORIZATION.equals(authorization) || phase.startsWith("image-pair-v5-")) {
-         if (!controlled || !PAIR_AUTHORIZATION.equals(authorization) || !"image-pair-v5-run".equals(phase)) return retain(artifacts, denied("IMAGE_PAIR_V5_ONLY_ZERO_DISPATCH"));
-         var predecessor = ControlledEvaluationSession.approvedPairPredecessor(root);
+      } else if ("format-v6-summary".equals(phase)) {
+         summary = ControlledEvaluationCohort.inspectFormat(ControlledEvaluationSession.approvedFormatPredecessor(root));
+      } else if (FORMAT_AUTHORIZATION.equals(authorization) || phase.startsWith("format-v6-")) {
+         if (!controlled || !FORMAT_AUTHORIZATION.equals(authorization) || !"format-v6-run".equals(phase)) return retain(artifacts, denied("FORMAT_V6_ONLY_ZERO_DISPATCH"));
+         var predecessor = ControlledEvaluationSession.approvedFormatPredecessor(root);
          try { predecessor.validate(); }
-         catch (RuntimeException rejected) { summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectPair(predecessor)); summary.put("reason", "PREDECESSOR_REJECTED_ZERO_DISPATCH"); return retain(artifacts, summary); }
+         catch (RuntimeException rejected) { summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectFormat(predecessor)); summary.put("reason", "PREDECESSOR_REJECTED_ZERO_DISPATCH"); return retain(artifacts, summary); }
          ControlledEvaluationConfig config;
          try { config = ControlledEvaluationConfig.load(root, configFile); }
-         catch (RuntimeException rejected) { summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectPair(predecessor)); summary.put("reason", "CONFIGURATION_REJECTED_ZERO_DISPATCH"); return retain(artifacts, summary); }
-         summary = ControlledEvaluationCohort.runPair(predecessor, config);
+         catch (RuntimeException rejected) { summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectFormat(predecessor)); summary.put("reason", "CONFIGURATION_REJECTED_ZERO_DISPATCH"); return retain(artifacts, summary); }
+         summary = ControlledEvaluationCohort.runFormat(predecessor, config);
+      } else if (PAIR_AUTHORIZATION.equals(authorization) || phase.startsWith("image-pair-v5-")) {
+         return retain(artifacts, denied("FORMAT_V6_REQUIRED_V5_RETIRED_ZERO_DISPATCH"));
       } else if (!controlled || !(AUTHORIZATION.equals(authorization) || RETRY_AUTHORIZATION.equals(authorization) || V3_AUTHORIZATION.equals(authorization) || IMAGE_AUTHORIZATION.equals(authorization))
          || !List.of("smoke", "full", "retry-v2-smoke", "retry-v2-full", "retry-v3-smoke", "retry-v3-full", "image-v4-smoke", "image-v4-full").contains(phase)) {
          return BehaviorScenarioRunner.unavailable(artifacts, "baseline".equals(phase) ? "baseline" : "application");
@@ -89,8 +94,8 @@ public class SkillBehaviorEvaluationIT {
          + " reason=" + summary.get("reason") + " liveAcceptance=" + summary.get("liveAcceptance")
          + " inherited=" + summary.get("inheritedAttemptsReserved") + " new=" + summary.get("newAttemptsReserved") + " cumulative=" + summary.get("attemptsReserved")
          + "; retained target/test-flow-skill-evals/summary.json");
-      if (phase.equals("summary") || phase.equals("retry-v2-summary") || phase.equals("retry-v3-summary") || phase.equals("image-v4-summary") || phase.equals("image-pair-v5-summary")) return; // Inspection is not acceptance.
-      if (phase.equals("image-pair-v5-run") && "PASS".equals(summary.get("pairStatus"))) return; // Only this additional sample, never overall acceptance.
+      if (phase.equals("format-v6-summary") || phase.equals("summary") || phase.equals("retry-v2-summary") || phase.equals("retry-v3-summary") || phase.equals("image-v4-summary") || phase.equals("image-pair-v5-summary")) return; // Inspection is not acceptance.
+      if (phase.equals("format-v6-run") && "PASS".equals(summary.get("pairStatus"))) return; // Only the repaired-version sample, never overall acceptance.
       if (!"PASS".equals(summary.get("status"))) fail(summary.get("status") + ": " + summary.get("reason")
          + "; live ACCEPTANCE INCOMPLETE. See target/test-flow-skill-evals/summary.json");
    }

@@ -9,13 +9,27 @@ import static org.junit.Assert.*;
 public class ControlledEvaluationEntryTest {
    @Rule public TemporaryFolder temp = new TemporaryFolder();
 
-   @Test public void imagePairV5RequiresPinnedPredecessorBeforeConfigAndDeniesEveryOtherPaidPhase() throws Exception {
+   @Test public void formatV6RequiresAuthenticatedHistoryBeforeConfigAndRetiresV5InMemory() throws Exception {
+      var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "INVALID MUST NOT LOAD");
+      var result = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, "deepseek-flash-276-format-v6-2026-11-12", "format-v6-run", "fixture.env");
+      assertEquals("PREDECESSOR_REJECTED_ZERO_DISPATCH", result.get("reason"));
+      var old = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, SkillBehaviorEvaluationIT.PAIR_AUTHORIZATION, "image-pair-v5-run", "fixture.env");
+      assertEquals("FORMAT_V6_REQUIRED_V5_RETIRED_ZERO_DISPATCH", old.get("reason"));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-image-pair-v5")));
+      for (String phase : new String[]{"format-v6-full", "image-v4-full", "image-pair-v5-run", "full", "candidate-count"}) {
+         assertEquals("FORMAT_V6_ONLY_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, "deepseek-flash-276-format-v6-2026-11-12", phase, "fixture.env").get("reason"));
+      }
+      assertEquals("UNKNOWN", SkillBehaviorEvaluationIT.requestedEvaluation(root, false, "", "format-v6-summary", "fixture.env").get("attemptsReserved"));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-format-v6")));
+   }
+
+   @Test public void retiredImagePairV5DeniesBeforeConfigAndItsSummaryStaysPure() throws Exception {
       var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "INVALID CONFIG MUST NOT LOAD");
       String auth = "deepseek-flash-276-image-pair-v5-2026-11-12";
       var result = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, "image-pair-v5-run", "fixture.env");
-      assertEquals("PREDECESSOR_REJECTED_ZERO_DISPATCH", result.get("reason"));
+      assertEquals("FORMAT_V6_REQUIRED_V5_RETIRED_ZERO_DISPATCH", result.get("reason"));
       for (String phase : new String[]{"image-pair-v5-full", "image-v4-full", "image-v4-smoke", "full", "smoke", "candidate-count"}) {
-         var denied = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, phase, "fixture.env"); assertEquals("IMAGE_PAIR_V5_ONLY_ZERO_DISPATCH", denied.get("reason"));
+         var denied = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, phase, "fixture.env"); assertEquals("FORMAT_V6_REQUIRED_V5_RETIRED_ZERO_DISPATCH", denied.get("reason"));
       }
       assertEquals("UNKNOWN", SkillBehaviorEvaluationIT.requestedEvaluation(root, false, "", "image-pair-v5-summary", "fixture.env").get("attemptsReserved"));
       assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-image-pair-v5")));
@@ -64,7 +78,7 @@ public class ControlledEvaluationEntryTest {
             var result = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, authorization, phase, "fixture.env");
             String scope = authorization + "/" + phase;
             assertEquals(scope, "INCOMPLETE", result.get("status")); assertEquals("INCOMPLETE", result.get("liveAcceptance"));
-            assertEquals(authorization.equals(SkillBehaviorEvaluationIT.PAIR_AUTHORIZATION) ? "IMAGE_PAIR_V5_ONLY_ZERO_DISPATCH" : authorization.equals(SkillBehaviorEvaluationIT.AUTHORIZATION) && !phase.startsWith("retry-v3-")
+            assertEquals(authorization.equals(SkillBehaviorEvaluationIT.PAIR_AUTHORIZATION) ? "FORMAT_V6_REQUIRED_V5_RETIRED_ZERO_DISPATCH" : authorization.equals(SkillBehaviorEvaluationIT.AUTHORIZATION) && !phase.startsWith("retry-v3-")
                ? "RETRY_V2_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH" : authorization.equals(SkillBehaviorEvaluationIT.AUTHORIZATION) || authorization.equals(SkillBehaviorEvaluationIT.RETRY_AUTHORIZATION)
                   ? "RETRY_V3_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH" : "IMAGE_V4_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH", result.get("reason"));
             assertFalse(scope + ": denial must not create or acquire an old lock", Files.exists(original.resolve("cohort.lock")));

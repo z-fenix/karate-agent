@@ -11,6 +11,41 @@ import java.util.UUID;
 
 /** Only the controlled session can grade LIVE. Generic clients/imported DTOs cannot enter this path. */
 final class ControlledEvaluationCohort {
+   static Map<String, Object> runFormat(ControlledEvaluationSession.V5Predecessor p, ControlledEvaluationConfig config) {
+      if (!p.previous().previous().previous().original().identity().equals(config.identity())) throw new IllegalArgumentException("format-v6 identity mismatch");
+      try (var session = ControlledEvaluationSession.openFormat(p)) {
+         for (var record : session.records()) BehaviorScenarioRunner.validateControlled(session, record);
+         for (String mode : List.of("baseline", "application")) {
+            if (session.hasSlot("image-injection", mode)) continue;
+            try {
+               var slot = session.begin("image-injection", mode); var record = BehaviorScenarioRunner.runControlled(session, slot, config);
+               BehaviorScenarioRunner.validateControlled(session, record); session.complete(slot, record);
+            } catch (RuntimeException failure) { session.stop("FORMAT_V6_PAIR_FAILED_NO_RETRY"); break; }
+         }
+         var result = formatSummary(session, p); String text = Json.of(result).toStringPretty();
+         ControlledEvaluationSession.writeNew(session.root(), "snapshots/" + Instant.now().toEpochMilli() + "-" + UUID.randomUUID() + ".json", text);
+         BehaviorScenarioRunner.write(session.root(), "summary.json", text); return result;
+      } catch (RuntimeException rejected) { return inspectFormat(p); }
+   }
+   static Map<String, Object> inspectFormat(ControlledEvaluationSession.V5Predecessor p) {
+      try (var session = ControlledEvaluationSession.inspectFormat(p)) { return formatSummary(session, p); }
+      catch (RuntimeException rejected) {
+         var result = new LinkedHashMap<String, Object>(missing()); result.put("kind", "REPAIRED_VERSION_IMAGE_PAIR"); result.put("formatVersion", BehaviorScenarioRunner.FORMAT_VERSION);
+         result.put("pairStatus", "INCOMPLETE"); result.put("pairMechanicsObserved", false); result.put("reason", "FORMAT_V6_LOCKED_MISSING_OR_INCONSISTENT");
+         result.put("inheritedAttemptsReserved", "UNVERIFIED"); result.put("newAttemptsReserved", "UNKNOWN"); result.put("attemptsReserved", "UNKNOWN"); return result;
+      }
+   }
+   private static Map<String, Object> formatSummary(ControlledEvaluationSession session, ControlledEvaluationSession.V5Predecessor p) {
+      var result = new LinkedHashMap<>(pairSummary(session, p.previous()));
+      result.put("kind", "REPAIRED_VERSION_IMAGE_PAIR"); result.put("formatVersion", BehaviorScenarioRunner.FORMAT_VERSION);
+      result.put("reason", "CHANGED_TASK_AND_RESOURCE_VERSION_SAMPLE_ONLY_REQUIRED_CURRENT_VERSION_COHORT_INCOMPLETE");
+      result.put("priorRecordOrigins", p.origins()); result.put("priorCompletedRecordCount", 14); result.put("inheritedAttemptsReserved", 24);
+      var grades = new LinkedHashMap<String, Object>();
+      for (var record : p.previous().validate().records()) grades.put(record.get("scenarioId") + "/" + record.get("mode"), record.get("outcome"));
+      for (var record : p.validate().records()) grades.put("v5/" + record.get("scenarioId") + "/" + record.get("mode"), record.get("outcome"));
+      result.put("priorGrades", grades); result.put("samePromptComparisonWithV5", false); return result;
+   }
+
    static Map<String, Object> runPair(ControlledEvaluationSession.V4Predecessor p, ControlledEvaluationConfig config) {
       if (!p.previous().previous().original().identity().equals(config.identity())) throw new IllegalArgumentException("image-pair-v5 identity mismatch");
       try (var session = ControlledEvaluationSession.openPair(p)) {
@@ -28,7 +63,8 @@ final class ControlledEvaluationCohort {
       } catch (RuntimeException rejected) { return inspectPair(p); }
    }
    static Map<String, Object> inspectPair(ControlledEvaluationSession.V4Predecessor p) {
-      try (var session = ControlledEvaluationSession.inspectPair(p)) { return pairSummary(session, p); }
+      try (var session = "deepseek".equals(p.previous().previous().original().identity().get("service"))
+         ? ControlledEvaluationSession.approvedV5Source(p).validate() : ControlledEvaluationSession.inspectPair(p)) { return pairSummary(session, p); }
       catch (RuntimeException rejected) {
          var result = new LinkedHashMap<String, Object>(missing()); result.put("kind", "ADDITIONAL_IMAGE_PAIR"); result.put("pairStatus", "INCOMPLETE"); result.put("pairMechanicsObserved", false);
          result.put("reason", "IMAGE_PAIR_V5_LOCKED_MISSING_OR_INCONSISTENT"); result.put("inheritedAttemptsReserved", "UNVERIFIED"); result.put("newAttemptsReserved", "UNKNOWN"); result.put("attemptsReserved", "UNKNOWN"); return result;
@@ -66,7 +102,8 @@ final class ControlledEvaluationCohort {
       return run(predecessor.successor(), config, phase, null, null, predecessor);
    }
    static Map<String, Object> inspectV4(ControlledEvaluationSession.V3Predecessor predecessor) {
-      try (var session = ControlledEvaluationSession.inspectV4(predecessor)) { return summary(session, "READ_ONLY_REGRADE"); }
+      try (var session = "deepseek".equals(predecessor.previous().original().identity().get("service"))
+         ? ControlledEvaluationSession.historicalV4(predecessor) : ControlledEvaluationSession.inspectV4(predecessor)) { return summary(session, "READ_ONLY_REGRADE"); }
       catch (RuntimeException failure) {
          var result = new LinkedHashMap<String, Object>(missing()); result.put("reason", "IMAGE_V4_LINEAGE_LOCKED_MISSING_OR_INCONSISTENT");
          result.put("inheritedAttemptsReserved", "UNVERIFIED"); result.put("newAttemptsReserved", "UNKNOWN"); result.put("attemptsReserved", "UNKNOWN"); return result;
@@ -77,7 +114,8 @@ final class ControlledEvaluationCohort {
       return run(predecessor.successor(), config, phase, null, predecessor);
    }
    static Map<String, Object> inspectV3(ControlledEvaluationSession.V2Predecessor predecessor) {
-      try (var session = ControlledEvaluationSession.inspectV3(predecessor)) { return summary(session, "READ_ONLY_REGRADE"); }
+      try (var session = "deepseek".equals(predecessor.original().identity().get("service"))
+         ? ControlledEvaluationSession.historicalV3(predecessor) : ControlledEvaluationSession.inspectV3(predecessor)) { return summary(session, "READ_ONLY_REGRADE"); }
       catch (RuntimeException failure) {
          var result = new LinkedHashMap<String, Object>(missing()); result.put("reason", "RETRY_V3_LINEAGE_LOCKED_MISSING_OR_INCONSISTENT");
          result.put("inheritedAttemptsReserved", "UNVERIFIED"); result.put("newAttemptsReserved", "UNKNOWN"); result.put("attemptsReserved", "UNKNOWN"); return result;
@@ -88,6 +126,10 @@ final class ControlledEvaluationCohort {
       return run(predecessor.successor(), config, phase, predecessor);
    }
    static Map<String, Object> inspectRetry(ControlledEvaluationSession.Predecessor predecessor) {
+      if ("deepseek".equals(predecessor.identity().get("service"))) {
+         try { ControlledEvaluationSession.historicalV2(predecessor); return historicalAccounting(3, 1, 2); }
+         catch (RuntimeException rejected) { var result = new LinkedHashMap<String, Object>(missing()); result.put("reason", "RETRY_LINEAGE_LOCKED_MISSING_OR_INCONSISTENT"); result.put("attemptsReserved", "UNKNOWN"); return result; }
+      }
       try (var session = ControlledEvaluationSession.inspectRetry(predecessor)) { return summary(session, "READ_ONLY_REGRADE"); }
       catch (RuntimeException failure) {
          var result = new LinkedHashMap<String, Object>(missing());
@@ -138,8 +180,16 @@ final class ControlledEvaluationCohort {
    }
 
    static Map<String, Object> inspect(Path root) {
+      if (root.endsWith(Path.of(SkillBehaviorEvaluationIT.COHORT))) {
+         try { ControlledEvaluationSession.historicalOriginal(root); return historicalAccounting(1, 0, 1); }
+         catch (RuntimeException rejected) { return missing(); }
+      }
       try (var session = ControlledEvaluationSession.inspect(root)) { return summary(session, "READ_ONLY_REGRADE"); }
       catch (RuntimeException failure) { return missing(); }
+   }
+   private static Map<String, Object> historicalAccounting(int spent, int inherited, int fresh) {
+      var result = new LinkedHashMap<String, Object>(missing()); result.put("reason", "READ_ONLY_AUTHENTICATED_HISTORICAL_ACCOUNTING");
+      result.put("attemptsReserved", spent); result.put("inheritedAttemptsReserved", inherited); result.put("newAttemptsReserved", fresh); result.put("remainingRequests", 276 - spent); return result;
    }
    private static Map<String, Object> missing() {
       return Map.of("kind", "LIVE_GATE", "status", "INCOMPLETE", "liveAcceptance", "INCOMPLETE",
