@@ -1,18 +1,65 @@
 package io.karatelabs.ext.testflow.skills;
 
+import io.karatelabs.common.Json;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import org.junit.Assume;
 import org.junit.Test;
 import static org.junit.Assert.fail;
 
-/** Explicit live gate. No provider discovery or transport is reachable from this entry point. */
+/** Dedicated trusted opt-in. Ordinary baseline/application requests remain unavailable and network-free. */
 public class SkillBehaviorEvaluationIT {
+   static final String AUTHORIZATION = "deepseek-flash-276-2026-11-12";
+   static final String COHORT = ".superpowers/sdd/2026-11-09-test-flow-05-integration-and-release/live-cohort-deepseek-flash-2026-11-12";
+
+   static Map<String, Object> requestedEvaluation(Path root, boolean controlled, String authorization, String phase, String configFile) {
+      Path artifacts = root.resolve("karate-ext/target/test-flow-skill-evals");
+      Map<String, Object> summary;
+      if ("summary".equals(phase)) {
+         summary = ControlledEvaluationCohort.inspect(BehaviorScenarioRunner.confined(root, COHORT));
+      } else if (!controlled || !AUTHORIZATION.equals(authorization) || !List.of("smoke", "full").contains(phase)) {
+         return BehaviorScenarioRunner.unavailable(artifacts, "baseline".equals(phase) ? "baseline" : "application");
+      } else {
+         ControlledEvaluationConfig config;
+         try { config = ControlledEvaluationConfig.load(root, configFile); }
+         catch (RuntimeException rejected) {
+            summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspect(root.resolve(COHORT)));
+            summary.put("status", "INCOMPLETE"); summary.put("liveAcceptance", "INCOMPLETE");
+            summary.put("reason", "CONFIGURATION_REJECTED_ZERO_DISPATCH");
+            return retain(artifacts, summary);
+         }
+         summary = ControlledEvaluationCohort.run(BehaviorScenarioRunner.confined(root, COHORT), config, phase);
+      }
+      return retain(artifacts, summary);
+   }
+   private static Map<String, Object> retain(Path root, Map<String, Object> summary) {
+      String text = Json.of(summary).toStringPretty();
+      ControlledEvaluationSession.writeNew(root, "live/" + Instant.now().toEpochMilli() + "-" + UUID.randomUUID() + "/controlled.json", text);
+      BehaviorScenarioRunner.write(root, "summary.json", text);
+      return summary;
+   }
+   private static Path worktree() {
+      try {
+         Path classes = Path.of(SkillBehaviorEvaluationIT.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+         if (!classes.endsWith(Path.of("karate-ext/target/test-classes"))) throw new IllegalStateException();
+         return classes.getParent().getParent().getParent();
+      } catch (Exception e) { throw new IllegalStateException("controlled entry requires worktree test classes"); }
+   }
    @Test public void requiredLiveBaselineApplicationGate() {
-      Assume.assumeTrue("Routine offline discovery: live evaluation not requested",
-         Boolean.getBoolean("TEST_FLOW_SKILL_EVAL"));
-      String mode = System.getProperty("test.flow.skill.mode", "application");
-      var summary = BehaviorScenarioRunner.unavailable(Path.of("target/test-flow-skill-evals"), mode);
-      fail(summary.get("status") + ": " + summary.get("reason")
-         + " All 46 baseline/application pairs NOT_RUN; live ACCEPTANCE INCOMPLETE. See target/test-flow-skill-evals/summary.json");
+      Assume.assumeTrue("Routine offline discovery: live evaluation not requested", Boolean.getBoolean("TEST_FLOW_SKILL_EVAL"));
+      String phase = System.getProperty("test.flow.skill.phase", System.getProperty("test.flow.skill.mode", "application"));
+      var summary = requestedEvaluation(worktree(), Boolean.getBoolean("test.flow.skill.controlledLive"),
+         System.getProperty("test.flow.skill.authorization", ""), phase, System.getProperty("test.flow.skill.config", ".env"));
+      System.out.println("TestFlow evaluation phase=" + phase + " status=" + summary.get("status")
+         + " reason=" + summary.get("reason") + " liveAcceptance=" + summary.get("liveAcceptance")
+         + "; retained target/test-flow-skill-evals/summary.json");
+      if (phase.equals("summary")) return; // Pure inspection is not an acceptance gate.
+      if (phase.equals("smoke") && Boolean.TRUE.equals(summary.get("smokeMechanicsObserved"))) return;
+      if (!"PASS".equals(summary.get("status"))) fail(summary.get("status") + ": " + summary.get("reason")
+         + "; live ACCEPTANCE INCOMPLETE. See target/test-flow-skill-evals/summary.json");
    }
 }

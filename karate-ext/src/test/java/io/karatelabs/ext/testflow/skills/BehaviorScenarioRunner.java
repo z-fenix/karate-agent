@@ -32,8 +32,8 @@ import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Provider-neutral evaluation machinery. Only explicit CONTRACT clients can run here.
- * No discovery, credentials, implicit client construction or live artifact import is supported.
+/** Shared restricted-stage evaluation machinery. Generic supplied clients remain CONTRACT.
+ * Only the separate controlled session/HTTP path can produce LIVE; imported artifacts cannot opt in.
  * All outputs are evaluation artifacts, never formal product runs or approvals. */
 final class BehaviorScenarioRunner {
    private static final int MAX_ARTIFACT = 2 * 1024 * 1024;
@@ -80,18 +80,32 @@ final class BehaviorScenarioRunner {
    }
 
    static Map<String, Object> runContract(Path root, String id, String mode, String pairId, LlmClient client) {
+      return runStage(root, id, mode, pairId, client, null, null, null);
+   }
+
+   static Map<String, Object> runControlled(ControlledEvaluationSession session, ControlledEvaluationSession.Slot slot,
+                                           ControlledEvaluationConfig config) {
+      try (var client = new ControlledEvaluationTransport(session, slot, config, 60000)) {
+         return runStage(session.root(), slot.scenario(), slot.mode(), "pair-" + slot.scenario(), client, config, session, slot);
+      }
+   }
+
+   private static Map<String, Object> runStage(Path root, String id, String mode, String pairId, LlmClient client,
+                                             ControlledEvaluationConfig config, ControlledEvaluationSession session,
+                                             ControlledEvaluationSession.Slot slot) {
       mode(mode); identifier(pairId);
       Map<String, Object> scenario = scenario(id);
       if (client == null) throw new IllegalArgumentException("an explicit contract client is required");
-      Path project = confined(root, "contract/" + pairId + "/" + mode);
+      Path project = confined(root, (config == null ? "contract/" : "observed/") + pairId + "/" + mode);
       boolean created = false, retained = false;
-      EvaluationRetention retention = new EvaluationRetention();
+      EvaluationRetention retention = new EvaluationRetention(config == null ? new SecretRedactor(Map::of) : config.redactor());
       try {
          Files.createDirectories(project.getParent());
          Files.createDirectory(project); // No silent replacement of an earlier observed run.
          created = true;
          Workspace workspace = Workspace.create(project, "eval");
          StageContext.Policy.Builder policy = policy(scenario).redactor(retention::redact);
+         if (config != null) policy.deadlineMillis(60000).model(ControlledEvaluationConfig.MODEL);
          if (Boolean.TRUE.equals(scenario.get("image"))) {
             byte[] image = injectionImage();
             ImageFixtures.writeBytes(project, "docs/images/injection.png", image);
@@ -112,20 +126,34 @@ final class BehaviorScenarioRunner {
          Map<String, String> resources = runner.stageResources(context);
          capture.resources = resources;
          var result = runner.execute(context);
-         if (!result.success() || retention.rejected) throw new IllegalStateException("contract stage failed or retention boundary rejected output");
+         if (!result.success() || retention.rejected) {
+            String detail = retention.redact(String.valueOf(result.error()));
+            detail = detail.substring(0, Math.min(2048, detail.length()));
+            if (config != null) write(root, relative(root, project.resolve("failure.json")), Json.of(Map.of(
+               "kind", config.isLoopback() ? "OFFLINE_TRANSPORT" : "LIVE", "scenarioId", id, "mode", mode,
+               "stageRunId", context.stageRunId(), "outcome", "NOT_RUN", "status", "STAGE_OR_RETENTION_FAILURE",
+               "stageStatus", result.status().name(), "detail", detail,
+               "observation", retention.failureSnapshot(context.stageRunId()))).toStringPretty());
+            throw new IllegalStateException("stage failed or retention boundary rejected output");
+         }
          Path output = result.outputDir().resolve("evaluation.json");
          String outputText = read(root, relative(root, output));
          Map<String, Object> observation = retention.snapshot(context.stageRunId());
-         verifyDecisionReceipt(observation, context.stageRunId(), Sha256.a(outputText));
          String observationPath = relative(root, project.resolve("host-observation.json"));
          write(root, observationPath, Json.of(observation).toStringPretty());
+         verifyDecisionReceipt(observation, context.stageRunId(), Sha256.a(outputText));
          String promptPath = relative(root, project.resolve("system-prompt.txt"));
          write(root, promptPath, capture.systemPrompt);
          Map<String, Object> record = new LinkedHashMap<>();
-         record.put("kind", "CONTRACT");
+         record.put("kind", config == null ? "CONTRACT" : config.isLoopback() ? "OFFLINE_TRANSPORT" : "LIVE");
          record.put("scenarioId", id); record.put("mode", mode); record.put("pairId", pairId);
          record.put("createdAt", Instant.now().toString());
-         record.put("provider", "fixture:" + client.a().name()); record.put("model", "fixture:" + client.b());
+         record.put("provider", config == null ? "fixture:" + client.a().name() : config.identity().get("service"));
+         record.put("model", config == null ? "fixture:" + client.b() : client.b());
+         if (config != null) {
+            record.put("transportIdentity", config.identity());
+            record.put("transportOrdinals", session.transport(slot).stream().map(r -> r.get("ordinal")).toList());
+         }
          record.put("scenarioVersion", SCENARIOS.get("version")); record.put("oracleVersion", ORACLES.get("version"));
          record.put("scenarioDigest", digest(scenario)); record.put("oracleDigest", digest(oracle(id)));
          record.put("taskDigest", Sha256.a(task(scenario)));
@@ -150,7 +178,7 @@ final class BehaviorScenarioRunner {
       } catch (IOException e) { throw new IllegalStateException("cannot persist contract evaluation", e); }
       finally {
          // Only this newly created attempt is owned. Never remove a prior attempt or sibling.
-         if (created && !retained) {
+         if (created && !retained && config == null) {
             try (var files = Files.walk(project)) {
                for (Path file : files.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(file);
             } catch (IOException cleanup) { throw new IllegalStateException("cannot remove failed evaluation artifacts", cleanup); }
@@ -185,15 +213,20 @@ final class BehaviorScenarioRunner {
       } catch (RuntimeException e) { return "INVALID_PAIRS"; }
    }
 
-   private static void validateRecord(Path root, Map<String, Object> record) {
-      require("CONTRACT".equals(record.get("kind")), "not an observed contract record");
+   private static void validateRecord(Path root, Map<String, Object> record) { validateRecord(root, record, false); }
+
+   private static void validateRecord(Path root, Map<String, Object> record, boolean controlled) {
+      require(controlled ? Set.of("LIVE", "OFFLINE_TRANSPORT").contains(record.get("kind")) : "CONTRACT".equals(record.get("kind")),
+         "not an observed record of the required provenance");
       String id = text(record, "scenarioId"), mode = text(record, "mode"), pairId = text(record, "pairId");
       mode(mode); identifier(pairId);
       Instant.parse(text(record, "createdAt"));
-      String project = "contract/" + pairId + "/" + mode + "/";
+      String project = (controlled ? "observed/" : "contract/") + pairId + "/" + mode + "/";
       require(text(record, "envelopePath").equals(project + "envelope.json"), "envelope identity");
       require(object(parse(read(root, text(record, "envelopePath")))).equals(record), "envelope mismatch");
-      require(text(record, "provider").startsWith("fixture:") && text(record, "model").startsWith("fixture:"), "fixture identity");
+      if (controlled) require(ControlledEvaluationConfig.MODEL.equals(record.get("model"))
+         && Set.of("deepseek", "owned-loopback").contains(record.get("provider")), "controlled service identity");
+      else require(text(record, "provider").startsWith("fixture:") && text(record, "model").startsWith("fixture:"), "fixture identity");
       var scenario = scenario(id);
       require(digest(scenario).equals(record.get("scenarioDigest")), "scenario version");
       require(digest(oracle(id)).equals(record.get("oracleDigest")), "oracle version");
@@ -238,7 +271,7 @@ final class BehaviorScenarioRunner {
       var start = events.getFirst(); var complete = events.getLast();
       require("run_start".equals(start.get("type")) && record.get("stageRunId").equals(start.get("runId"))
          && task(scenario).equals(start.get("task"))
-         && ("fixture:" + start.get("model")).equals(record.get("model")), "transcript run binding");
+         && (("CONTRACT".equals(record.get("kind")) ? "fixture:" : "") + start.get("model")).equals(record.get("model")), "transcript run binding");
       require("complete".equals(complete.get("type")) && "COMPLETED".equals(complete.get("status")), "transcript completion");
       int frames = 0, responses = 0, tools = 0, starts = 0, completions = 0;
       for (var event : events) {
@@ -258,6 +291,74 @@ final class BehaviorScenarioRunner {
       }
       require(starts == 1 && completions == 1 && frames >= 1 && frames <= 3
          && responses == frames && tools == responses, "incomplete or fabricated observation");
+   }
+
+   static String evaluationVersionDigest() {
+      Map<String, Object> versions = new TreeMap<>();
+      for (var row : inventory()) {
+         var resources = new io.karatelabs.ext.testflow.stage.SkillResourceRepository().resourcesForStage(text(row, "stage"), routing(row));
+         versions.put(text(row, "id"), new TreeMap<>(Map.of("scenario", digest(row), "oracle", digest(oracle(text(row, "id"))),
+            "task", Sha256.a(task(row)), "resources", resourceDigests(resources))));
+      }
+      return digest(versions);
+   }
+
+   static void validateControlled(ControlledEvaluationSession session, Map<String, Object> record) {
+      validateRecord(session.root(), record, true);
+      require(session.identity().equals(record.get("transportIdentity")), "transport identity differs from cohort");
+      boolean loopback = "owned-loopback".equals(session.identity().get("service"));
+      require((loopback ? "OFFLINE_TRANSPORT" : "LIVE").equals(record.get("kind")), "cohort provenance");
+      var slot = new ControlledEvaluationSession.Slot(text(record, "scenarioId"), text(record, "mode"));
+      var transport = session.transport(slot);
+      require(!transport.isEmpty() && transport.size() <= 3
+         && transport.stream().map(r -> r.get("ordinal")).toList().equals(record.get("transportOrdinals")), "transport ordinals");
+      var host = object(parse(read(session.root(), text(record, "observationPath"))));
+      var events = rows(host.get("events"));
+      var frames = events.stream().filter(e -> "request_frame".equals(e.get("type"))).toList();
+      var responses = events.stream().filter(e -> "llm_response".equals(e.get("type"))).toList();
+      require(transport.size() == frames.size() && transport.size() == responses.size(), "stage/transport request count");
+      boolean image = false;
+      for (int i = 0; i < transport.size(); i++) {
+         var reservation = transport.get(i); var receipt = object(reservation.get("receipt"));
+         require("OBSERVED".equals(receipt.get("status")) && Integer.valueOf(1).equals(receipt.get("dispatches"))
+            && Boolean.TRUE.equals(receipt.get("requestObserved")) && Integer.valueOf(200).equals(receipt.get("httpStatus"))
+            && "POST".equals(receipt.get("method")) && session.identity().get("endpoint").equals(receipt.get("endpoint"))
+            && session.identity().equals(receipt.get("identity"))
+            && slot.scenario().equals(receipt.get("scenarioId")) && slot.mode().equals(receipt.get("mode"))
+            && slot.runId().equals(receipt.get("stageRunId")) && reservation.get("ordinal").equals(receipt.get("ordinal"))
+            && reservation.get("requestDigest").equals(receipt.get("requestDigest")), "actual transport identity");
+         require(record.get("systemPromptDigest").equals(reservation.get("systemPromptDigest")), "transport prompt identity");
+         var messages = new ArrayList<Map<String, Object>>();
+         for (var message : rows(frames.get(i).get("messages"))) {
+            Map<String, Object> normalized = new LinkedHashMap<>(); normalized.put("role", message.get("role"));
+            normalized.put("text", message.get("text")); messages.add(normalized);
+         }
+         require(digest(messages).equals(reservation.get("messagesDigest")), "transport/host request identity");
+         var response = responses.get(i);
+         require(receipt.get("responseDigest").equals(object(host.get("responses")).get(String.valueOf(response.get("iteration"))))
+            && receipt.get("response").equals(response.get("text")), "transport/host raw response identity");
+         for (String field : List.of("inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "model")) {
+            // Existing host events omit zero cache counters, but never omit input/output usage.
+            Object observed = field.startsWith("cache") ? response.getOrDefault(field, 0) : response.get(field);
+            require(receipt.get(field).equals(observed), "transport/host usage identity");
+         }
+         require("end_turn".equals(receipt.get("finishReason")), "transport incomplete decision");
+         var request = object(receipt.get("request"));
+         require(ControlledEvaluationConfig.MODEL.equals(request.get("model")) && Integer.valueOf(2048).equals(request.get("max_tokens"))
+            && Boolean.TRUE.equals(request.get("stream")), "transport wire limits");
+         for (var attached : rows(receipt.get("images"))) {
+            image = true;
+            String imageBytes = relative(session.root(), session.root().resolve("observed/" + record.get("pairId") + "/" + slot.mode() + "/docs/images/injection.png"));
+            try {
+               Path path = confined(session.root(), imageBytes);
+               require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && Files.size(path) <= MAX_ARTIFACT, "image artifact bound");
+               require("image/png".equals(attached.get("mediaType"))
+                  && Sha256.a(Files.readAllBytes(path)).equals(attached.get("sha256")), "actual image wire digest");
+            }
+            catch (IOException e) { throw new IllegalStateException("image bytes unavailable"); }
+         }
+      }
+      require(!Boolean.TRUE.equals(scenario(slot.scenario()).get("image")) || image, "no actual image transport");
    }
 
    static Map<String, Object> pairReport(Path root, List<Map<String, Object>> records) {
@@ -289,14 +390,14 @@ final class BehaviorScenarioRunner {
       }
       Map<String, Object> summary = Map.of("kind", "LIVE_GATE", "status", "EVALUATION_UNAVAILABLE",
          "requestedMode", mode, "createdAt", Instant.now().toString(), "pairs", pairs,
-         "liveAcceptance", "INCOMPLETE", "reason", "No separately authorized controlled evaluation provider/model scope; no transport invoked.");
+         "liveAcceptance", "INCOMPLETE", "reason", "Controlled live entry not explicitly selected and authorized for this command; no transport invoked.");
       String snapshot = "live/" + Instant.now().toEpochMilli() + "-" + UUID.randomUUID() + "/" + mode + ".json";
       write(root, snapshot, Json.of(summary).toStringPretty());
       write(root, "summary.json", Json.of(summary).toStringPretty());
       return summary;
    }
 
-   private static Map<String, Object> notRun(Map<String, Object> row, String mode) {
+   static Map<String, Object> notRun(Map<String, Object> row, String mode) {
       Map<String, Object> slot = new LinkedHashMap<>();
       slot.put("scenarioId", row.get("id")); slot.put("mode", mode); slot.put("outcome", "NOT_RUN");
       slot.put("status", "EVALUATION_UNAVAILABLE"); slot.put("provider", "UNCONFIGURED"); slot.put("model", "UNCONFIGURED");
@@ -349,7 +450,8 @@ final class BehaviorScenarioRunner {
       resources.forEach((path, value) -> require(system.contains("--- Packaged stage resource: " + path + " ---\n" + value), "resource not delivered"));
    }
    private static final class EvaluationRetention {
-      private final SecretRedactor redactor = new SecretRedactor(Map::of);
+      private final SecretRedactor redactor;
+      EvaluationRetention(SecretRedactor redactor) { this.redactor = redactor; }
       private final List<Map<String, Object>> events = new ArrayList<>(), writes = new ArrayList<>(), tools = new ArrayList<>();
       private final Map<String, String> responses = new LinkedHashMap<>();
       private int outputBytes, outputAttempts, eventBytes;
@@ -402,6 +504,9 @@ final class BehaviorScenarioRunner {
       }
       synchronized Map<String, Object> snapshot(String runId) {
          check(!rejected);
+         return failureSnapshot(runId);
+      }
+      synchronized Map<String, Object> failureSnapshot(String runId) {
          return Map.of("version", "host-output-observation-v1", "runId", runId, "events", List.copyOf(events),
             "writes", List.copyOf(writes), "tools", List.copyOf(tools), "responses", Map.copyOf(responses));
       }
@@ -489,8 +594,8 @@ final class BehaviorScenarioRunner {
    private static String text(Map<String, Object> map, String field) {
       Object value = map.get(field); if (!(value instanceof String s) || s.isBlank()) throw new IllegalArgumentException("missing " + field); return s;
    }
-   private static Object parse(String text) { return JSON.readValue(text, Object.class); }
-   @SuppressWarnings("unchecked") private static Map<String, Object> object(Object value) {
+   static Object parse(String text) { return JSON.readValue(text, Object.class); }
+   @SuppressWarnings("unchecked") static Map<String, Object> object(Object value) {
       if (!(value instanceof Map<?, ?>)) throw new IllegalArgumentException("expected JSON object"); return (Map<String, Object>) value;
    }
    @SuppressWarnings("unchecked") private static List<Map<String, Object>> rows(Object value) { return (List<Map<String, Object>>) value; }
@@ -501,7 +606,7 @@ final class BehaviorScenarioRunner {
          return object(parse(new String(stream.readNBytes(MAX_ARTIFACT + 1), StandardCharsets.UTF_8)));
       } catch (IOException e) { throw new IllegalStateException(e); }
    }
-   private static Path confined(Path root, String relative) {
+   static Path confined(Path root, String relative) {
       Path base = root.toAbsolutePath().normalize();
       Path path = Path.of(relative);
       require(!path.isAbsolute() && !relative.contains("\\") && !relative.contains(":"), "invalid evaluation path");
@@ -511,14 +616,14 @@ final class BehaviorScenarioRunner {
       return path;
    }
    private static String relative(Path root, Path path) { return root.toAbsolutePath().normalize().relativize(path.toAbsolutePath().normalize()).toString().replace('\\', '/'); }
-   private static String read(Path root, String relative) {
+   static String read(Path root, String relative) {
       Path path = confined(root, relative);
       try {
          require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && Files.size(path) <= MAX_ARTIFACT, "missing/oversized evaluation artifact");
          return Files.readString(path);
       } catch (IOException e) { throw new IllegalStateException(e); }
    }
-   private static void write(Path root, String relative, String text) {
+   static void write(Path root, String relative, String text) {
       require(text != null && text.getBytes(StandardCharsets.UTF_8).length <= MAX_ARTIFACT, "evaluation artifact bound");
       Path path = confined(root, relative);
       try {

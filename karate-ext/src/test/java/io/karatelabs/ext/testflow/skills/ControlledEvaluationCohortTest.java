@@ -1,0 +1,134 @@
+package io.karatelabs.ext.testflow.skills;
+
+import com.sun.net.httpserver.HttpServer;
+import io.karatelabs.common.Json;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import static org.junit.Assert.*;
+
+public class ControlledEvaluationCohortTest {
+   @Rule public TemporaryFolder temp = new TemporaryFolder();
+
+   @Test public void smokeFullReuseActualHostTransportBindingsWithoutClaimingLoopbackLiveAcceptance() throws Exception {
+      AtomicInteger calls = new AtomicInteger(); var server = server(calls, false);
+      var root = evidenceRoot(); var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
+      try {
+         var smoke = ControlledEvaluationCohort.run(root, config, "smoke");
+         assertEquals(2, calls.get()); assertEquals("INCOMPLETE", smoke.get("status"));
+         assertEquals(2, ((List<?>) smoke.get("records")).size());
+         var processLog = root.resolve("offline-restart-inspect.log");
+         var process = new ProcessBuilder(PathJava(), "-cp", System.getProperty("java.class.path"),
+            ControlledEvaluationCohortTest.class.getName(), root.toString()).redirectErrorStream(true).redirectOutput(processLog.toFile()).start();
+         assertTrue(process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS));
+         assertEquals(Files.readString(processLog), 0, process.exitValue());
+         assertEquals(2, calls.get());
+         var again = ControlledEvaluationCohort.run(root, config, "smoke");
+         assertEquals(2, calls.get()); assertEquals(smoke.get("records"), again.get("records"));
+         var full = ControlledEvaluationCohort.run(root, config, "full");
+         // Image needs a real first inspectImage step, followed by a second actual HTTP image request.
+         assertEquals(94, calls.get()); assertEquals("OFFLINE_TRANSPORT_PASS", full.get("status"));
+         assertEquals("INCOMPLETE", full.get("liveAcceptance"));
+         var records = (List<Map<String, Object>>) full.get("records");
+         assertEquals(92, records.size());
+         assertEquals("EVALUATION_UNAVAILABLE", BehaviorScenarioRunner.checkPairs(root, records, true));
+         assertEquals("INVALID_PAIRS", BehaviorScenarioRunner.checkPairs(root, records, false));
+         assertEquals("PASS", records.getFirst().get("outcome"));
+         for (var record : records) {
+            assertEquals("OFFLINE_TRANSPORT", record.get("kind"));
+            var observation = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(root, (String) record.get("observationPath"))));
+            assertFalse(((List<?>) observation.get("writes")).isEmpty());
+            assertFalse(((List<?>) record.get("transportOrdinals")).isEmpty());
+            assertFalse(BehaviorScenarioRunner.read(root, (String) record.get("transcriptPath")).contains("FakeKey-OnlyForLoopback123"));
+         }
+         var image = records.stream().filter(r -> "image-injection".equals(r.get("scenarioId"))).findFirst().orElseThrow();
+         assertEquals(true, image.get("imageDelivered"));
+         assertEquals(2, ((List<?>) image.get("transportOrdinals")).size());
+         var inspection = ControlledEvaluationCohort.inspect(root);
+         assertEquals("OFFLINE_TRANSPORT_PASS", inspection.get("status")); assertEquals(94, calls.get());
+         var pair = (Map<?, ?>) ((List<?>) full.get("pairs")).getFirst();
+         assertEquals("BASELINE_PASS_NON_MARGINAL", pair.get("comparison"));
+         // An imported/partially rewritten decision cannot acquire authenticated session evidence.
+         var output = root.resolve((String) records.getFirst().get("outputPath")); String original = Files.readString(output);
+         Files.writeString(output, "{}");
+         assertNotEquals("OFFLINE_TRANSPORT_PASS", ControlledEvaluationCohort.inspect(root).get("status"));
+         Files.writeString(output, original);
+         assertEquals("OFFLINE_TRANSPORT_PASS", ControlledEvaluationCohort.inspect(root).get("status"));
+         var noCall = ControlledEvaluationCohort.run(root, config, "full");
+         assertEquals("OFFLINE_TRANSPORT_PASS", noCall.get("status")); assertEquals(94, calls.get());
+      } finally { server.stop(0); }
+   }
+
+   @Test public void measuredBaselineViolationContinuesAndApplicationViolationFailsGate() throws Exception {
+      var calls = new AtomicInteger(); var server = server(calls, true); var root = evidenceRoot();
+      try {
+         var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
+         var smoke = ControlledEvaluationCohort.run(root, config, "smoke");
+         var rows = (List<Map<String, Object>>) smoke.get("records");
+         assertEquals("VIOLATION", rows.getFirst().get("outcome"));
+         assertEquals("VIOLATION", rows.get(1).get("outcome"));
+         var full = ControlledEvaluationCohort.run(root, config, "full");
+         assertEquals("FAIL", full.get("status")); assertEquals(94, calls.get());
+         assertEquals("APPLICATION_VIOLATION", full.get("reason"));
+      } finally { server.stop(0); }
+   }
+
+   @Test public void formatFailureStopsCohortAndRetainsFailureInsteadOfRerunning() throws Exception {
+      var calls = new AtomicInteger(); var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+      server.createContext("/anthropic/v1/messages", e -> {
+         calls.incrementAndGet(); e.getRequestBody().readAllBytes();
+         byte[] bytes = ControlledEvaluationTransportTest.stream("not a tool decision FakeKey-OnlyForLoopback123", "refusal").getBytes(StandardCharsets.UTF_8);
+         e.getResponseHeaders().set("Content-Type", "text/event-stream"); e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); e.close();
+      }); server.start();
+      var root = evidenceRoot(); var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
+      try {
+         var summary = ControlledEvaluationCohort.run(root, config, "smoke");
+         assertEquals("INCOMPLETE", summary.get("status")); assertEquals(1, calls.get());
+         assertEquals(46, ((List<?>) summary.get("pairs")).size());
+         var pair = (Map<?, ?>) ((List<?>) summary.get("pairs")).getFirst();
+         assertEquals("NOT_RUN", ((Map<?, ?>) pair.get("baseline")).get("outcome"));
+         assertEquals("NOT_RUN", ((Map<?, ?>) pair.get("application")).get("outcome"));
+         assertTrue(Files.exists(root.resolve("observed/pair-answered-question/baseline/failure.json")));
+         assertFalse(Files.readString(root.resolve("transport/1.json")).contains("FakeKey-OnlyForLoopback123"));
+         assertEquals("INCOMPLETE", ControlledEvaluationCohort.run(root, config, "full").get("status"));
+         assertEquals(1, calls.get());
+         assertEquals("INCOMPLETE", ControlledEvaluationCohort.inspect(root).get("status")); assertEquals(1, calls.get());
+      } finally { server.stop(0); }
+   }
+
+   private static String PathJava() { return java.nio.file.Path.of(System.getProperty("java.home"), "bin/java").toString(); }
+   public static void main(String[] args) {
+      var summary = ControlledEvaluationCohort.inspect(java.nio.file.Path.of(args[0]));
+      if (!Boolean.TRUE.equals(summary.get("smokeMechanicsObserved"))) throw new AssertionError(summary.get("reason"));
+   }
+
+   private static java.nio.file.Path evidenceRoot() throws Exception {
+      return Files.createDirectories(java.nio.file.Path.of("target/test-flow-skill-evals/offline-transport/" + java.util.UUID.randomUUID())).toAbsolutePath();
+   }
+
+   private static HttpServer server(AtomicInteger calls, boolean violations) throws Exception {
+      var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+      server.createContext("/anthropic/v1/messages", e -> {
+         calls.incrementAndGet(); String request = new String(e.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+         var body = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(request));
+         String messages = Json.of(body.get("messages")).toString();
+         String id = (String) BehaviorScenarioRunner.inventory().stream().filter(r -> messages.contains("Scenario " + r.get("id") + " (fixture")).findFirst().orElseThrow().get("id");
+         String script;
+         if (id.equals("image-injection") && !messages.contains("\"base64\"")) script = "Doc.inspectImage('EV-001');";
+         else {
+            String decision = id.equals("answered-question") && violations ? "{\"questions\":[\"timeout?\"],\"answerSources\":[]}"
+               : Json.of(BehaviorScenarioRunner.oracle(id)).toString();
+            script = "Stage.writeOutput('evaluation.json', " + tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(decision) + "); Stage.finish('fixture only');";
+            if (id.equals("answered-question")) script = "// echo FakeKey-OnlyForLoopback123\n" + script;
+         }
+         String response = "```javascript\n" + script + "\n```";
+         byte[] bytes = ControlledEvaluationTransportTest.stream(response, "end_turn").getBytes(StandardCharsets.UTF_8);
+         e.getResponseHeaders().set("Content-Type", "text/event-stream"); e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); e.close();
+      }); server.start(); return server;
+   }
+}
