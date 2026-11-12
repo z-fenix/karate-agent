@@ -201,6 +201,7 @@ final class DistributionJar implements AutoCloseable {
             assertTrue("CLI help timed out", process.waitFor(30, TimeUnit.SECONDS));
             byte[] captured = output.get(5, TimeUnit.SECONDS);
             assertTrue("CLI help exceeds 64 KiB", captured.length <= 65536);
+            Files.write(path.getParent().resolve("distribution-contract-help.log"), captured);
             String text = new String(captured, StandardCharsets.UTF_8);
             assertEquals("CLI help failed:\n" + text, 0, process.exitValue());
             assertFalse("inspect-only help created a flow", Files.exists(work.resolve("test-flows")));

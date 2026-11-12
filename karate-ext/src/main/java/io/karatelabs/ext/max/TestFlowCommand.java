@@ -23,6 +23,8 @@ import io.karatelabs.ext.testflow.clarification.ResolutionRequest;
 import io.karatelabs.ext.testflow.core.ApprovalRecord;
 import io.karatelabs.ext.testflow.core.ApprovalRequest;
 import io.karatelabs.ext.testflow.core.ApprovalRequiredException;
+import io.karatelabs.ext.testflow.core.ArtifactIO;
+import io.karatelabs.ext.testflow.core.ArtifactLimits;
 import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.Workspace;
@@ -30,11 +32,8 @@ import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.design.CaseRevisionService;
 import io.karatelabs.ext.testflow.design.RevisionRequest;
 import io.karatelabs.ext.testflow.design.RevisionResult;
-import java.io.IOException;
 import java.io.PrintStream;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -70,7 +69,10 @@ import picocli.CommandLine.Parameters;
       + "import-regression|prompt-test|prompt-test-status|prompt-review|"
       + "prompt-review-status. "
       + "Exit codes: 0 success, 1 error, 2 usage, 3 blocked, 4 approval required, "
-      + "5 conflict (EXIT_CONFLICT, e.g. stale analysis review)"}
+      + "5 conflict (EXIT_CONFLICT, e.g. stale analysis review)",
+      "Control JSON (--input-file, --revision-file, --prompt-r-scope-file, --prompt-t-scope-file): "
+         + "relative to --root or absolute inside it; no symlinks; byte ceiling "
+         + ArtifactLimits.DEFAULT_MAX_STAGE_OUTPUT_BYTES + "."}
 )
 public class TestFlowCommand implements Callable<Integer> {
 
@@ -409,26 +411,25 @@ public class TestFlowCommand implements Callable<Integer> {
       if (promptRScopeFile == null || promptRScopeFile.isBlank()) {
          return null;
       }
-      return PromptScopeParser.parseRequirementScope(readScopeFile(promptRScopeFile));
+      return PromptScopeParser.parseRequirementScope(readControlJson(promptRScopeFile));
    }
 
    private PromptTestScope promptTestScope() {
       if (promptTScopeFile == null || promptTScopeFile.isBlank()) {
          return null;
       }
-      return PromptScopeParser.parseTestScope(readScopeFile(promptTScopeFile));
+      return PromptScopeParser.parseTestScope(readControlJson(promptTScopeFile));
    }
 
-   private static Object readScopeFile(String path) {
-      Path file = Path.of(path).toAbsolutePath().normalize();
-      if (!Files.isRegularFile(file)) {
-         throw new IllegalArgumentException("prompt scope file does not exist: " + path);
-      }
+   /** CLI control files share the artifact root/no-alias/stream-bound contract, before parsing. */
+   private Map<String, Object> readControlJson(String file) {
+      byte[] bytes = ArtifactIO.read(Path.of(root), Path.of(file),
+         ArtifactLimits.defaults().maxStageOutputBytes());
       try {
-         return Json.parseStrict(Files.readString(file, StandardCharsets.UTF_8));
-      } catch (IOException | RuntimeException e) {
-         throw new IllegalArgumentException(
-            "prompt scope file is not valid JSON: " + path, e);
+         return asMap(Json.parseStrict(new String(bytes, StandardCharsets.UTF_8)));
+      } catch (RuntimeException invalid) {
+         // Parser diagnostics can quote untrusted file contents; never surface them to the CLI.
+         throw new IllegalArgumentException("control JSON must be a valid JSON object");
       }
    }
 
@@ -439,6 +440,9 @@ public class TestFlowCommand implements Callable<Integer> {
 
    private int approve(TestFlowService service) throws ApprovalRequiredException {
       requireFlowId("approve");
+      // Validate supplied control files before status can reconcile stale approval state.
+      PromptRequirementScope requirementScope = promptRequirementScope();
+      PromptTestScope testScope = promptTestScope();
       TestFlowState state = service.status(flowId).state();
       ApprovalRecord approval;
       if (state == TestFlowState.AWAITING_REQUIREMENTS_APPROVAL) {
@@ -449,7 +453,7 @@ public class TestFlowCommand implements Callable<Integer> {
          ApprovalRequest request = new ApprovalRequest(required("actor", actor),
             required("origin", origin), required("expectedDigest", digest),
             safe(acceptedRiskIds), safe(acceptedExclusionIds), comments,
-            promptRequirementScope());
+            requirementScope);
          approval = service.approvals().approveRequirements(flowId, request);
       } else if (state == TestFlowState.AWAITING_CASE_APPROVAL) {
          if (promptRScopeFile != null && !promptRScopeFile.isBlank()) {
@@ -459,7 +463,7 @@ public class TestFlowCommand implements Callable<Integer> {
          CaseApprovalRequest request = new CaseApprovalRequest(required("actor", actor),
             required("origin", origin), required("expectedDigest", digest),
             safe(acceptedAuditFindingIds), safe(acceptedCandidateCaseIds),
-            safe(selectedCaseIds), executionPolicy(), comments, promptTestScope());
+            safe(selectedCaseIds), executionPolicy(), comments, testScope);
          approval = service.approvals().approveCases(flowId, request);
       } else {
          throw new ApprovalRequiredException(
@@ -712,14 +716,7 @@ public class TestFlowCommand implements Callable<Integer> {
       if (analysisInputFile == null || analysisInputFile.isBlank()) {
          return Map.of();
       }
-      try {
-         Object parsed = Json.parseStrict(Files.readString(Path.of(analysisInputFile),
-            StandardCharsets.UTF_8));
-         return asMap(parsed);
-      } catch (IOException e) {
-         throw new UncheckedIOException("cannot read analysis input file: " + analysisInputFile,
-            e);
-      }
+      return readControlJson(analysisInputFile);
    }
 
    private int emit(TestFlowService.Status status) {
@@ -809,14 +806,7 @@ public class TestFlowCommand implements Callable<Integer> {
       if (file == null || file.isBlank()) {
          throw new IllegalArgumentException("revision file is required");
       }
-      Map<String, Object> document;
-      try {
-         Object parsed = Json.parseStrict(Files.readString(Path.of(file),
-            StandardCharsets.UTF_8));
-         document = asMap(parsed);
-      } catch (IOException e) {
-         throw new UncheckedIOException("cannot read revision file: " + file, e);
-      }
+      Map<String, Object> document = readControlJson(file);
       Object raw = document.get("revisions");
       if (!(raw instanceof List<?> list)) {
          throw new IllegalArgumentException("revision file must contain a revisions array");

@@ -66,6 +66,191 @@ public class TestFlowCommandTest {
    }
 
    @Test
+   public void controlJsonRejectsParentTraversalBeforeWorkflowMutation() throws Exception {
+      rejectedControlJson("parent");
+   }
+
+   @Test
+   public void controlJsonRejectsExternalAbsolutePathsBeforeWorkflowMutation() throws Exception {
+      rejectedControlJson("absolute");
+   }
+
+   @Test
+   public void controlJsonRejectsFileSymlinksBeforeWorkflowMutation() throws Exception {
+      rejectedControlJson("symlink");
+   }
+
+   @Test
+   public void controlJsonRejectsSymlinkAncestorsBeforeWorkflowMutation() throws Exception {
+      rejectedControlJson("ancestor");
+   }
+
+   @Test
+   public void controlJsonRejectsNonRegularInputsBeforeWorkflowMutation() throws Exception {
+      rejectedControlJson("directory");
+   }
+
+   @Test
+   public void controlJsonRejectsOverCeilingBeforeParsingOrWorkflowMutation() throws Exception {
+      rejectedControlJson("oversize");
+   }
+
+   @Test
+   public void controlJsonSyntaxErrorsNeverEchoUntrustedContent() throws Exception {
+      rejectedControlJson("malformed");
+   }
+
+   @Test
+   public void invalidPromptControlIsRejectedBeforeStatusCanInvalidateApprovals() throws Exception {
+      for (String flag : List.of("--prompt-r-scope-file", "--prompt-t-scope-file")) {
+         root = temp.newFolder("stale-" + flag.substring(2)).toPath();
+         clear();
+         DesignFixtures.installCaseReviewWithPromptScope(root,
+            io.karatelabs.ext.testflow.analysis.prompt.PromptScopeParser
+               .parseRequirementScope(promptRequirementScopeMap()));
+         TestFlowService service = new TestFlowService(root);
+         service.approvals().approveCases("flow-1", ApprovalFixtures.validT(promptTestScope()));
+         ApprovalFixtures.changeAcceptedRequirementText();
+         Map<String, String> before = workflowFileDigests();
+         Path external = writeJson(temp.getRoot().toPath().resolve(flag.substring(2) + ".json"),
+            flag.contains("-r-") ? promptRequirementScopeMap() : promptTestScopeMap());
+         TestFlowCommand command = command(service, "approve");
+         int exit = new picocli.CommandLine(command).execute("approve", "flow-1",
+            "--root", root.toString(), flag, external.toString());
+         assertEquals(err.toString(), TestFlowCommand.EXIT_USAGE, exit);
+         assertTrue(err.toString(), String.valueOf(json(err).get("error")).contains("designated root"));
+         assertEquals("invalid file must not trigger approval reconciliation", before, workflowFileDigests());
+      }
+   }
+
+   /** All three reader families, including both R/T flags at status and approval boundaries. */
+   private void rejectedControlJson(String kind) throws Exception {
+      List<Throwable> failures = new ArrayList<>();
+      for (String binding : List.of("analysis", "revision", "r-status", "r-approve",
+            "t-status", "t-approve")) {
+         root = temp.newFolder("control-" + kind + "-" + binding).toPath();
+         clear();
+         var modelCalls = new java.util.concurrent.atomic.AtomicInteger();
+         TestFlowService service = new TestFlowService(root, (TestFlowStageExecutor) context -> {
+            modelCalls.incrementAndGet();
+            throw new AssertionError("control JSON must not dispatch a stage");
+         });
+         TestFlowCommand command;
+         Path valid;
+         String flag;
+         if (binding.equals("analysis")) {
+            command = command(service, "analyze");
+            command.flowId = "control-analysis";
+            command.workflowKind = "sql";
+            command.triggerOrigin = "user_supplied";
+            valid = Path.of(writeAnalysisInput());
+            flag = "--input-file";
+         } else if (binding.equals("revision")) {
+            DesignFixtures.installCaseReviewForReview(root);
+            command = command(service, "revise");
+            command.actor = "tester";
+            command.origin = "cli";
+            command.digest = service.status("flow-1").canonicalCasesDigest();
+            valid = revisionFile();
+            flag = "--revision-file";
+         } else if (binding.startsWith("r-")) {
+            ApprovalFixtures.install(root);
+            var request = ApprovalFixtures.validRWithDesignEvidenceAndPromptScope(
+               DesignFixtures.generalDesignEvidence(),
+               io.karatelabs.ext.testflow.analysis.prompt.PromptScopeParser
+                  .parseRequirementScope(promptRequirementScopeMap()));
+            command = command(service, binding.endsWith("status") ? "status" : "approve");
+            command.actor = request.actor();
+            command.origin = request.origin();
+            command.digest = request.expectedDigest();
+            command.acceptedRiskIds = request.acceptedRiskIds();
+            command.acceptedExclusionIds = request.acceptedExclusionIds();
+            valid = writeJson(root.resolve("control-r.json"), promptRequirementScopeMap());
+            flag = "--prompt-r-scope-file";
+         } else {
+            DesignFixtures.installCaseReviewWithPromptScope(root,
+               io.karatelabs.ext.testflow.analysis.prompt.PromptScopeParser
+                  .parseRequirementScope(promptRequirementScopeMap()));
+            var request = ApprovalFixtures.validT(promptTestScope());
+            command = command(service, binding.endsWith("status") ? "status" : "approve");
+            command.actor = request.actor();
+            command.origin = request.origin();
+            command.digest = request.expectedDigest();
+            command.selectedCaseIds = request.selectedCaseIds();
+            command.acceptedAuditFindingIds = request.acceptedAuditFindingIds();
+            command.acceptedCandidateCaseIds = request.acceptedCandidateCaseIds();
+            applyPolicy(command, request.executionPolicy());
+            valid = writeJson(root.resolve("control-t.json"), promptTestScopeMap());
+            flag = "--prompt-t-scope-file";
+         }
+         Path input;
+         String argument;
+         String expected;
+         if (kind.equals("parent") || kind.equals("absolute")) {
+            input = temp.getRoot().toPath().resolve("outside-" + kind + "-" + binding + ".json");
+            Files.copy(valid, input);
+            argument = kind.equals("absolute") ? input.toString() : "../" + input.getFileName();
+            expected = "designated root";
+         } else if (kind.equals("symlink")) {
+            input = root.resolve("control-alias.json");
+            Files.createSymbolicLink(input, valid.getFileName());
+            argument = input.toString();
+            expected = "symbolic-link";
+         } else if (kind.equals("ancestor")) {
+            Path directory = root.resolve("real-controls");
+            Files.createDirectory(directory);
+            Files.copy(valid, directory.resolve("input.json"));
+            Files.createSymbolicLink(root.resolve("aliased-controls"), directory.getFileName());
+            argument = "aliased-controls/input.json";
+            expected = "symbolic-link";
+         } else if (kind.equals("directory")) {
+            input = Files.createDirectory(root.resolve("control-directory"));
+            argument = input.toString();
+            expected = "regular file";
+         } else if (kind.equals("oversize")) {
+            input = root.resolve("over-ceiling.json");
+            long ceiling = io.karatelabs.ext.testflow.core.ArtifactLimits.defaults().maxStageOutputBytes();
+            try (var file = java.nio.channels.FileChannel.open(input,
+                  java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE)) {
+               file.position(ceiling);
+               file.write(java.nio.ByteBuffer.wrap(new byte[]{' '}));
+            }
+            assertEquals(ceiling + 1, Files.size(input)); // Sparse fixture, not a giant in-memory string.
+            argument = input.toString();
+            expected = "byte limit";
+         } else {
+            input = root.resolve("malformed-control.json");
+            Files.writeString(input, "{\"CONTROL_JSON_INERT_SENTINEL\":");
+            argument = input.toString();
+            expected = "valid JSON object";
+         }
+         Map<String, String> before = workflowFileDigests();
+         int exit = new picocli.CommandLine(command).execute(command.operation,
+            command.flowId, "--root", root.toString(), flag, argument);
+         // Accumulate assertions so every reader/gate is exercised even on a genuine RED run.
+         try {
+            assertEquals(binding + " " + kind + " output=" + err, TestFlowCommand.EXIT_USAGE, exit);
+            assertEquals("BAD_REQUEST", json(err).get("code"));
+            assertTrue(binding + ": " + err, String.valueOf(json(err).get("error")).contains(expected));
+            assertFalse(err.toString(StandardCharsets.UTF_8).contains("CONTROL_JSON_INERT_SENTINEL"));
+            assertEquals(binding + " mutated workflow bytes", before, workflowFileDigests());
+            assertEquals(0, modelCalls.get());
+         } catch (AssertionError failure) { failures.add(failure); }
+      }
+      org.junit.runners.model.MultipleFailureException.assertEmpty(failures);
+   }
+
+   private Map<String, String> workflowFileDigests() throws IOException {
+      Map<String, String> files = new LinkedHashMap<>();
+      Path flows = root.resolve("test-flows");
+      if (Files.isDirectory(flows)) try (var paths = Files.walk(flows)) {
+         for (Path path : paths.filter(Files::isRegularFile).sorted().toList())
+            files.put(flows.relativize(path).toString(), Sha256.a(Files.readAllBytes(path)));
+      }
+      return files;
+   }
+
+   @Test
    public void configuredCatalogMasksOrdinaryCliErrors() throws Exception {
       String generated = java.util.UUID.randomUUID().toString();
       var catalog = new io.karatelabs.ext.agent.llm.SecretRedactor(() -> Map.of("LOCAL_TEST_CREDENTIAL", generated));
@@ -299,7 +484,7 @@ public class TestFlowCommandTest {
       command.origin = "cli";
       command.digest = canonicalDigest;
       command.reason = "rename through CLI";
-      command.revisionFile = revisionFile.toString();
+      command.revisionFile = root.relativize(revisionFile).toString();
 
       assertEquals(TestFlowCommand.EXIT_OK, command.run());
       assertEquals("AUDITING", asMap(json(out).get("status")).get("state"));
@@ -502,7 +687,7 @@ public class TestFlowCommandTest {
       command.flowId = "analysis-cli";
       command.workflowKind = "sql";
       command.triggerOrigin = "user_supplied";
-      command.analysisInputFile = writeAnalysisInput();
+      command.analysisInputFile = root.relativize(Path.of(writeAnalysisInput())).toString();
 
       assertEquals(TestFlowCommand.EXIT_OK, command.run());
       Map<String, Object> analyzed = json(out);
@@ -1082,7 +1267,7 @@ public class TestFlowCommandTest {
       Path testScope = writeJson(root.resolve("prompt-t-scope.json"), promptTestScopeMap());
 
       TestFlowCommand rStatus = command(service, "status");
-      rStatus.promptRScopeFile = requirementScope.toString();
+      rStatus.promptRScopeFile = root.relativize(requirementScope).toString();
       assertEquals(TestFlowCommand.EXIT_OK, rStatus.run());
       Map<String, Object> rStatusJson = json(out);
       String rDigest = (String) rStatusJson.get("requirementsDigest");
@@ -1097,7 +1282,7 @@ public class TestFlowCommandTest {
       rApprove.acceptedRiskIds = List.of("Q002");
       rApprove.acceptedExclusionIds = List.of("N001");
       rApprove.comments = "CLI scoped R approval";
-      rApprove.promptRScopeFile = requirementScope.toString();
+      rApprove.promptRScopeFile = root.relativize(requirementScope).toString();
       assertEquals(TestFlowCommand.EXIT_OK, rApprove.run());
       io.karatelabs.ext.testflow.core.ApprovalRecord requirements =
          service.approvals().requirementsApproval(PromptFixtures.MAIN_FLOW_ID);
@@ -1112,7 +1297,7 @@ public class TestFlowCommandTest {
       TestFlowCommand tStatus = command(service, "status");
       applyPolicy(tStatus, policy);
       tStatus.selectedCaseIds = selected;
-      tStatus.promptTScopeFile = testScope.toString();
+      tStatus.promptTScopeFile = root.relativize(testScope).toString();
       assertEquals(TestFlowCommand.EXIT_OK, tStatus.run());
       Map<String, Object> tStatusJson = json(out);
       String tDigest = (String) tStatusJson.get("casesDigest");
@@ -1132,7 +1317,7 @@ public class TestFlowCommandTest {
       tApprove.acceptedCandidateCaseIds = ApprovalFixtures.candidateIds(
          ApprovalFixtures.workspace());
       tApprove.comments = "CLI scoped T approval";
-      tApprove.promptTScopeFile = testScope.toString();
+      tApprove.promptTScopeFile = root.relativize(testScope).toString();
       assertEquals(TestFlowCommand.EXIT_OK, tApprove.run());
 
       advanceToStaticVerifying();

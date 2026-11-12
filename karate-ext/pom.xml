@@ -134,4 +134,20 @@
         </dependency>
     </dependencies>
 
+    <build>
+        <plugins>
+            <plugin>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+                <configuration>
+                    <!-- The downstream shaded agent does not exist during this module's tests.
+                         Explicit -Dtest=DistributionContractTest overrides this exclusion. -->
+                    <excludes>
+                        <exclude>**/DistributionContractTest.java</exclude>
+                    </excludes>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
 </project>
