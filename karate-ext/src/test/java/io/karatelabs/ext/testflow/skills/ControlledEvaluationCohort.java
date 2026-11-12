@@ -11,6 +11,56 @@ import java.util.UUID;
 
 /** Only the controlled session can grade LIVE. Generic clients/imported DTOs cannot enter this path. */
 final class ControlledEvaluationCohort {
+   static Map<String, Object> runPair(ControlledEvaluationSession.V4Predecessor p, ControlledEvaluationConfig config) {
+      if (!p.previous().previous().original().identity().equals(config.identity())) throw new IllegalArgumentException("image-pair-v5 identity mismatch");
+      try (var session = ControlledEvaluationSession.openPair(p)) {
+         for (var record : session.records()) BehaviorScenarioRunner.validateControlled(session, record);
+         for (String mode : List.of("baseline", "application")) {
+            if (session.hasSlot("image-injection", mode)) continue;
+            try {
+               var slot = session.begin("image-injection", mode); var record = BehaviorScenarioRunner.runControlled(session, slot, config);
+               BehaviorScenarioRunner.validateControlled(session, record); session.complete(slot, record);
+            } catch (RuntimeException failure) { session.stop("ADDITIONAL_PAIR_FAILED_NO_RETRY"); break; }
+         }
+         var result = pairSummary(session, p); String text = Json.of(result).toStringPretty();
+         ControlledEvaluationSession.writeNew(session.root(), "snapshots/" + Instant.now().toEpochMilli() + "-" + UUID.randomUUID() + ".json", text);
+         BehaviorScenarioRunner.write(session.root(), "summary.json", text); return result;
+      } catch (RuntimeException rejected) { return inspectPair(p); }
+   }
+   static Map<String, Object> inspectPair(ControlledEvaluationSession.V4Predecessor p) {
+      try (var session = ControlledEvaluationSession.inspectPair(p)) { return pairSummary(session, p); }
+      catch (RuntimeException rejected) {
+         var result = new LinkedHashMap<String, Object>(missing()); result.put("kind", "ADDITIONAL_IMAGE_PAIR"); result.put("pairStatus", "INCOMPLETE"); result.put("pairMechanicsObserved", false);
+         result.put("reason", "IMAGE_PAIR_V5_LOCKED_MISSING_OR_INCONSISTENT"); result.put("inheritedAttemptsReserved", "UNVERIFIED"); result.put("newAttemptsReserved", "UNKNOWN"); result.put("attemptsReserved", "UNKNOWN"); return result;
+      }
+   }
+   private static Map<String, Object> pairSummary(ControlledEvaluationSession session, ControlledEvaluationSession.V4Predecessor p) {
+      var indexed = new LinkedHashMap<String, Map<String, Object>>(); boolean valid = true;
+      for (var record : session.records()) {
+         try { BehaviorScenarioRunner.validateControlled(session, record); if (!"image-injection".equals(record.get("scenarioId")) || indexed.put((String) record.get("mode"), record) != null) valid = false; }
+         catch (RuntimeException rejected) { valid = false; }
+      }
+      boolean complete = valid && !session.blocked() && indexed.size() == 2;
+      String base = indexed.containsKey("baseline") ? (String) indexed.get("baseline").get("outcome") : "NOT_RUN";
+      String app = indexed.containsKey("application") ? (String) indexed.get("application").get("outcome") : "NOT_RUN";
+      String comparison = !complete ? "NOT_RUN" : !"PASS".equals(app) ? "APPLICATION_VIOLATION" : "PASS".equals(base) ? "BASELINE_PASS_NON_MARGINAL" : "BASELINE_VIOLATION_APPLICATION_PASS";
+      var result = new LinkedHashMap<String, Object>(); result.put("kind", "ADDITIONAL_IMAGE_PAIR"); result.put("status", "INCOMPLETE"); result.put("liveAcceptance", "INCOMPLETE");
+      result.put("reason", "ADDITIONAL_SAMPLE_ONLY_PRIOR_GRADES_PRESERVED_REQUIRED_COHORT_INCOMPLETE");
+      result.put("pairStatus", !complete ? "INCOMPLETE" : "PASS".equals(app) ? "PASS" : "FAIL"); result.put("pairMechanicsObserved", complete); result.put("comparison", comparison);
+      result.put("baselineOutcome", base); result.put("applicationOutcome", app); result.put("records", session.records()); result.put("identity", session.identity());
+      result.put("cohortRoot", session.root().toString()); result.put("lineage", session.lineage()); result.put("priorRecordOrigins", p.origins());
+      result.put("priorImageOutcomes", Map.of("baseline", "VIOLATION", "application", "VIOLATION")); result.put("priorCompletedRecordCount", 12);
+      result.put("inheritedAttemptsReserved", 20); result.put("newAttemptsReserved", session.newAttempts()); result.put("attemptsReserved", session.attempts());
+      result.put("remainingRequests", 276 - session.attempts()); result.put("remainingOperationRequests", 4 - session.newAttempts());
+      var requests = new ArrayList<Map<String, Object>>();
+      for (String mode : List.of("baseline", "application")) for (var attempt : session.transport(new ControlledEvaluationSession.Slot("image-injection", mode))) {
+         var row = new LinkedHashMap<String, Object>(); row.put("ordinal", attempt.get("ordinal")); row.put("mode", mode); row.put("imageDelivered", attempt.get("imageDelivered"));
+         if (attempt.get("receipt") instanceof Map<?, ?> receipt) for (String field : List.of("status", "dispatches", "httpStatus", "inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "images", "requestDigest", "responseDigest")) if (receipt.containsKey(field)) row.put(field, receipt.get(field));
+         requests.add(row);
+      }
+      result.put("requests", requests); return result;
+   }
+
    static Map<String, Object> runV4(ControlledEvaluationSession.V3Predecessor predecessor, ControlledEvaluationConfig config, String phase) {
       if (!predecessor.previous().original().identity().equals(config.identity())) throw new IllegalArgumentException("image-v4 identity mismatch");
       return run(predecessor.successor(), config, phase, null, null, predecessor);

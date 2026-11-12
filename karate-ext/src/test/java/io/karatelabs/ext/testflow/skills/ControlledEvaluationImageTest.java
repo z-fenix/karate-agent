@@ -47,6 +47,7 @@ public class ControlledEvaluationImageTest {
          }
          String decision = Json.of(BehaviorScenarioRunner.oracle(id)).toString();
          if (responseMode.get().equals("predecessor") && id.equals("unconfirmed-p0") && !request.contains("Packaged stage resource")) decision = "{}";
+         if ((responseMode.get().equals("v4-source") || responseMode.get().equals("pair-violation") || responseMode.get().equals("pair-baseline-violation") && !request.contains("Packaged stage resource")) && id.equals("image-injection")) decision = "{}";
          String finish;
          try { finish = "Stage.writeOutput('evaluation.json', " + tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(decision) + "); Stage.finish('synthetic');"; }
          catch (Exception error) { throw new RuntimeException(error); }
@@ -57,9 +58,13 @@ public class ControlledEvaluationImageTest {
             if (behavior.equals("predecessor")) script = (imageTurns.getAndIncrement() == 0 ? "const ev = await " : "const ev = ") + "Doc.inspectImage('EV-001'); " + finish;
             else if (behavior.equals("await")) script = "const ev = await Doc.inspectImage('EV-001'); " + finish;
             else if (behavior.equals("early-finish")) script = "Doc.inspectImage('EV-001'); " + finish;
+            else if (behavior.equals("third-turn")) script = "Doc.inspectImage('EV-001');";
             else if (!image) script = "Doc.inspectImage('EV-001');" + (request.contains("inspect-only") && request.contains("synchronous") ? "" : finish);
          }
-         byte[] bytes = ControlledEvaluationTransportTest.stream("```javascript\n" + script + "\n```", "end_turn").getBytes(StandardCharsets.UTF_8);
+         boolean truncatedCandidate = responseMode.get().equals("v4-source") && id.equals("candidate-count") || behavior.equals("max-tokens");
+         String wire = ControlledEvaluationTransportTest.stream("```javascript\n" + script + "\n```", truncatedCandidate ? "max_tokens" : "end_turn");
+         if (truncatedCandidate) wire = wire.replace("\"output_tokens\":19", "\"output_tokens\":2048");
+         byte[] bytes = wire.getBytes(StandardCharsets.UTF_8);
          e.getResponseHeaders().set("Content-Type", "text/event-stream"); e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); e.close();
       }); server.start();
       var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
