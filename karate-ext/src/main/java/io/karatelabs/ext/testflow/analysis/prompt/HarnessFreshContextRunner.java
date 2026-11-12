@@ -79,6 +79,15 @@ public final class HarnessFreshContextRunner implements FreshContextRunner {
          .model(request.model())
          .runId(runId)
          .budget(budget)
+         // Prompt testing consumes prose, not automation tools. Without an output-only extension
+         // AgentLoop waits for a terminal tool call that this deliberately tool-free scope lacks.
+         // Completion here means only that output was received; the strict protocol below still
+         // decides whether it is evaluable and never grants execution or business authority.
+         .addExtension(new io.karatelabs.ext.agent.runtime.AgentExtension() {
+            @Override public io.karatelabs.ext.agent.runtime.AgentOutcome proseOutcome(String output) {
+               return io.karatelabs.ext.agent.runtime.AgentOutcome.success(output);
+            }
+         })
          .conversationHistory(List.of());
       HarnessResult result;
       try {

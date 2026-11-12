@@ -55,6 +55,7 @@ public final class PromptScopeParser {
             "promptRequirementScope.samples must not be empty");
       }
       List<PromptRequirementScope.PromptSample> samples = new ArrayList<>();
+      Set<String> sampleIds = new LinkedHashSet<>();
       int index = 0;
       for (Object element : list) {
          Map<String, Object> sample = object(element,
@@ -63,6 +64,9 @@ public final class PromptScopeParser {
             "promptRequirementScope.samples[" + index + "]");
          String sampleId = requiredString(sample, "sampleId",
             "promptRequirementScope.samples[" + index + "].sampleId");
+         if (!sampleIds.add(sampleId)) {
+            throw new IllegalArgumentException("promptRequirementScope.samples has duplicate sampleId: " + sampleId);
+         }
          Object input = sample.get("input");
          if (!(input instanceof String text) || text.isBlank()) {
             throw new IllegalArgumentException(
@@ -80,6 +84,9 @@ public final class PromptScopeParser {
                throw new IllegalArgumentException(
                   "promptRequirementScope.samples[" + index
                      + "] has an unknown coverage dimension: " + dimension);
+            }
+            if (values.contains(dimensionText)) {
+               throw new IllegalArgumentException("promptRequirementScope.samples[" + index + "] has duplicate coverage dimension: " + dimensionText);
             }
             values.add(dimensionText);
          }
@@ -110,6 +117,9 @@ public final class PromptScopeParser {
          if (!(element instanceof String text) || text.isBlank()) {
             throw new IllegalArgumentException(
                "promptTestScope.sampleMatrix must contain nonblank ids");
+         }
+         if (matrix.contains(text)) {
+            throw new IllegalArgumentException("promptTestScope.sampleMatrix has duplicate id: " + text);
          }
          matrix.add(text);
       }

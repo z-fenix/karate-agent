@@ -20,6 +20,11 @@ final class LocalShowcaseSut implements AutoCloseable {
    private final ExecutorService workers;
    private final List<String> requests = new CopyOnWriteArrayList<>();
    private final byte[] html;
+   private volatile int boundaryTotal;
+   private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+
+   /** Explicit owned-SUT fault, not an execution/evidence hook. Existing fixtures retain zero. */
+   void boundaryTotal(int total) { boundaryTotal = total; }
 
    LocalShowcaseSut() throws IOException {
       try (var in = getClass().getResourceAsStream("/test-flow-e2e/showcase.html")) {
@@ -52,7 +57,7 @@ final class LocalShowcaseSut implements AutoCloseable {
             if ("a=2&b=3".equals(query)) {
                json(exchange, 200, Map.of("code", 0, "total", 4)); // deliberate local product-red behavior
             } else if ("a=0&b=0".equals(query)) {
-               json(exchange, 200, Map.of("code", 0, "total", 0));
+               json(exchange, 200, Map.of("code", 0, "total", boundaryTotal));
             } else {
                json(exchange, 400, Map.of("code", 4001, "error", "missing"));
             }
@@ -74,6 +79,7 @@ final class LocalShowcaseSut implements AutoCloseable {
    }
 
    @Override public void close() throws InterruptedException {
+      if (!closed.compareAndSet(false, true)) return;
       server.stop(0);
       workers.shutdownNow();
       if (!workers.awaitTermination(5, TimeUnit.SECONDS)) {

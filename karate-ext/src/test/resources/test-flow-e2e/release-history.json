@@ -1,0 +1,13 @@
+{
+  "workflowVersion": "1.0",
+  "environment": "owned-local-showcase",
+  "version": "local-v1",
+  "releaseNote": "LOCAL-001 arithmetic boundary regression; release proposal only, no release decision",
+  "changeType": "release",
+  "directModules": ["Showcase"],
+  "impactedModules": [],
+  "scenarios": [{"module":"Showcase","scenario":"Zero lower boundary","triggerReason":"LOCAL-001 arithmetic boundary regression","relation":"direct","testSuggestion":"GET the approved zero boundary and retain its approved oracle"}],
+  "historicalBugs": [{"bugId":"H-LOCAL-BOUNDARY","title":"Zero lower boundary","module":"Showcase","risk":"P0","scenarioTags":["Zero lower boundary"],"symptomTags":["boundary"]}],
+  "evidenceRefs": [],
+  "libraryMatches": []
+}

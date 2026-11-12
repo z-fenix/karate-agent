@@ -191,6 +191,27 @@ public class LinkageWorkflowTest {
    }
 
    @Test
+   public void partialLinkageRiskUsesOnlyAvailableChildren() {
+      var report = linkage.analyze(LinkageFixtures.missingRegression("partial-risk"));
+      var unavailable = child(report, "regression");
+      assertEquals(LinkageProjection.CHILD_BLOCKED, unavailable.status());
+      assertNull(unavailable.riskLevel());
+      assertNull(unavailable.analysisId());
+      assertEquals(List.of("regression"), report.linkage().missingChildren());
+      // The omitted regression input would have supplied historical P0. It is not available.
+      assertEquals("P1", child(report, "bug").riskLevel());
+      assertEquals("P1", child(report, "log").riskLevel());
+      assertEquals("P1", child(report, "sql").riskLevel());
+      var risk = report.linkage().consistencyFindings().stream()
+         .filter(finding -> "risk.incomplete".equals(finding.code())).findFirst().orElseThrow();
+      assertEquals(List.of("P1"), risk.riskLevels());
+      assertFalse(risk.riskLevels().contains("P0"));
+      assertEquals(3, risk.evidenceRefs().size());
+      assertFalse(risk.evidenceRefs().toString().contains("child-regression"));
+      assertEquals("incomplete", report.linkageStatus());
+   }
+
+   @Test
    public void optionalPromptIsOnlyAFifthBranchAndCannotSkipOrCompleteChildren() {
       AnalysisReport complete = linkage.analyze(LinkageFixtures
          .withOptionalPromptBranch("linkage-prompt-complete"));

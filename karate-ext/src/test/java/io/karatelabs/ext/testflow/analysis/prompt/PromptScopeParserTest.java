@@ -50,6 +50,41 @@ public class PromptScopeParserTest {
    }
 
    @Test
+   public void scopeCannotSmuggleExecutionOrReviewPermissions() {
+      var scope = new LinkedHashMap<String, Object>(Map.of("sampleMatrix", List.of("s1"),
+         "provider", "p", "model", "m", "independentRuns", 3, "budget", 100));
+      for (String field : List.of("canExecute", "tracker", "ruleLibraryWrite", "confirmedConclusion")) {
+         scope.put(field, true);
+         assertThrows(IllegalArgumentException.class, () -> PromptScopeParser.parseTestScope(scope));
+         scope.remove(field);
+      }
+   }
+
+   @Test
+   public void duplicateSampleIdsAreRejectedBeforeApproval() {
+      Map<String, Object> sample = Map.of("sampleId", "s1", "input", "input", "required", true,
+         "dimensions", List.of("boundary"));
+      var scope = new LinkedHashMap<String, Object>(Map.of("prompt", "prompt", "promptVersion", "v1",
+         "goals", PromptFixtures.completeGoals().answers(), "samples", List.of(sample, sample)));
+      assertThrows(IllegalArgumentException.class, () -> PromptScopeParser.parseRequirementScope(scope));
+   }
+
+   @Test
+   public void duplicateDimensionsAreRejectedInsteadOfInflatingCoverage() {
+      var scope = new LinkedHashMap<String, Object>(Map.of("prompt", "prompt", "promptVersion", "v1",
+         "goals", PromptFixtures.completeGoals().answers()));
+      scope.put("samples", List.of(Map.of("sampleId", "s1", "input", "input", "required", true,
+         "dimensions", List.of("boundary", "boundary"))));
+      assertThrows(IllegalArgumentException.class, () -> PromptScopeParser.parseRequirementScope(scope));
+   }
+
+   @Test
+   public void duplicateMatrixIdsCannotMultiplyApprovedRunCounts() {
+      assertThrows(IllegalArgumentException.class, () -> PromptScopeParser.parseTestScope(Map.of(
+         "sampleMatrix", List.of("s1", "s1"), "provider", "p", "model", "m", "independentRuns", 3, "budget", 100)));
+   }
+
+   @Test
    public void unknownOrMissingFieldsAreClientErrors() {
       assertThrows(IllegalArgumentException.class, () -> PromptScopeParser.parseTestScope(
          Map.of("sampleMatrix", List.of("s1"), "provider", "p", "model", "m",

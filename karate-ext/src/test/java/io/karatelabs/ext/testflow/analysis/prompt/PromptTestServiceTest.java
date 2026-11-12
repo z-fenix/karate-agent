@@ -96,6 +96,23 @@ public class PromptTestServiceTest {
    }
 
    @Test
+   public void relativeAndFutureTimestampsCannotAuthenticateCompletedRuns() {
+      var request = PromptFixtures.installApprovedMainFlow(PromptFixtures.request(), TestFlowState.STATIC_VERIFYING);
+      for (String timestamp : List.of("tomorrow", "in 5 minutes", "2999-01-01T00:00:00Z")) {
+         var runner = new PromptFixtures.ScriptedRunner(Map.of(), fresh -> {
+            var value = PromptFixtures.defaultRecord(fresh, 1);
+            return new PromptRunRecord(value.runId(), value.sampleId(), timestamp, value.promptVersion(),
+               value.freshContextIdentity(), value.freshContextExplanation(), value.inputCombination(),
+               value.rawOutput(), value.quickEvaluation(), value.diffFromPrior(), value.provider(), value.model(),
+               value.budgetConsumed(), value.conversationHistoryReused(), value.conversationHistoryEntries());
+         });
+         var error = assertThrows(FreshContextException.class, () -> PromptFixtures.service(runner).test(request));
+         assertEquals(FreshContextException.Kind.INVALID_RECORD, error.kind());
+         assertEquals(TestFlowState.STATIC_VERIFYING, PromptFixtures.mainFlowState());
+      }
+   }
+
+   @Test
    public void copiedRunsFailAndTheMainFlowIsRestored() {
       PromptTestRequest request = PromptFixtures.request();
       request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);

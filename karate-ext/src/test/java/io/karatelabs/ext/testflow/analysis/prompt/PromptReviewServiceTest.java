@@ -105,6 +105,34 @@ public class PromptReviewServiceTest {
    }
 
    @Test
+   public void conclusionOrderingAllowsOnlyEqualOrMoreConservativeHumanDecisions() throws Exception {
+      // Explicit independent reports avoid testing already-confirmed rejection instead of ranking.
+      for (String[] pair : List.of(new String[]{"通过", "基本可用"}, new String[]{"基本可用", "不通过"},
+            new String[]{"不通过", "基本可用"})) {
+         Path project = temp.newFolder("rank-" + System.nanoTime()).toPath();
+         PromptFixtures.install(project);
+         var requested = pair[0].equals("基本可用") ? PromptFixtures.withOneUnknownGoal() : PromptFixtures.request();
+         var request = PromptFixtures.installApprovedMainFlow(requested, TestFlowState.STATIC_VERIFYING);
+         AtomicInteger counter = new AtomicInteger();
+         var runner = pair[0].equals("不通过") ? new PromptFixtures.ScriptedRunner(Map.of(),
+            fresh -> PromptFixtures.recordWithUnsafeHallucination(fresh, counter.incrementAndGet())) : new PromptFixtures.ScriptedRunner();
+         var report = PromptFixtures.service(runner).test(request);
+         assertEquals(pair[0], report.conclusion());
+         var reviews = new PromptReviewService(project);
+         var review = new PromptReviewRequest(PromptFixtures.MAIN_FLOW_ID, report.analysisId(), report.reportDigest(),
+            "human-reviewer", "Conservative rank edge, no execution permission", pair[1], "cli");
+         if (pair[0].equals("不通过")) {
+            var error = assertThrows(PromptReviewStaleException.class, () -> reviews.confirm(review));
+            assertTrue(error.getMessage().contains("cannot be stronger"));
+            assertEquals("unreviewed", reviews.status(PromptFixtures.MAIN_FLOW_ID).reviewStatus());
+         } else {
+            assertEquals(pair[1], reviews.confirm(review).confirmedConclusion());
+            assertEquals(pair[1], reviews.status(PromptFixtures.MAIN_FLOW_ID).confirmedConclusion());
+         }
+      }
+   }
+
+   @Test
    public void aChangedReportBytesOrMarkdownMakesConfirmationStale() throws Exception {
       PromptTestRequest request = PromptFixtures.request();
       request = PromptFixtures.installApprovedMainFlow(request, TestFlowState.STATIC_VERIFYING);

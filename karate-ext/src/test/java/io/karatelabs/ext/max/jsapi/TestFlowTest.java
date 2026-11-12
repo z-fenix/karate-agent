@@ -179,6 +179,41 @@ public class TestFlowTest {
    }
 
    @Test
+   public void linkageJsFacadePreservesStandaloneRegressionIdentity() throws Exception {
+      Path root = temp.newFolder("linkage-regression-identity-js").toPath();
+      io.karatelabs.ext.testflow.analysis.linkage.LinkageFixtures.install(root);
+      var main = io.karatelabs.ext.testflow.analysis.linkage.LinkageFixtures.installRegressionMainFlow();
+      var linkage = new io.karatelabs.ext.testflow.analysis.linkage.LinkageWorkflow(root).analyze(
+         io.karatelabs.ext.testflow.analysis.linkage.LinkageFixtures.completeFormalFailure("js-linkage"));
+      var standalone = new RegressionWorkflow(root).analyze(
+         RegressionFixtures.repeatCallbackWithHistoricalP0("js-standalone"));
+      assertFalse(standalone.analysisId().equals(linkage.regressionAnalysisId()));
+      Engine engine = new Engine();
+      engine.put("TestFlow", new TestFlow(TestFlowService.at(root)));
+      String before = Sha256.a(Files.readAllBytes(main.workspace().resolve("design/canonical-cases.json")));
+      Map<String, Object> linked = jsControl(engine, "linkRegression", Map.of("flowId", main.flowId(),
+         "analysisId", linkage.analysisId(), "reportDigest", linkage.reportDigest(), "actor", "tester", "origin", "jsapi"));
+      assertEquals(true, linked.get("linked"));
+      Map<String, Object> substituted = jsControl(engine, "importRegression", Map.of("flowId", main.flowId(),
+         "analysisId", standalone.analysisId(), "reportDigest", linkage.regressionDigest()));
+      assertNotNull("a linkage association is not authority over an independent standalone report", substituted.get("error"));
+      assertEquals(before, Sha256.a(Files.readAllBytes(main.workspace().resolve("design/canonical-cases.json"))));
+      Map<String, Object> imported = jsControl(engine, "importRegression", Map.of("flowId", main.flowId(),
+         "analysisId", linkage.analysisId(), "reportDigest", linkage.regressionDigest()));
+      assertEquals("AUDITING", imported.get("state"));
+      assertEquals(false, imported.get("executed"));
+      var scope = record(main.workspace().resolve(io.karatelabs.ext.testflow.analysis.regression.RegressionScopeImporter.SCOPE_JSON));
+      assertEquals(linkage.regressionAnalysisId(), scope.get("analysisId"));
+      assertFalse(standalone.analysisId().equals(scope.get("analysisId")));
+      assertEquals(linkage.regressionDigest(), scope.get("reportDigest"));
+   }
+
+   private static Map<String, Object> jsControl(Engine engine, String verb, Map<String, Object> input) {
+      String json = tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(input);
+      return asMap(Json.parseStrict(String.valueOf(engine.eval("JSON.stringify(TestFlow." + verb + "(" + json + "))"))));
+   }
+
+   @Test
    public void analyzeBugReturnsTypedProjectionWithoutAllocatingABugId() throws Exception {
       Path root = temp.newFolder("bug-analysis").toPath();
       TestFlow api = new TestFlow(TestFlowService.at(root));

@@ -585,9 +585,10 @@ public final class PromptTestService {
          throw FreshContextException.invalidRecord(
             "a run record does not use the exact approved sample id");
       }
-      if (blank(raw.timestamp()) || !parseableInstant(raw.timestamp())) {
+      if (blank(raw.timestamp()) || !parseableInstant(raw.timestamp())
+         || Instant.parse(raw.timestamp()).isAfter(Instant.now())) {
          throw FreshContextException.invalidRecord(
-            "a run record has no exact ISO timestamp: " + raw.runId());
+            "a run record has no exact non-future ISO timestamp: " + raw.runId());
       }
       if (!Objects.equals(request.promptVersion(), raw.promptVersion())) {
          throw FreshContextException.invalidRecord(
