@@ -542,6 +542,12 @@ final class ControlledEvaluationSession implements AutoCloseable {
             check(session.sequence > 0);
             if (writable) check(!session.stopped && session.reservations.size() == session.receipts.size()
                && !session.slots.containsValue("STARTED"));
+            if (writable && pairPredecessor != null) {
+               // Only the original creation invocation owns dispatch. Existing incomplete pairs are inspect-only, even between slots.
+               check(session.slots.size() == 2 && PAIR_SLOTS.stream().allMatch(key -> "COMPLETE".equals(session.slots.get(key)))
+                  && session.records.stream().map(record -> record.get("scenarioId") + "/" + record.get("mode")).toList().equals(PAIR_SLOTS));
+               for (var record : session.records) BehaviorScenarioRunner.validateControlled(session, record);
+            }
          } else {
             // A missing journal alongside previous evidence must not silently create a new budget.
             try (var entries = Files.list(lockPath.getParent())) {

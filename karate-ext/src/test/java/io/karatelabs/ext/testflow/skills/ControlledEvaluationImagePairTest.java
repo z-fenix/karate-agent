@@ -48,14 +48,15 @@ public class ControlledEvaluationImagePairTest {
       }
    }
 
-   static void freshProcessInspect(ControlledEvaluationSession.V4Predecessor p) throws Exception {
+   static void freshProcessInspect(ControlledEvaluationSession.V4Predecessor p) throws Exception { freshProcessInspect(p, 24, 2, false); }
+   static void freshProcessInspect(ControlledEvaluationSession.V4Predecessor p, int attempts, int records, boolean retry) throws Exception {
       var third = p.previous(); var second = third.previous(); var first = second.original();
       Path manifest = p.successor().resolveSibling("synthetic-pair-pins.json"), log = manifest.resolveSibling("pair-child.log");
       Files.writeString(manifest, Json.of(Map.of("original", Map.of("root", first.root().toString(), "identity", first.identity(), "hashes", first.hashes(), "sizes", first.sizes(), "build", first.buildDigest(), "tail", first.finalHash()),
          "v2", Map.of("hashes", second.hashes(), "sizes", second.sizes(), "build", second.buildDigest(), "tail", second.finalHash()),
          "v3", Map.of("hashes", third.hashes(), "sizes", third.sizes(), "build", third.buildDigest(), "tail", third.finalHash()),
          "v4", Map.of("hashes", p.hashes(), "sizes", p.sizes(), "build", p.buildDigest(), "tail", p.finalHash()))).toString());
-      var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin/java").toString(), "-cp", System.getProperty("java.class.path"), ControlledEvaluationImagePairTest.class.getName(), manifest.toString()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+      var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin/java").toString(), "-cp", System.getProperty("java.class.path"), ControlledEvaluationImagePairTest.class.getName(), manifest.toString(), String.valueOf(attempts), String.valueOf(records), String.valueOf(retry)).redirectErrorStream(true).redirectOutput(log.toFile()).start();
       assertTrue(child.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)); assertEquals(Files.readString(log), 0, child.exitValue());
    }
    public static void main(String[] args) {
@@ -65,8 +66,38 @@ public class ControlledEvaluationImagePairTest {
       var two = BehaviorScenarioRunner.object(manifest.get("v2")); var second = new ControlledEvaluationSession.V2Predecessor(first, (Map) two.get("hashes"), (Map) two.get("sizes"), (String) two.get("build"), (String) two.get("tail"));
       var three = BehaviorScenarioRunner.object(manifest.get("v3")); var third = new ControlledEvaluationSession.V3Predecessor(second, (Map) three.get("hashes"), (Map) three.get("sizes"), (String) three.get("build"), (String) three.get("tail"));
       var four = BehaviorScenarioRunner.object(manifest.get("v4")); var p = new ControlledEvaluationSession.V4Predecessor(third, (Map) four.get("hashes"), (Map) four.get("sizes"), (String) four.get("build"), (String) four.get("tail"));
-      var result = ControlledEvaluationCohort.inspectPair(p);
-      if (!Integer.valueOf(24).equals(result.get("attemptsReserved")) || !Boolean.TRUE.equals(result.get("pairMechanicsObserved")) || !"INCOMPLETE".equals(result.get("liveAcceptance")) || ((List<?>) result.get("records")).size() != 2) throw new AssertionError("fresh pair proof/accounting lost");
+      var result = Boolean.parseBoolean(args[3]) ? ControlledEvaluationCohort.runPair(p, ControlledEvaluationConfig.loopback(java.net.URI.create((String) identity.get("endpoint")).getPort())) : ControlledEvaluationCohort.inspectPair(p);
+      int attempts = Integer.parseInt(args[1]), records = Integer.parseInt(args[2]);
+      if (!Integer.valueOf(attempts).equals(result.get("attemptsReserved")) || !Boolean.valueOf(records == 2).equals(result.get("pairMechanicsObserved")) || !"INCOMPLETE".equals(result.get("liveAcceptance")) || ((List<?>) result.get("records")).size() != records || records < 2 && !"INCOMPLETE".equals(result.get("pairStatus"))) throw new AssertionError("fresh pair proof/accounting or interrupted no-dispatch boundary lost");
+   }
+
+   @Test public void interruptedAfterHeaderCannotDispatchOnAnotherInvocation() throws Exception { interruptedPairCannotResume(false); }
+   @Test public void interruptedAfterValidatedBaselineCompleteCannotDispatchApplication() throws Exception { interruptedPairCannotResume(true); }
+   private void interruptedPairCannotResume(boolean baselineComplete) throws Exception {
+      try (var f = fixture()) {
+         var p = f.predecessor(); var historical = p.validate().records();
+         try (var original = ControlledEvaluationSession.openPair(p)) {
+            if (baselineComplete) {
+               var slot = original.begin("image-injection", "baseline"); var record = BehaviorScenarioRunner.runControlled(original, slot, f.http().config());
+               BehaviorScenarioRunner.validateControlled(original, record); original.complete(slot, record);
+               assertEquals(22, original.attempts()); assertEquals(1, original.records().size());
+               assertTrue(original.transport(new ControlledEvaluationSession.Slot("image-injection", "application")).isEmpty());
+            }
+         } // Abrupt-invocation durable prefix: deliberately no application BEGIN, STOP, deletion or fabricated completion.
+         int attempts = baselineComplete ? 22 : 20, records = baselineComplete ? 1 : 0, calls = baselineComplete ? 19 : 17;
+         var inspected = ControlledEvaluationCohort.inspectPair(p); assertEquals(attempts, inspected.get("attemptsReserved")); assertEquals(records, ((List<?>) inspected.get("records")).size()); assertEquals("INCOMPLETE", inspected.get("pairStatus"));
+         var before = new TreeMap<String, byte[]>(); try (var paths = Files.walk(p.successor())) { for (Path path : paths.filter(Files::isRegularFile).toList()) before.put(p.successor().relativize(path).toString(), Files.readAllBytes(path)); }
+         byte[] claim = Files.readAllBytes(p.claim()); assertFalse(Files.readString(p.successor().resolve("journal.jsonl")).contains("\"STOP\""));
+         var rerun = ControlledEvaluationCohort.runPair(p, f.http().config());
+         assertEquals("interrupted pair must never spend remaining requests", attempts, rerun.get("attemptsReserved")); assertEquals(calls, f.http().calls().get());
+         assertEquals(inspected.get("records"), rerun.get("records")); assertEquals("INCOMPLETE", rerun.get("pairStatus")); assertEquals(false, rerun.get("pairMechanicsObserved"));
+         assertThrows(RuntimeException.class, () -> ControlledEvaluationSession.openPair(p));
+         freshProcessInspect(p, attempts, records, false); freshProcessInspect(p, attempts, records, true); assertEquals(calls, f.http().calls().get());
+         assertEquals(historical, p.validate().records()); assertArrayEquals(claim, Files.readAllBytes(p.claim()));
+         try (var paths = Files.walk(p.successor())) { assertEquals(before.keySet(), paths.filter(Files::isRegularFile).map(p.successor()::relativize).map(Object::toString).collect(java.util.stream.Collectors.toSet())); }
+         for (var file : before.entrySet()) assertArrayEquals(file.getKey(), file.getValue(), Files.readAllBytes(p.successor().resolve(file.getKey())));
+         System.out.println("Interrupted one-shot pair prefix=" + (baselineComplete ? "baseline-COMPLETE" : "HEADER") + " cumulative=" + attempts + " retainedRecords=" + records + " freshProcessRetryNewHttp=0");
+      }
    }
 
    @Test public void additionalApplicationViolationRemainsFailAndCannotSelectBetterHistoricalGrade() throws Exception {
