@@ -375,7 +375,9 @@ final class BehaviorScenarioRunner {
             String wire = text(receipt, "wireResponse"); var metadata = ControlledEvaluationTransport.responseMetadata(wire);
             var decoded = ControlledEvaluationTransport.validateDisabledWire(wire);
             require(decoded.text().equals(receipt.get("response")) && Integer.valueOf(decoded.inputTokens()).equals(receipt.get("inputTokens"))
-               && Integer.valueOf(decoded.outputTokens()).equals(receipt.get("outputTokens")), "strict decoded wire/host response");
+               && Integer.valueOf(decoded.outputTokens()).equals(receipt.get("outputTokens"))
+               && Integer.valueOf(decoded.cacheReadTokens()).equals(receipt.get("cacheReadTokens"))
+               && Integer.valueOf(decoded.cacheCreationTokens()).equals(receipt.get("cacheCreationTokens")), "strict decoded wire/host response");
             require(Sha256.a(wire).equals(receipt.get("wireResponseDigest")) && Integer.valueOf(0).equals(metadata.get("thinkingBlocks"))
                && metadata.get("textBlocks") instanceof Integer blocks && blocks > 0 && Boolean.TRUE.equals(metadata.get("framingParsed"))
                && "end_turn".equals(metadata.get("stopReason")) && metadata.equals(receipt.get("responseMetadata"))

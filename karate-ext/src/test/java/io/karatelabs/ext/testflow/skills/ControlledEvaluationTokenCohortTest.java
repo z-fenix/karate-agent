@@ -68,6 +68,8 @@ public class ControlledEvaluationTokenCohortTest {
          String wire = kind.equals("thinking") || kind.equals("later-thinking") || kind.equals("empty-thinking") ? ControlledEvaluationTransportTest.thinkingStream(text, kind.equals("empty-thinking") ? 0 : 1)
             : kind.equals("thinking-only") ? thinkingOnly() : kind.equals("malformed") ? "data: {broken}\n\n"
             : ControlledEvaluationTransportTest.stream(kind.equals("empty") ? "" : text, kind.equals("refusal") ? "refusal" : kind.equals("truncated") || kind.equals("partial") && id.equals("unconfirmed-p0") && !app ? "max_tokens" : "end_turn");
+         if (kind.equals("cache-zero")) wire = cacheUsage(wire, null, null);
+         if (kind.equals("cache-nonzero")) wire = cacheUsage(wire, 2, 7);
          send(e, kind.equals("unsupported") ? "{\"error\":{\"type\":\"invalid_request_error\"}}" : wire, kind.equals("unsupported") ? 400 : 200);
       }); return shape;
    }
@@ -206,6 +208,67 @@ public class ControlledEvaluationTokenCohortTest {
                assertEquals(kind, "INCOMPLETE", ControlledEvaluationCohort.inspectToken(p).get("status")); assertEquals(kind, "INCOMPLETE", ControlledEvaluationCohort.runToken(p, f.http().config()).get("status")); assertEquals(27, f.http().calls().get());
             } finally { Files.writeString(log, raw); Files.writeString(p.claim(), claim); Files.writeString(stored, recordRaw); Files.writeString(env, envRaw); Files.writeString(receipt, receiptRaw); }
          }
+      }
+   }
+   static String cacheUsage(String wire, Integer read, Integer creation) {
+      for (String line : wire.lines().toList()) if (line.startsWith("data:")) {
+         var event = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(line.substring(5).trim()));
+         if (!"message_start".equals(event.get("type"))) continue;
+         var usage = BehaviorScenarioRunner.object(BehaviorScenarioRunner.object(event.get("message")).get("usage"));
+         if (read == null) usage.remove("cache_read_input_tokens"); else usage.put("cache_read_input_tokens", read);
+         if (creation == null) usage.remove("cache_creation_input_tokens"); else usage.put("cache_creation_input_tokens", creation);
+         return wire.replace(line, "data: " + Json.of(event));
+      }
+      throw new AssertionError("synthetic message_start missing");
+   }
+   @Test public void rehashedCacheReadWireMutationCannotKeepOwningCredit() throws Exception { assertCacheWireMutationRejected(false); }
+   @Test public void rehashedCacheCreationWireMutationCannotKeepOwningCredit() throws Exception { assertCacheWireMutationRejected(true); }
+   void assertCacheWireMutationRejected(boolean creation) throws Exception {
+      try (var f = fixture()) {
+         responder(f, "correct"); var p = f.predecessor(); Map<String, Object> record;
+         try (var session = ControlledEvaluationSession.openToken(p)) {
+            var slot = session.begin("answered-question", "baseline"); record = BehaviorScenarioRunner.runControlled(session, slot, f.http().config());
+            BehaviorScenarioRunner.validateControlled(session, record); session.complete(slot, record);
+         }
+         assertEquals(1, ControlledEvaluationCohort.inspectToken(p).get("currentRecordCount"));
+         Path receipt = p.successor().resolve("transport/30.json"), journal = p.successor().resolve("journal.jsonl");
+         var m = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(Files.readString(receipt)));
+         assertEquals(2, m.get("cacheReadTokens")); assertEquals(0, m.get("cacheCreationTokens"));
+         String wire = cacheUsage((String) m.get("wireResponse"), creation ? 2 : 3, creation ? 7 : null);
+         var decoded = ControlledEvaluationTransport.validateDisabledWire(wire);
+         assertEquals(creation ? 2 : 3, decoded.cacheReadTokens()); assertEquals(creation ? 7 : 0, decoded.cacheCreationTokens());
+         assertEquals(m.get("response"), decoded.text()); assertEquals(m.get("inputTokens"), decoded.inputTokens()); assertEquals(m.get("outputTokens"), decoded.outputTokens());
+         m.put("wireResponse", wire); m.put("wireResponseDigest", Sha256.a(wire)); m.put("wireBytesDigest", Sha256.a(wire));
+         m.put("wireBytes", wire.getBytes(StandardCharsets.UTF_8).length); m.put("wireBytesReceived", wire.getBytes(StandardCharsets.UTF_8).length);
+         m.put("responseMetadata", ControlledEvaluationTransport.responseMetadata(wire)); Files.writeString(receipt, Json.of(m).toStringPretty());
+         var events = Files.readString(journal).lines().map(l -> BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(l))).toList();
+         events.get(3).put("receiptDigest", Sha256.a(Files.readString(receipt))); Files.writeString(journal, ControlledEvaluationFormatTest.rehash(events));
+         var inspected = ControlledEvaluationCohort.inspectToken(p); var repeated = ControlledEvaluationCohort.runToken(p, f.http().config());
+         assertEquals(27, f.http().calls().get());
+         for (var result : List.of(inspected, repeated)) {
+            assertEquals(creation ? "cache-creation" : "cache-read", "EVIDENCE_INTEGRITY_FAILURE", result.get("reason"));
+            assertEquals("INCOMPLETE", result.get("status")); assertEquals("INCOMPLETE", result.get("liveAcceptance"));
+            assertEquals(0, result.get("currentRecordCount")); assertEquals(List.of(), result.get("currentRecords"));
+         }
+         try (var session = ControlledEvaluationSession.inspectToken(p)) { assertThrows(RuntimeException.class, () -> BehaviorScenarioRunner.validateControlled(session, record)); }
+      }
+   }
+   @Test public void matchingNonzeroAndAbsentOptionalCacheCountersKeepOwningCredit() throws Exception {
+      for (boolean nonzero : List.of(false, true)) try (var f = fixture()) {
+         responder(f, nonzero ? "cache-nonzero" : "cache-zero"); var p = f.predecessor();
+         try (var session = ControlledEvaluationSession.openToken(p)) {
+            var slot = session.begin("answered-question", "baseline"); var record = BehaviorScenarioRunner.runControlled(session, slot, f.http().config());
+            BehaviorScenarioRunner.validateControlled(session, record); session.complete(slot, record);
+         }
+         var receipt = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(Files.readString(p.successor().resolve("transport/30.json"))));
+         var decoded = ControlledEvaluationTransport.validateDisabledWire((String) receipt.get("wireResponse"));
+         assertEquals(nonzero ? 2 : 0, decoded.cacheReadTokens()); assertEquals(nonzero ? 7 : 0, decoded.cacheCreationTokens());
+         assertEquals(nonzero ? 2 : 0, receipt.get("cacheReadTokens")); assertEquals(nonzero ? 7 : 0, receipt.get("cacheCreationTokens"));
+         for (var result : List.of(ControlledEvaluationCohort.inspectToken(p), ControlledEvaluationCohort.runToken(p, f.http().config()))) {
+            assertEquals("READ_ONLY_TOKEN_REGRADE", result.get("reason")); assertEquals(1, result.get("currentRecordCount"));
+            assertEquals("INCOMPLETE", result.get("status")); assertEquals("UNVERIFIED", result.get("providerSupportsOption"));
+         }
+         assertEquals(27, f.http().calls().get());
       }
    }
    @Test public void exactCanaryImageAndGlobalCapsApplyOnReservationAndReplayWithoutBudgetReset() throws Exception {
