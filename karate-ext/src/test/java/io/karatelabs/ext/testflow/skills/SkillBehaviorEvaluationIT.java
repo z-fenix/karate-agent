@@ -31,7 +31,13 @@ public class SkillBehaviorEvaluationIT {
          || !List.of("smoke", "full", "retry-v2-smoke", "retry-v2-full", "retry-v3-smoke", "retry-v3-full").contains(phase)) {
          return BehaviorScenarioRunner.unavailable(artifacts, "baseline".equals(phase) ? "baseline" : "application");
       } else if (!V3_AUTHORIZATION.equals(authorization) || !phase.startsWith("retry-v3-")) {
-         summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspect(root.resolve(COHORT)));
+         // Denied authority must not inspect, lock or write any stopped predecessor.
+         summary = new LinkedHashMap<>(); summary.put("kind", "LIVE_GATE");
+         summary.put("records", List.of()); summary.put("inheritedAttemptsReserved", "UNVERIFIED");
+         summary.put("newAttemptsReserved", "UNKNOWN"); summary.put("attemptsReserved", "UNKNOWN"); summary.put("remainingRequests", "UNKNOWN");
+         summary.put("pairs", BehaviorScenarioRunner.inventory().stream().map(row -> Map.of("scenarioId", row.get("id"),
+            "baseline", BehaviorScenarioRunner.notRun(row, "baseline"), "application", BehaviorScenarioRunner.notRun(row, "application"),
+            "comparison", "NOT_RUN", "marginalEffectDemonstrated", false)).toList());
          summary.put("status", "INCOMPLETE"); summary.put("liveAcceptance", "INCOMPLETE"); summary.put("smokeMechanicsObserved", false);
          summary.put("reason", AUTHORIZATION.equals(authorization) && !phase.startsWith("retry-v3-")
             ? "RETRY_V2_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH" : "RETRY_V3_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH");

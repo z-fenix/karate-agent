@@ -26,6 +26,40 @@ public class ControlledEvaluationEntryTest {
       assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-retry-v3.claim")));
    }
 
+   @Test public void retiredAndMismatchedScopesNeverTouchPopulatedStoppedPredecessor() throws Exception {
+      for (String authorization : new String[]{SkillBehaviorEvaluationIT.RETRY_AUTHORIZATION, SkillBehaviorEvaluationIT.AUTHORIZATION, SkillBehaviorEvaluationIT.V3_AUTHORIZATION}) {
+         for (String phase : new String[]{"retry-v2-smoke", "retry-v2-full", "smoke", "full", "retry-v3-smoke", "retry-v3-full"}) {
+            if (authorization.equals(SkillBehaviorEvaluationIT.V3_AUTHORIZATION) && phase.startsWith("retry-v3-")) continue;
+            var root = temp.newFolder().toPath();
+            var synthetic = ControlledEvaluationSessionTest.predecessor(root, ControlledEvaluationConfig.loopback(12345).identity());
+            var original = root.resolve(SkillBehaviorEvaluationIT.COHORT); Files.createDirectories(original.getParent()); Files.move(synthetic.root(), original);
+            var before = new java.util.LinkedHashMap<String, byte[]>();
+            try (var paths = Files.walk(original)) {
+               for (var path : paths.filter(Files::isRegularFile).toList()) before.put(original.relativize(path).toString(), Files.readAllBytes(path));
+            }
+            assertFalse(Files.exists(original.resolve("cohort.lock")));
+            Files.writeString(root.resolve("fixture.env"), "INVALID SYNTHETIC CONFIG; MUST NOT LOAD");
+            var result = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, authorization, phase, "fixture.env");
+            String scope = authorization + "/" + phase;
+            assertEquals(scope, "INCOMPLETE", result.get("status")); assertEquals("INCOMPLETE", result.get("liveAcceptance"));
+            assertEquals(authorization.equals(SkillBehaviorEvaluationIT.AUTHORIZATION) && !phase.startsWith("retry-v3-")
+               ? "RETRY_V2_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH" : "RETRY_V3_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH", result.get("reason"));
+            assertFalse(scope + ": denial must not create or acquire an old lock", Files.exists(original.resolve("cohort.lock")));
+            try (var paths = Files.walk(original)) {
+               assertEquals(before.keySet(), paths.filter(Files::isRegularFile).map(original::relativize).map(Object::toString).collect(java.util.stream.Collectors.toSet()));
+            }
+            for (var file : before.entrySet()) assertArrayEquals(scope + "/" + file.getKey(), file.getValue(), Files.readAllBytes(original.resolve(file.getKey())));
+            for (String suffix : new String[]{"-retry-v2", "-retry-v2.claim", "-retry-v3", "-retry-v3.claim"}) assertFalse(scope, Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + suffix)));
+            assertEquals("INVALID SYNTHETIC CONFIG; MUST NOT LOAD", Files.readString(root.resolve("fixture.env")));
+            assertEquals("UNVERIFIED", result.get("inheritedAttemptsReserved")); assertEquals("UNKNOWN", result.get("newAttemptsReserved"));
+            assertEquals("UNKNOWN", result.get("attemptsReserved")); assertEquals("UNKNOWN", result.get("remainingRequests"));
+            assertEquals(false, result.get("smokeMechanicsObserved")); assertTrue(((java.util.List<?>) result.get("records")).isEmpty());
+            var pairs = (java.util.List<java.util.Map<String, Object>>) result.get("pairs"); assertEquals(46, pairs.size());
+            for (var pair : pairs) for (String mode : new String[]{"baseline", "application"}) assertEquals("NOT_RUN", ((java.util.Map<?, ?>) pair.get(mode)).get("outcome"));
+         }
+      }
+   }
+
    @Test public void ordinaryModeAndMissingAuthorizationNeverReadConfigOrConstructTransport() throws Exception {
       var root = temp.newFolder().toPath();
       for (String phase : new String[]{"baseline", "application", "smoke", "full"}) {
