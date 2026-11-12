@@ -5,7 +5,9 @@ import io.karatelabs.ext.agent.llm.LlmMessage;
 import io.karatelabs.ext.agent.llm.LlmResponse;
 import io.karatelabs.ext.agent.llm.providers.AnthropicLlmClient;
 import io.karatelabs.ext.common.Sha256;
-import java.nio.CharBuffer;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,7 +15,7 @@ import java.util.Map;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
-import org.apache.hc.client5.http.async.methods.AbstractCharResponseConsumer;
+import org.apache.hc.client5.http.async.methods.AbstractBinResponseConsumer;
 import org.apache.hc.client5.http.async.methods.SimpleRequestBuilder;
 import org.apache.hc.client5.http.async.methods.SimpleRequestProducer;
 import org.apache.hc.client5.http.impl.DefaultSchemePortResolver;
@@ -71,7 +73,9 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
       if (cancelled || System.nanoTime() >= deadline) throw new IllegalStateException("controlled slot deadline/cancellation");
       Map<String, Object> body = b(messages, system); // Existing Anthropic serialization, including image bytes.
       String request = Json.of(body).toString();
-      if (request.length() > 2 * 1024 * 1024 || request.contains(config.secret())) {
+      // Leave room for retained escaped wire and metadata within the unchanged 2MiB receipt ceiling.
+      if (Json.of(Map.of("request", body)).toStringPretty().getBytes(StandardCharsets.UTF_8).length > 512 * 1024
+         || messages.stream().flatMap(m -> m.parts().stream()).filter(p -> p.isImage()).count() > 64 || request.contains(config.secret())) {
          session.stop("REQUEST_SECURITY_BOUNDARY"); throw new IllegalStateException("controlled request security boundary");
       }
       int ordinal = session.reserve(slot, Sha256.a(request), Sha256.a(config.redactor().apply(system)),
@@ -103,7 +107,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          if (wire.code != 200) { status = "HTTP_ERROR"; throw new IllegalStateException(); }
          status = "INVALID_RESPONSE";
          if (!wire.sse) throw new IllegalStateException();
-         response = decode(wire.text());
+         response = decode(wire.validText());
          receipt.put("responseDigest", Sha256.a(response.text()));
          receipt.put("inputTokens", response.inputTokens()); receipt.put("outputTokens", response.outputTokens());
          receipt.put("cacheReadTokens", response.cacheReadTokens()); receipt.put("cacheCreationTokens", response.cacheCreationTokens());
@@ -125,6 +129,8 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          receipt.put("method", "POST"); receipt.put("endpoint", config.endpoint().toString());
          receipt.put("settlement", status.equals("TRANSPORT_FAILURE") ? "UNCERTAIN_SPENT_DO_NOT_REPLAY" : "RESPONSE_OBSERVED");
          receipt.put("status", status); receipt.put("httpStatus", wire.code);
+         receipt.put("wireBytes", wire.size()); receipt.put("wireBytesReceived", wire.received());
+         receipt.put("wireLimitBytes", 512 * 1024); receipt.put("wireBytesDigest", wire.digest());
          String raw = wire.text(); receipt.put("wireResponseDigest", Sha256.a(raw));
          receipt.put("wireResponse", config.redactor().apply(raw));
          session.settle(slot, ordinal, receipt);
@@ -136,10 +142,11 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
    private LlmResponse decode(String source) {
       StringBuilder text = new StringBuilder(); var builder = LlmResponse.builder().model(ControlledEvaluationConfig.MODEL);
       boolean started = false, delta = false, stopped = false;
-      int nextIndex = 0, activeIndex = -1;
+      int nextIndex = 0, activeIndex = -1, events = 0, thinkingChars = 0, signatureChars = 0;
+      String activeType = null; boolean signed = false, sawText = false;
       for (String line : source.lines().toList()) {
          if (line.isBlank() || line.startsWith(":" ) || line.startsWith("event:")) continue;
-         if (!line.startsWith("data:")) throw new IllegalStateException();
+         if (!line.startsWith("data:") || ++events > 8192) throw new IllegalStateException("unsupported SSE framing/event count");
          var event = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(line.substring(5).trim()));
          String type = (String) event.get("type");
          if (stopped || type == null || event.containsKey("error")) throw new IllegalStateException();
@@ -163,18 +170,36 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
                if (!started || delta || activeIndex != -1 || blockIndex(event) != nextIndex)
                   throw new IllegalStateException("invalid content block start");
                var block = BehaviorScenarioRunner.object(event.get("content_block"));
-               if (!block.keySet().equals(java.util.Set.of("type", "text")) || !"text".equals(block.get("type"))
-                  || !(block.get("text") instanceof String initial)) throw new IllegalStateException("unsupported content block");
+               activeType = (String) block.get("type"); signed = false;
+               if ("text".equals(activeType)) {
+                  if (!block.keySet().equals(java.util.Set.of("type", "text")) || !(block.get("text") instanceof String initial))
+                     throw new IllegalStateException("unsupported text block");
+                  sawText = true; text.append(initial);
+               } else if ("thinking".equals(activeType)) {
+                  if (sawText || !block.keySet().equals(java.util.Set.of("type", "thinking", "signature"))
+                     || !(block.get("thinking") instanceof String thought) || !(block.get("signature") instanceof String signature))
+                     throw new IllegalStateException("unsupported thinking block");
+                  thinkingChars += thought.length(); signatureChars += signature.length(); signed = !signature.isEmpty();
+               } else throw new IllegalStateException("unsupported content block");
                activeIndex = nextIndex;
-               // The inherited delta decoder does not append initial text from content_block_start.
-               text.append(initial);
             }
             case "content_block_delta" -> {
                if (!started || delta || activeIndex < 0 || blockIndex(event) != activeIndex)
                   throw new IllegalStateException("invalid content block delta");
                var part = BehaviorScenarioRunner.object(event.get("delta"));
-               if (!part.keySet().equals(java.util.Set.of("type", "text")) || !"text_delta".equals(part.get("type"))
-                  || !(part.get("text") instanceof String)) throw new IllegalStateException("unsupported content delta");
+               String partType = (String) part.get("type");
+               if ("text".equals(activeType) && "text_delta".equals(partType)) {
+                  if (!part.keySet().equals(java.util.Set.of("type", "text")) || !(part.get("text") instanceof String))
+                     throw new IllegalStateException("unsupported text delta");
+               } else if ("thinking".equals(activeType) && "thinking_delta".equals(partType) && !signed) {
+                  if (!part.keySet().equals(java.util.Set.of("type", "thinking")) || !(part.get("thinking") instanceof String thought))
+                     throw new IllegalStateException("unsupported thinking delta");
+                  thinkingChars += thought.length();
+               } else if ("thinking".equals(activeType) && "signature_delta".equals(partType)) {
+                  if (!part.keySet().equals(java.util.Set.of("type", "signature")) || !(part.get("signature") instanceof String signature))
+                     throw new IllegalStateException("unsupported signature delta");
+                  signatureChars += signature.length(); signed = true;
+               } else throw new IllegalStateException("cross-type or unsupported content delta");
             }
             case "content_block_stop" -> {
                if (!started || delta || activeIndex < 0 || blockIndex(event) != activeIndex)
@@ -198,8 +223,10 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
             case "ping" -> { }
             default -> throw new IllegalStateException();
          }
-         a(event, text, builder, null); // Existing Anthropic event decoder; no raw chunk logging.
-         if (text.length() > 32768) throw new IllegalStateException();
+         // Never send thinking/signature metadata through an executable-text decoder.
+         if (!List.of("content_block_start", "content_block_delta", "content_block_stop").contains(type) || "text".equals(activeType))
+            a(event, text, builder, null);
+         if (text.length() > 32768 || thinkingChars > 32768 || signatureChars > 8192) throw new IllegalStateException("content character bound");
       }
       if (!stopped || text.isEmpty() || text.toString().isBlank()) throw new IllegalStateException();
       return builder.text(text.toString()).build();
@@ -239,17 +266,35 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
       }
    }
 
-   private static final class Wire extends AbstractCharResponseConsumer<Void> {
+   private static final class Wire extends AbstractBinResponseConsumer<Void> {
       private volatile int code;
       private volatile boolean sse;
-      private final StringBuilder body = new StringBuilder();
-      protected void start(HttpResponse response, ContentType type) { code = response.getCode(); sse = type != null && "text/event-stream".equalsIgnoreCase(type.getMimeType()); }
-      protected int capacityIncrement() { return 8192; }
-      protected synchronized void data(CharBuffer data, boolean end) throws java.io.IOException {
-         if ((long) body.length() + data.remaining() > 131072) throw new java.io.IOException("controlled response byte bound");
-         body.append(data);
+      private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+      private int received, escapedBytes = 2;
+      protected void start(HttpResponse response, ContentType type) {
+         code = response.getCode(); sse = type != null && "text/event-stream".equalsIgnoreCase(type.getMimeType())
+            && (type.getCharset() == null || StandardCharsets.UTF_8.equals(type.getCharset()));
       }
-      synchronized String text() { return body.toString(); }
+      protected int capacityIncrement() { return 8192; }
+      protected synchronized void data(ByteBuffer data, boolean end) throws java.io.IOException {
+         received += data.remaining();
+         if ((long) body.size() + data.remaining() > 512 * 1024) throw new java.io.IOException("controlled UTF-8 wire byte bound");
+         var scan = data.duplicate(); int escaped = escapedBytes;
+         while (scan.hasRemaining()) {
+            int b = scan.get() & 255;
+            // Invalid UTF-8 becomes U+FFFD in diagnostic rendering (up to three bytes per input byte).
+            escaped += b < 32 ? 6 : b >= 128 ? 3 : b == 34 || b == 92 ? 2 : 1;
+         }
+         if (escaped > 1024 * 1024) throw new java.io.IOException("controlled escaped wire envelope byte bound");
+         byte[] bytes = new byte[data.remaining()]; data.get(bytes); body.write(bytes); escapedBytes = escaped;
+      }
+      synchronized String validText() throws java.nio.charset.CharacterCodingException {
+         return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(body.toByteArray())).toString();
+      }
+      synchronized String text() { return body.toString(StandardCharsets.UTF_8); }
+      synchronized int size() { return body.size(); }
+      synchronized int received() { return received; }
+      synchronized String digest() { return Sha256.a(body.toByteArray()); }
       protected Void buildResult() { return null; }
       public void failed(Exception failure) { /* Future conveys failure, never log unsafe messages. */ }
       public void releaseResources() { }

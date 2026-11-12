@@ -19,7 +19,7 @@ public class ControlledEvaluationTransportTest {
    static String stream(String text, String finish) {
       return messageStart() + blockStart(0, "text") + textDelta(0, text) + blockStop(0) + messageEnd(finish);
    }
-   private static String event(Map<String, Object> value) {
+   static String event(Map<String, Object> value) {
       return "event: " + value.get("type") + "\ndata: " + Json.of(value) + "\n\n";
    }
    private static String messageStart() {
@@ -41,6 +41,68 @@ public class ControlledEvaluationTransportTest {
       return event(Map.of("type", "message_delta", "delta", Map.of("stop_reason", finish), "usage", Map.of("output_tokens", 19)))
          + event(Map.of("type", "message_stop"));
    }
+   static String thinkingStart() {
+      return event(Map.of("type", "content_block_start", "index", 0,
+         "content_block", Map.of("type", "thinking", "thinking", "", "signature", "")));
+   }
+   static String thinkingDelta(String text) {
+      return event(Map.of("type", "content_block_delta", "index", 0, "delta", Map.of("type", "thinking_delta", "thinking", text)));
+   }
+   static String thinkingStream(String decision, int events) {
+      return messageStart() + thinkingStart() + thinkingDelta("synthetic 元数据 ").repeat(events)
+         + event(Map.of("type", "content_block_delta", "index", 0, "delta", Map.of("type", "signature_delta", "signature", "synthetic-signature")))
+         + blockStop(0) + blockStart(1, "text") + textDelta(1, decision) + blockStop(1) + messageEnd("end_turn");
+   }
+   static Map<String, String> invalidThinking(String decision) {
+      var cases = new java.util.LinkedHashMap<String, String>();
+      String valid = thinkingStream(decision, 1);
+      cases.put("thinking-only-script", messageStart() + thinkingStart() + thinkingDelta(decision) + blockStop(0) + messageEnd("end_turn"));
+      cases.put("text-delta-in-thinking", valid.replace(thinkingDelta("synthetic 元数据 "), textDelta(0, decision)));
+      cases.put("thinking-delta-in-text", stream(decision, "end_turn").replace(textDelta(0, decision), thinkingDelta(decision)));
+      cases.put("signature-in-text", stream(decision, "end_turn").replace(textDelta(0, decision), event(Map.of("type", "content_block_delta", "index", 0, "delta", Map.of("type", "signature_delta", "signature", decision)))));
+      cases.put("thinking-missing-stop", valid.replace(blockStop(0), ""));
+      cases.put("thinking-after-signature", valid.replace(blockStop(0), thinkingDelta(decision) + blockStop(0)));
+      cases.put("thinking-field-is-text", valid.replace("\"thinking\":\"synthetic 元数据 \"", "\"text\":\"script\""));
+      cases.put("nonstring-signature", valid.replace("\"signature\":\"synthetic-signature\"", "\"signature\":17"));
+      cases.put("oversized-thinking", thinkingStream(decision, 1).replace("synthetic 元数据 ", "x".repeat(32769)));
+      cases.put("oversized-signature", valid.replace("synthetic-signature", "x".repeat(8193)));
+      cases.put("too-many-events", messageStart() + event(Map.of("type", "ping")).repeat(8193) + blockStart(0, "text") + textDelta(0, decision) + blockStop(0) + messageEnd("end_turn"));
+      cases.put("over-wire-bytes", thinkingStream(decision, 4000));
+      cases.put("escaped-envelope-bound", messageStart() + ":" + "\u0001".repeat(180000) + "\n" + blockStart(0, "text") + textDelta(0, decision) + blockStop(0) + messageEnd("end_turn"));
+      cases.put("truncated-thinking", valid.replace("end_turn", "max_tokens"));
+      return cases;
+   }
+
+   @Test public void thinkingWireOverheadAboveOldLimitReturnsOnlyFinalText() throws Exception {
+      String wire = thinkingStream("final decision only", 1200).replace("\"thinking\":\"\"",
+         "\"thinking\":\"Stage.finish('FakeKey-OnlyForLoopback123 must not execute');\"");
+      assertTrue(wire.getBytes(StandardCharsets.UTF_8).length > 131072);
+      assertTrue(wire.getBytes(StandardCharsets.UTF_8).length < 524288);
+      var calls = new AtomicInteger(); var root = temp.newFolder().toPath();
+      var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+      server.createContext("/anthropic/v1/messages", e -> {
+         calls.incrementAndGet(); e.getRequestBody().readAllBytes(); byte[] bytes = wire.getBytes(StandardCharsets.UTF_8);
+         e.getResponseHeaders().set("Content-Type", "text/event-stream"); e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); e.close();
+      }); server.start();
+      try {
+         var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
+         try (var session = ControlledEvaluationSession.open(root, config.identity())) {
+            var slot = session.begin("answered-question", "baseline");
+            try (var client = new ControlledEvaluationTransport(session, slot, config, 5000)) {
+               assertEquals("final decision only", client.a(List.of(LlmMessage.user("fixture")), "fixture", null).text());
+               var receipt = (Map<?, ?>) session.transport(slot).getFirst().get("receipt");
+               assertEquals(wire.getBytes(StandardCharsets.UTF_8).length, receipt.get("wireBytes"));
+               assertEquals(receipt.get("wireBytes"), receipt.get("wireBytesReceived"));
+               assertEquals(io.karatelabs.ext.common.Sha256.a(wire.getBytes(StandardCharsets.UTF_8)), receipt.get("wireBytesDigest"));
+               assertEquals("OBSERVED", receipt.get("status"));
+               assertTrue(Files.size(root.resolve("transport/1.json")) <= 2097152);
+               assertFalse(Files.readString(root.resolve("transport/1.json")).contains("FakeKey-OnlyForLoopback123"));
+            }
+         }
+         assertEquals(1, calls.get());
+      } finally { server.stop(0); }
+   }
+
    /** All carry usable decision text; malformed tails must prevent handing ANY prefix to the stage. */
    static Map<String, String> invalidLifecycles(String decision) {
       Map<String, String> cases = new java.util.LinkedHashMap<>();
@@ -59,7 +121,7 @@ public class ControlledEvaluationTransportTest {
       cases.put("unsupported-initial-block", start + blockStart(0, "tool_use") + text + stop + end);
       cases.put("unsupported-delta-after-script", start + block + text
          + event(Map.of("type", "content_block_delta", "index", 0, "delta", Map.of("type", "input_json_delta", "partial_json", "FakeKey-OnlyForLoopback123"))) + stop + end);
-      cases.put("unsupported-block-after-script", start + block + text + stop + blockStart(1, "thinking") + blockStop(1) + end);
+      cases.put("unsupported-block-after-script", start + block + text + stop + blockStart(1, "tool_use") + blockStop(1) + end);
       cases.put("refusal-block-after-script", start + block + text + stop + blockStart(1, "refusal") + blockStop(1) + end);
       cases.put("open-tail-after-script", start + block + text + stop + blockStart(1, "text") + textDelta(1, "FakeKey-OnlyForLoopback123") + end);
       cases.put("unknown-event-after-script", start + block + text + stop + event(Map.of("type", "unknown_content")) + end);

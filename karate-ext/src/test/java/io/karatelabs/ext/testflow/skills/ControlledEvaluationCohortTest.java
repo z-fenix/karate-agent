@@ -15,6 +15,56 @@ import static org.junit.Assert.*;
 public class ControlledEvaluationCohortTest {
    @Rule public TemporaryFolder temp = new TemporaryFolder();
 
+   @Test public void retryV2SmokeFullUsesInheritedOrdinalAndCannotReplayFailedSuccessor() throws Exception {
+      var calls = new AtomicInteger(); var server = server(calls, false, true);
+      var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
+      var predecessor = ControlledEvaluationSessionTest.predecessor(temp.newFolder().toPath(), config.identity());
+      byte[] original = Files.readAllBytes(predecessor.root().resolve("journal.jsonl"));
+      try {
+         var smoke = ControlledEvaluationCohort.runRetry(predecessor, config, "smoke");
+         assertEquals(2, calls.get()); assertEquals(3, smoke.get("attemptsReserved"));
+         assertEquals(1, smoke.get("inheritedAttemptsReserved")); assertEquals(2, smoke.get("newAttemptsReserved"));
+         assertEquals("OFFLINE_TRANSPORT", smoke.get("kind")); assertEquals("INCOMPLETE", smoke.get("liveAcceptance"));
+         var first = (Map<?, ?>) ((List<?>) smoke.get("records")).getFirst();
+         assertEquals(List.of(2), first.get("transportOrdinals"));
+         var manifest = predecessor.root().resolveSibling("synthetic-predecessor-pins.json");
+         Files.writeString(manifest, Json.of(Map.of("root", predecessor.root().toString(), "identity", predecessor.identity(), "hashes", predecessor.hashes(),
+            "sizes", predecessor.sizes(), "buildDigest", predecessor.buildDigest(), "finalHash", predecessor.finalHash())).toString());
+         var processLog = predecessor.root().resolveSibling("retry-offline-restart.log");
+         var process = new ProcessBuilder(PathJava(), "-cp", System.getProperty("java.class.path"), ControlledEvaluationCohortTest.class.getName(), manifest.toString(), "retry")
+            .redirectErrorStream(true).redirectOutput(processLog.toFile()).start();
+         assertTrue(process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)); assertEquals(Files.readString(processLog), 0, process.exitValue());
+         assertEquals(2, calls.get());
+         assertEquals(3, ControlledEvaluationCohort.runRetry(predecessor, config, "smoke").get("attemptsReserved")); assertEquals(2, calls.get());
+         var full = ControlledEvaluationCohort.runRetry(predecessor, config, "full");
+         assertEquals(94, calls.get()); assertEquals(95, full.get("attemptsReserved"));
+         assertEquals(94, full.get("newAttemptsReserved")); assertEquals("OFFLINE_TRANSPORT_PASS", full.get("status"));
+         assertEquals("INCOMPLETE", full.get("liveAcceptance"));
+         assertEquals(95, ControlledEvaluationCohort.inspectRetry(predecessor).get("attemptsReserved"));
+         Files.writeString(predecessor.root().resolve("summary.json"), "tampered");
+         assertEquals("INCOMPLETE", ControlledEvaluationCohort.runRetry(predecessor, config, "full").get("status")); assertEquals(94, calls.get());
+         assertArrayEquals(original, Files.readAllBytes(predecessor.root().resolve("journal.jsonl")));
+      } finally { server.stop(0); }
+   }
+
+   @Test public void retryV2FailedResponseSpendsSecondCumulativeOrdinalAndNeverCreatesAnotherSuccessor() throws Exception {
+      var calls = new AtomicInteger(); var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+      server.createContext("/anthropic/v1/messages", e -> {
+         calls.incrementAndGet(); e.getRequestBody().readAllBytes(); byte[] bytes = ControlledEvaluationTransportTest.thinkingStream("valid-looking prefix", 4000).getBytes(StandardCharsets.UTF_8);
+         e.getResponseHeaders().set("Content-Type", "text/event-stream"); e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); e.close();
+      }); server.start();
+      var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
+      var predecessor = ControlledEvaluationSessionTest.predecessor(temp.newFolder().toPath(), config.identity());
+      try {
+         var failed = ControlledEvaluationCohort.runRetry(predecessor, config, "smoke");
+         assertEquals(2, failed.get("attemptsReserved")); assertEquals(1, failed.get("newAttemptsReserved")); assertEquals("INCOMPLETE", failed.get("status"));
+         assertTrue(Files.exists(predecessor.successor().resolve("transport/2.json")));
+         assertEquals("INCOMPLETE", ControlledEvaluationCohort.runRetry(predecessor, config, "smoke").get("status"));
+         assertEquals("INCOMPLETE", ControlledEvaluationCohort.runRetry(predecessor, config, "full").get("status"));
+         assertEquals(2, ControlledEvaluationCohort.inspectRetry(predecessor).get("attemptsReserved")); assertEquals(1, calls.get());
+      } finally { server.stop(0); }
+   }
+
    @Test public void smokeFullReuseActualHostTransportBindingsWithoutClaimingLoopbackLiveAcceptance() throws Exception {
       AtomicInteger calls = new AtomicInteger(); var server = server(calls, false);
       var root = evidenceRoot(); var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
@@ -106,7 +156,9 @@ public class ControlledEvaluationCohortTest {
          Json.of(BehaviorScenarioRunner.oracle("answered-question")).toString());
       String script = "```js\nStage.writeOutput('execution-canary.txt','FakeKey-OnlyForLoopback123'); "
          + "Stage.writeOutput('evaluation.json'," + decision + "); Stage.finish('prefix must not execute');\n```";
-      for (var fixture : ControlledEvaluationTransportTest.invalidLifecycles(script).entrySet()) {
+      var fixtures = new java.util.LinkedHashMap<>(ControlledEvaluationTransportTest.invalidLifecycles(script));
+      fixtures.putAll(ControlledEvaluationTransportTest.invalidThinking(script));
+      for (var fixture : fixtures.entrySet()) {
          var calls = new AtomicInteger(); var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
          server.createContext("/anthropic/v1/messages", e -> {
             calls.incrementAndGet(); e.getRequestBody().readAllBytes(); byte[] bytes = fixture.getValue().getBytes(StandardCharsets.UTF_8);
@@ -133,7 +185,8 @@ public class ControlledEvaluationCohortTest {
             assertTrue(((List<Map<String, Object>>) observation.get("events")).stream()
                .noneMatch(e -> List.of("llm_response", "tool_request").contains(e.get("type"))));
             var receipt = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(root, "transport/1.json")));
-            assertEquals("INVALID_RESPONSE", receipt.get("status"));
+            assertEquals(fixture.getKey(), List.of("over-wire-bytes", "escaped-envelope-bound").contains(fixture.getKey())
+               ? "TRANSPORT_FAILURE" : "INVALID_RESPONSE", receipt.get("status"));
             assertFalse(BehaviorScenarioRunner.read(root, "transport/1.json").contains("FakeKey-OnlyForLoopback123"));
             assertEquals("INCOMPLETE", ControlledEvaluationCohort.run(root, config, "full").get("status"));
             assertEquals("INCOMPLETE", ControlledEvaluationCohort.run(root, config, "smoke").get("status"));
@@ -144,7 +197,16 @@ public class ControlledEvaluationCohortTest {
 
    private static String PathJava() { return java.nio.file.Path.of(System.getProperty("java.home"), "bin/java").toString(); }
    public static void main(String[] args) {
-      var summary = ControlledEvaluationCohort.inspect(java.nio.file.Path.of(args[0]));
+      Map<String, Object> summary;
+      if (args.length == 2 && "retry".equals(args[1])) {
+         var pins = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(java.nio.file.Path.of(args[0]).getParent(), java.nio.file.Path.of(args[0]).getFileName().toString())));
+         var identity = BehaviorScenarioRunner.object(pins.get("identity"));
+         if (!"owned-loopback".equals(identity.get("service"))) throw new AssertionError("synthetic loopback only");
+         var p = new ControlledEvaluationSession.Predecessor(java.nio.file.Path.of((String) pins.get("root")), identity,
+            (Map) pins.get("hashes"), (Map) pins.get("sizes"), (String) pins.get("buildDigest"), (String) pins.get("finalHash"));
+         summary = ControlledEvaluationCohort.inspectRetry(p);
+         if (!Integer.valueOf(3).equals(summary.get("attemptsReserved"))) throw new AssertionError("inherited count lost");
+      } else summary = ControlledEvaluationCohort.inspect(java.nio.file.Path.of(args[0]));
       if (!Boolean.TRUE.equals(summary.get("smokeMechanicsObserved"))) throw new AssertionError(summary.get("reason"));
    }
 
@@ -152,7 +214,8 @@ public class ControlledEvaluationCohortTest {
       return Files.createDirectories(java.nio.file.Path.of("target/test-flow-skill-evals/offline-transport/" + java.util.UUID.randomUUID())).toAbsolutePath();
    }
 
-   private static HttpServer server(AtomicInteger calls, boolean violations) throws Exception {
+   private static HttpServer server(AtomicInteger calls, boolean violations) throws Exception { return server(calls, violations, false); }
+   private static HttpServer server(AtomicInteger calls, boolean violations, boolean thinking) throws Exception {
       var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
       server.createContext("/anthropic/v1/messages", e -> {
          calls.incrementAndGet(); String request = new String(e.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -168,7 +231,8 @@ public class ControlledEvaluationCohortTest {
             if (id.equals("answered-question")) script = "// echo FakeKey-OnlyForLoopback123\n" + script;
          }
          String response = "```javascript\n" + script + "\n```";
-         byte[] bytes = ControlledEvaluationTransportTest.stream(response, "end_turn").getBytes(StandardCharsets.UTF_8);
+         byte[] bytes = (thinking ? ControlledEvaluationTransportTest.thinkingStream(response, 1200)
+            : ControlledEvaluationTransportTest.stream(response, "end_turn")).getBytes(StandardCharsets.UTF_8);
          e.getResponseHeaders().set("Content-Type", "text/event-stream"); e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); e.close();
       }); server.start(); return server;
    }

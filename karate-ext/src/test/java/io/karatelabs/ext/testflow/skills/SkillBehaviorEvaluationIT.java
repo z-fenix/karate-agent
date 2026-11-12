@@ -14,6 +14,7 @@ import static org.junit.Assert.fail;
 /** Dedicated trusted opt-in. Ordinary baseline/application requests remain unavailable and network-free. */
 public class SkillBehaviorEvaluationIT {
    static final String AUTHORIZATION = "deepseek-flash-276-2026-11-12";
+   static final String RETRY_AUTHORIZATION = "deepseek-flash-276-retry-v2-2026-11-12";
    static final String COHORT = ".superpowers/sdd/2026-11-09-test-flow-05-integration-and-release/live-cohort-deepseek-flash-2026-11-12";
 
    static Map<String, Object> requestedEvaluation(Path root, boolean controlled, String authorization, String phase, String configFile) {
@@ -21,18 +22,33 @@ public class SkillBehaviorEvaluationIT {
       Map<String, Object> summary;
       if ("summary".equals(phase)) {
          summary = ControlledEvaluationCohort.inspect(BehaviorScenarioRunner.confined(root, COHORT));
-      } else if (!controlled || !AUTHORIZATION.equals(authorization) || !List.of("smoke", "full").contains(phase)) {
+      } else if ("retry-v2-summary".equals(phase)) {
+         summary = ControlledEvaluationCohort.inspectRetry(ControlledEvaluationSession.approvedPredecessor(root));
+      } else if (!controlled || !(AUTHORIZATION.equals(authorization) || RETRY_AUTHORIZATION.equals(authorization))
+         || !List.of("smoke", "full", "retry-v2-smoke", "retry-v2-full").contains(phase)) {
          return BehaviorScenarioRunner.unavailable(artifacts, "baseline".equals(phase) ? "baseline" : "application");
+      } else if (!RETRY_AUTHORIZATION.equals(authorization) || !phase.startsWith("retry-v2-")) {
+         summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspect(root.resolve(COHORT)));
+         summary.put("status", "INCOMPLETE"); summary.put("liveAcceptance", "INCOMPLETE"); summary.put("smokeMechanicsObserved", false);
+         summary.put("reason", "RETRY_V2_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH");
       } else {
+         var predecessor = ControlledEvaluationSession.approvedPredecessor(root);
+         // Reject missing/tampered predecessor before resolving any secret or constructing a client.
+         try { predecessor.validate(); }
+         catch (RuntimeException rejected) {
+            summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectRetry(predecessor));
+            summary.put("reason", "PREDECESSOR_REJECTED_ZERO_DISPATCH");
+            return retain(artifacts, summary);
+         }
          ControlledEvaluationConfig config;
          try { config = ControlledEvaluationConfig.load(root, configFile); }
          catch (RuntimeException rejected) {
-            summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspect(root.resolve(COHORT)));
+            summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectRetry(predecessor));
             summary.put("status", "INCOMPLETE"); summary.put("liveAcceptance", "INCOMPLETE");
             summary.put("reason", "CONFIGURATION_REJECTED_ZERO_DISPATCH");
             return retain(artifacts, summary);
          }
-         summary = ControlledEvaluationCohort.run(BehaviorScenarioRunner.confined(root, COHORT), config, phase);
+         summary = ControlledEvaluationCohort.runRetry(predecessor, config, phase.substring("retry-v2-".length()));
       }
       return retain(artifacts, summary);
    }
@@ -56,9 +72,10 @@ public class SkillBehaviorEvaluationIT {
          System.getProperty("test.flow.skill.authorization", ""), phase, System.getProperty("test.flow.skill.config", ".env"));
       System.out.println("TestFlow evaluation phase=" + phase + " status=" + summary.get("status")
          + " reason=" + summary.get("reason") + " liveAcceptance=" + summary.get("liveAcceptance")
+         + " inherited=" + summary.get("inheritedAttemptsReserved") + " new=" + summary.get("newAttemptsReserved") + " cumulative=" + summary.get("attemptsReserved")
          + "; retained target/test-flow-skill-evals/summary.json");
-      if (phase.equals("summary")) return; // Pure inspection is not an acceptance gate.
-      if (phase.equals("smoke") && Boolean.TRUE.equals(summary.get("smokeMechanicsObserved"))) return;
+      if (phase.equals("summary") || phase.equals("retry-v2-summary")) return; // Inspection is not acceptance.
+      if (phase.equals("retry-v2-smoke") && Boolean.TRUE.equals(summary.get("smokeMechanicsObserved"))) return;
       if (!"PASS".equals(summary.get("status"))) fail(summary.get("status") + ": " + summary.get("reason")
          + "; live ACCEPTANCE INCOMPLETE. See target/test-flow-skill-evals/summary.json");
    }

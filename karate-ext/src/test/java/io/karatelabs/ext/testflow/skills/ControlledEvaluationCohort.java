@@ -11,9 +11,23 @@ import java.util.UUID;
 
 /** Only the controlled session can grade LIVE. Generic clients/imported DTOs cannot enter this path. */
 final class ControlledEvaluationCohort {
-   static Map<String, Object> run(Path root, ControlledEvaluationConfig config, String phase) {
+   static Map<String, Object> runRetry(ControlledEvaluationSession.Predecessor predecessor, ControlledEvaluationConfig config, String phase) {
+      if (!predecessor.identity().equals(config.identity())) throw new IllegalArgumentException("retry identity mismatch");
+      return run(predecessor.successor(), config, phase, predecessor);
+   }
+   static Map<String, Object> inspectRetry(ControlledEvaluationSession.Predecessor predecessor) {
+      try (var session = ControlledEvaluationSession.inspectRetry(predecessor)) { return summary(session, "READ_ONLY_REGRADE"); }
+      catch (RuntimeException failure) {
+         var result = new LinkedHashMap<String, Object>(missing());
+         result.put("reason", "RETRY_LINEAGE_LOCKED_MISSING_OR_INCONSISTENT");
+         result.put("inheritedAttemptsReserved", "UNVERIFIED"); result.put("newAttemptsReserved", "UNKNOWN"); result.put("attemptsReserved", "UNKNOWN");
+         return result;
+      }
+   }
+   static Map<String, Object> run(Path root, ControlledEvaluationConfig config, String phase) { return run(root, config, phase, null); }
+   private static Map<String, Object> run(Path root, ControlledEvaluationConfig config, String phase, ControlledEvaluationSession.Predecessor predecessor) {
       if (!List.of("smoke", "full").contains(phase)) throw new IllegalArgumentException("explicit smoke/full phase required");
-      try (var session = ControlledEvaluationSession.open(root, config.identity())) {
+      try (var session = predecessor == null ? ControlledEvaluationSession.open(root, config.identity()) : ControlledEvaluationSession.openRetry(predecessor)) {
          // Validate all retained evidence before constructing a client, including after a process restart.
          for (var record : session.records()) BehaviorScenarioRunner.validateControlled(session, record);
          if (phase.equals("full") && (!session.hasSlot("answered-question", "baseline") || !session.hasSlot("answered-question", "application")))
@@ -39,16 +53,17 @@ final class ControlledEvaluationCohort {
          return persist(session, phase.equals("smoke") ? "SMOKE_OBSERVED" : "FULL_OBSERVED");
       } catch (RuntimeException failure) {
          // No client construction when a cohort cannot resume. Inspection never needs credentials or network.
-         return inspect(root);
+         return predecessor == null ? inspect(root) : inspectRetry(predecessor);
       }
    }
 
    static Map<String, Object> inspect(Path root) {
       try (var session = ControlledEvaluationSession.inspect(root)) { return summary(session, "READ_ONLY_REGRADE"); }
-      catch (RuntimeException failure) {
-         return Map.of("kind", "LIVE_GATE", "status", "INCOMPLETE", "liveAcceptance", "INCOMPLETE",
-            "reason", "COHORT_LOCKED_MISSING_OR_INCONSISTENT", "pairs", emptyPairs(), "records", List.of());
-      }
+      catch (RuntimeException failure) { return missing(); }
+   }
+   private static Map<String, Object> missing() {
+      return Map.of("kind", "LIVE_GATE", "status", "INCOMPLETE", "liveAcceptance", "INCOMPLETE",
+         "reason", "COHORT_LOCKED_MISSING_OR_INCONSISTENT", "pairs", emptyPairs(), "records", List.of());
    }
 
    private static Map<String, Object> persist(ControlledEvaluationSession session, String reason) {
@@ -99,6 +114,8 @@ final class ControlledEvaluationCohort {
          && indexed.containsKey("answered-question/baseline") && indexed.containsKey("answered-question/application"));
       report.put("identity", session.identity()); report.put("cohortRoot", session.root().toString());
       report.put("attemptsReserved", session.attempts()); report.put("createdAt", Instant.now().toString());
+      report.put("inheritedAttemptsReserved", session.inheritedAttempts()); report.put("newAttemptsReserved", session.newAttempts());
+      report.put("remainingRequests", 276 - session.attempts()); report.put("lineage", session.lineage());
       report.put("records", session.records()); report.put("pairs", pairs);
       return report;
    }

@@ -26,10 +26,34 @@ public class ControlledEvaluationEntryTest {
       assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT)));
    }
 
-   @Test public void authorizedConfigurationFailureIsZeroDispatchAndTruthfulIncomplete() throws Exception {
+   @Test public void legacyAuthorizationCannotSelectRetryOrReadConfiguration() throws Exception {
+      var root = temp.newFolder().toPath();
+      for (String phase : new String[]{"smoke", "full", "retry-v2-smoke", "retry-v2-full"}) {
+         var result = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, SkillBehaviorEvaluationIT.AUTHORIZATION, phase, "missing.env");
+         assertEquals("INCOMPLETE", result.get("status"));
+         assertEquals("RETRY_V2_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH", result.get("reason"));
+      }
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT)));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-retry-v2")));
+   }
+
+   @Test public void retryV2PinsMustValidateBeforeCredentialLoadingAndSummaryNeverLoadsConfig() throws Exception {
+      var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "DO NOT READ THIS CONFIG");
+      String authorization = "deepseek-flash-276-retry-v2-2026-11-12";
+      var run = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, authorization, "retry-v2-smoke", "fixture.env");
+      assertEquals("INCOMPLETE", run.get("status")); assertEquals("PREDECESSOR_REJECTED_ZERO_DISPATCH", run.get("reason"));
+      var summary = SkillBehaviorEvaluationIT.requestedEvaluation(root, false, "", "retry-v2-summary", "fixture.env");
+      assertEquals("INCOMPLETE", summary.get("status")); assertEquals("RETRY_LINEAGE_LOCKED_MISSING_OR_INCONSISTENT", summary.get("reason"));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT)));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-retry-v2")));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT + "-retry-v2.claim")));
+      assertEquals("EVALUATION_UNAVAILABLE", SkillBehaviorEvaluationIT.requestedEvaluation(root, false, authorization, "retry-v2-smoke", "fixture.env").get("status"));
+   }
+
+   @Test public void legacyConfigurationCannotReactivateStoppedCohort() throws Exception {
       var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "ANTHROPIC_API_KEY=FakeKeyForConfig123\nANTHROPIC_BASE_URL=http://127.0.0.1:1/anthropic");
       var result = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, SkillBehaviorEvaluationIT.AUTHORIZATION, "smoke", "fixture.env");
-      assertEquals("INCOMPLETE", result.get("status")); assertEquals("CONFIGURATION_REJECTED_ZERO_DISPATCH", result.get("reason"));
+      assertEquals("INCOMPLETE", result.get("status")); assertEquals("RETRY_V2_EXPLICIT_AUTHORIZATION_REQUIRED_ZERO_DISPATCH", result.get("reason"));
       assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT)));
    }
 }
