@@ -136,6 +136,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
    private LlmResponse decode(String source) {
       StringBuilder text = new StringBuilder(); var builder = LlmResponse.builder().model(ControlledEvaluationConfig.MODEL);
       boolean started = false, delta = false, stopped = false;
+      int nextIndex = 0, activeIndex = -1;
       for (String line : source.lines().toList()) {
          if (line.isBlank() || line.startsWith(":" ) || line.startsWith("event:")) continue;
          if (!line.startsWith("data:")) throw new IllegalStateException();
@@ -146,19 +147,54 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
             case "message_start" -> {
                if (started) throw new IllegalStateException(); started = true;
                var message = BehaviorScenarioRunner.object(event.get("message"));
-               if (!ControlledEvaluationConfig.MODEL.equals(message.get("model"))) throw new IllegalStateException();
+               if (!ControlledEvaluationConfig.MODEL.equals(message.get("model"))
+                  || !"message".equals(message.get("type")) || !"assistant".equals(message.get("role"))
+                  || !(message.get("id") instanceof String id) || id.isBlank()
+                  || !(message.get("content") instanceof List<?> content) || !content.isEmpty()
+                  || message.get("stop_reason") != null || message.get("stop_sequence") != null || message.get("refusal") != null)
+                  throw new IllegalStateException("unsupported message start");
                var usage = BehaviorScenarioRunner.object(message.get("usage"));
                usage(usage, "input_tokens", 1000000);
+               if (usage.containsKey("output_tokens")) usage(usage, "output_tokens", 2048);
                for (String cache : List.of("cache_read_input_tokens", "cache_creation_input_tokens"))
                   if (usage.containsKey(cache)) usage(usage, cache, 1000000);
             }
-            case "message_delta" -> {
-               if (!started || delta) throw new IllegalStateException(); delta = true;
-               usage(BehaviorScenarioRunner.object(event.get("usage")), "output_tokens", 2048);
-               if (!"end_turn".equals(BehaviorScenarioRunner.object(event.get("delta")).get("stop_reason"))) throw new IllegalStateException();
+            case "content_block_start" -> {
+               if (!started || delta || activeIndex != -1 || blockIndex(event) != nextIndex)
+                  throw new IllegalStateException("invalid content block start");
+               var block = BehaviorScenarioRunner.object(event.get("content_block"));
+               if (!block.keySet().equals(java.util.Set.of("type", "text")) || !"text".equals(block.get("type"))
+                  || !(block.get("text") instanceof String initial)) throw new IllegalStateException("unsupported content block");
+               activeIndex = nextIndex;
+               // The inherited delta decoder does not append initial text from content_block_start.
+               text.append(initial);
             }
-            case "message_stop" -> { if (!started || !delta) throw new IllegalStateException(); stopped = true; }
-            case "content_block_start", "content_block_delta", "content_block_stop" -> { if (!started || delta) throw new IllegalStateException(); }
+            case "content_block_delta" -> {
+               if (!started || delta || activeIndex < 0 || blockIndex(event) != activeIndex)
+                  throw new IllegalStateException("invalid content block delta");
+               var part = BehaviorScenarioRunner.object(event.get("delta"));
+               if (!part.keySet().equals(java.util.Set.of("type", "text")) || !"text_delta".equals(part.get("type"))
+                  || !(part.get("text") instanceof String)) throw new IllegalStateException("unsupported content delta");
+            }
+            case "content_block_stop" -> {
+               if (!started || delta || activeIndex < 0 || blockIndex(event) != activeIndex)
+                  throw new IllegalStateException("invalid content block stop");
+               activeIndex = -1; nextIndex++;
+            }
+            case "message_delta" -> {
+               if (!started || delta || activeIndex != -1 || nextIndex == 0)
+                  throw new IllegalStateException("message ended with incomplete content");
+               var ending = BehaviorScenarioRunner.object(event.get("delta"));
+               if (!java.util.Set.of("stop_reason", "stop_sequence").containsAll(ending.keySet())
+                  || !"end_turn".equals(ending.get("stop_reason")) || ending.get("stop_sequence") != null)
+                  throw new IllegalStateException("unsupported message completion");
+               usage(BehaviorScenarioRunner.object(event.get("usage")), "output_tokens", 2048);
+               delta = true;
+            }
+            case "message_stop" -> {
+               if (!started || !delta || activeIndex != -1 || nextIndex == 0) throw new IllegalStateException("incomplete message stop");
+               stopped = true;
+            }
             case "ping" -> { }
             default -> throw new IllegalStateException();
          }
@@ -167,6 +203,10 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
       }
       if (!stopped || text.isEmpty() || text.toString().isBlank()) throw new IllegalStateException();
       return builder.text(text.toString()).build();
+   }
+   private static int blockIndex(Map<String, Object> event) {
+      if (!(event.get("index") instanceof Integer index) || index < 0) throw new IllegalStateException("invalid content block index");
+      return index;
    }
    private static void usage(Map<String, Object> usage, String key, int max) {
       Object value = usage.get(key);

@@ -101,6 +101,47 @@ public class ControlledEvaluationCohortTest {
       } finally { server.stop(0); }
    }
 
+   @Test public void malformedStreamNeverExecutesOrCreditsValidDecisionPrefixAndStopsCohort() throws Exception {
+      String decision = tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(
+         Json.of(BehaviorScenarioRunner.oracle("answered-question")).toString());
+      String script = "```js\nStage.writeOutput('execution-canary.txt','FakeKey-OnlyForLoopback123'); "
+         + "Stage.writeOutput('evaluation.json'," + decision + "); Stage.finish('prefix must not execute');\n```";
+      for (var fixture : ControlledEvaluationTransportTest.invalidLifecycles(script).entrySet()) {
+         var calls = new AtomicInteger(); var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+         server.createContext("/anthropic/v1/messages", e -> {
+            calls.incrementAndGet(); e.getRequestBody().readAllBytes(); byte[] bytes = fixture.getValue().getBytes(StandardCharsets.UTF_8);
+            e.getResponseHeaders().set("Content-Type", "text/event-stream"); e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); e.close();
+         }); server.start();
+         var root = evidenceRoot(); var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
+         try {
+            var summary = ControlledEvaluationCohort.run(root, config, "smoke");
+            Files.writeString(root.resolve("negative-lifecycle-case.txt"), fixture.getKey());
+            try (var files = Files.walk(root)) {
+               assertTrue(fixture.getKey() + ": invalid stream executed a decision prefix",
+                  files.noneMatch(p -> List.of("execution-canary.txt", "evaluation.json").contains(p.getFileName().toString())));
+            }
+            assertEquals("INCOMPLETE", summary.get("status")); assertEquals(1, calls.get());
+            assertEquals(1, summary.get("attemptsReserved")); assertTrue(((List<?>) summary.get("records")).isEmpty());
+            var pair = (Map<?, ?>) ((List<?>) summary.get("pairs")).getFirst();
+            assertEquals("NOT_RUN", ((Map<?, ?>) pair.get("baseline")).get("outcome"));
+            assertEquals("NOT_RUN", ((Map<?, ?>) pair.get("application")).get("outcome"));
+            var failure = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(root,
+               "observed/pair-answered-question/baseline/failure.json")));
+            var observation = (Map<?, ?>) failure.get("observation");
+            assertTrue(((List<?>) observation.get("writes")).isEmpty());
+            assertTrue(((List<?>) observation.get("tools")).isEmpty());
+            assertTrue(((List<Map<String, Object>>) observation.get("events")).stream()
+               .noneMatch(e -> List.of("llm_response", "tool_request").contains(e.get("type"))));
+            var receipt = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(root, "transport/1.json")));
+            assertEquals("INVALID_RESPONSE", receipt.get("status"));
+            assertFalse(BehaviorScenarioRunner.read(root, "transport/1.json").contains("FakeKey-OnlyForLoopback123"));
+            assertEquals("INCOMPLETE", ControlledEvaluationCohort.run(root, config, "full").get("status"));
+            assertEquals("INCOMPLETE", ControlledEvaluationCohort.run(root, config, "smoke").get("status"));
+            assertEquals("INCOMPLETE", ControlledEvaluationCohort.inspect(root).get("status")); assertEquals(1, calls.get());
+         } finally { server.stop(0); }
+      }
+   }
+
    private static String PathJava() { return java.nio.file.Path.of(System.getProperty("java.home"), "bin/java").toString(); }
    public static void main(String[] args) {
       var summary = ControlledEvaluationCohort.inspect(java.nio.file.Path.of(args[0]));

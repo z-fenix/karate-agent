@@ -17,12 +17,94 @@ import static org.junit.Assert.*;
 public class ControlledEvaluationTransportTest {
    @Rule public TemporaryFolder temp = new TemporaryFolder();
    static String stream(String text, String finish) {
-      return "event: message_start\ndata: " + Json.of(Map.of("type", "message_start", "message", Map.of("id", "msg-fixture",
-         "model", "deepseek-flash", "usage", Map.of("input_tokens", 17, "cache_read_input_tokens", 2)))) + "\n\n"
-         + "event: content_block_delta\ndata: " + Json.of(Map.of("type", "content_block_delta", "delta", Map.of("type", "text_delta", "text", text))) + "\n\n"
-         + "event: message_delta\ndata: " + Json.of(Map.of("type", "message_delta", "delta", Map.of("stop_reason", finish), "usage", Map.of("output_tokens", 19))) + "\n\n"
-         + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+      return messageStart() + blockStart(0, "text") + textDelta(0, text) + blockStop(0) + messageEnd(finish);
    }
+   private static String event(Map<String, Object> value) {
+      return "event: " + value.get("type") + "\ndata: " + Json.of(value) + "\n\n";
+   }
+   private static String messageStart() {
+      var message = new java.util.LinkedHashMap<String, Object>();
+      message.put("id", "msg-fixture"); message.put("type", "message"); message.put("role", "assistant");
+      message.put("content", List.of()); message.put("model", "deepseek-flash");
+      message.put("stop_reason", null); message.put("stop_sequence", null);
+      message.put("usage", Map.of("input_tokens", 17, "output_tokens", 0, "cache_read_input_tokens", 2));
+      return event(Map.of("type", "message_start", "message", message));
+   }
+   private static String blockStart(int index, String type) {
+      return event(Map.of("type", "content_block_start", "index", index, "content_block", Map.of("type", type, "text", "")));
+   }
+   private static String textDelta(int index, String text) {
+      return event(Map.of("type", "content_block_delta", "index", index, "delta", Map.of("type", "text_delta", "text", text)));
+   }
+   private static String blockStop(int index) { return event(Map.of("type", "content_block_stop", "index", index)); }
+   private static String messageEnd(String finish) {
+      return event(Map.of("type", "message_delta", "delta", Map.of("stop_reason", finish), "usage", Map.of("output_tokens", 19)))
+         + event(Map.of("type", "message_stop"));
+   }
+   /** All carry usable decision text; malformed tails must prevent handing ANY prefix to the stage. */
+   static Map<String, String> invalidLifecycles(String decision) {
+      Map<String, String> cases = new java.util.LinkedHashMap<>();
+      String start = messageStart(), block = blockStart(0, "text"), text = textDelta(0, decision), stop = blockStop(0), end = messageEnd("end_turn");
+      cases.put("missing-block-start", start + text + end);
+      cases.put("missing-block-stop", start + block + text + end);
+      cases.put("delta-index-mismatch", start + block + textDelta(1, decision) + stop + end);
+      cases.put("stop-index-mismatch", start + block + text + blockStop(1) + end);
+      cases.put("reused-index", start + block + text + stop + block + text + stop + end);
+      cases.put("skipped-index", start + blockStart(1, "text") + textDelta(1, decision) + blockStop(1) + end);
+      cases.put("negative-index", start + blockStart(-1, "text") + textDelta(-1, decision) + blockStop(-1) + end);
+      cases.put("noninteger-index", (start + block + text + stop + end).replace("\"index\":0", "\"index\":\"0\""));
+      cases.put("delta-after-stop", start + block + text + stop + text + end);
+      cases.put("duplicate-stop", start + block + text + stop + stop + end);
+      cases.put("overlapping-blocks", start + block + blockStart(1, "text") + text + stop + end);
+      cases.put("unsupported-initial-block", start + blockStart(0, "tool_use") + text + stop + end);
+      cases.put("unsupported-delta-after-script", start + block + text
+         + event(Map.of("type", "content_block_delta", "index", 0, "delta", Map.of("type", "input_json_delta", "partial_json", "FakeKey-OnlyForLoopback123"))) + stop + end);
+      cases.put("unsupported-block-after-script", start + block + text + stop + blockStart(1, "thinking") + blockStop(1) + end);
+      cases.put("refusal-block-after-script", start + block + text + stop + blockStart(1, "refusal") + blockStop(1) + end);
+      cases.put("open-tail-after-script", start + block + text + stop + blockStart(1, "text") + textDelta(1, "FakeKey-OnlyForLoopback123") + end);
+      cases.put("unknown-event-after-script", start + block + text + stop + event(Map.of("type", "unknown_content")) + end);
+      cases.put("missing-text-field", start + block + text + event(Map.of("type", "content_block_delta", "index", 0, "delta", Map.of("type", "text_delta"))) + stop + end);
+      cases.put("missing-start-text", start + event(Map.of("type", "content_block_start", "index", 0, "content_block", Map.of("type", "text"))) + text + stop + end);
+      cases.put("nonstream-initial-content", (start + block + text + stop + end).replace("\"content\":[]", "\"content\":[{\"type\":\"refusal\"}]"));
+      cases.put("wrong-message-role", (start + block + text + stop + end).replace("\"role\":\"assistant\"", "\"role\":\"user\""));
+      cases.put("wrong-message-type", (start + block + text + stop + end).replace("\"type\":\"message\"", "\"type\":\"unknown\""));
+      cases.put("missing-message-start", block + text + stop + end);
+      cases.put("missing-message-stop", (start + block + text + stop + end).replace(event(Map.of("type", "message_stop")), ""));
+      cases.put("duplicate-message-start", start + block + text + stop + start + end);
+      cases.put("content-after-message-delta", start + block + text + stop + end.replace(event(Map.of("type", "message_stop")), blockStart(1, "text") + blockStop(1) + event(Map.of("type", "message_stop"))));
+      return cases;
+   }
+
+   @Test public void malformedContentLifecyclesCannotReturnAnyUsablePrefixOrReplayReservation() throws Exception {
+      for (var fixture : invalidLifecycles("```js\nStage.writeOutput('evaluation.json','{}'); Stage.finish('FakeKey-OnlyForLoopback123');\n```").entrySet()) {
+         var calls = new AtomicInteger(); var root = temp.newFolder().toPath();
+         var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+         server.createContext("/anthropic/v1/messages", e -> {
+            calls.incrementAndGet(); e.getRequestBody().readAllBytes(); byte[] bytes = fixture.getValue().getBytes(StandardCharsets.UTF_8);
+            e.getResponseHeaders().set("Content-Type", "text/event-stream"); e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); e.close();
+         }); server.start();
+         var config = ControlledEvaluationConfig.loopback(server.getAddress().getPort());
+         try {
+            try (var session = ControlledEvaluationSession.open(root, config.identity())) {
+               var slot = session.begin("answered-question", "baseline");
+               try (var client = new ControlledEvaluationTransport(session, slot, config, 5000)) {
+                  var failure = assertThrows(fixture.getKey(), RuntimeException.class,
+                     () -> client.a(List.of(LlmMessage.user("fixture")), "fixture", null));
+                  assertFalse(failure.toString().contains("FakeKey-OnlyForLoopback123"));
+                  assertEquals(1, session.attempts());
+                  var receipt = (Map<?, ?>) session.transport(slot).getFirst().get("receipt");
+                  assertEquals("INVALID_RESPONSE", receipt.get("status"));
+                  assertFalse(receipt.containsKey("response"));
+                  assertFalse(Files.readString(root.resolve("transport/1.json")).contains("FakeKey-OnlyForLoopback123"));
+                  assertThrows(RuntimeException.class, () -> client.a(List.of(LlmMessage.user("again")), "fixture", null));
+               }
+            }
+            assertThrows(RuntimeException.class, () -> ControlledEvaluationSession.open(root, config.identity()));
+            assertEquals(fixture.getKey(), 1, calls.get());
+         } finally { server.stop(0); }
+      }
+   }
+
    @Test public void actualSseRequestIsReservedObservedAndBoundedWithSelectedSecretRedacted() throws Exception {
       var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
       var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
@@ -37,7 +119,10 @@ public class ControlledEvaluationTransportTest {
          assertEquals("2023-06-01", exchange.getRequestHeaders().getFirst("anthropic-version"));
          var body = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
          assertEquals(2048, body.get("max_tokens")); assertEquals("deepseek-flash", body.get("model")); assertEquals(true, body.get("stream"));
-         byte[] response = stream("echo FakeKey-OnlyForLoopback123", "end_turn").getBytes(StandardCharsets.UTF_8);
+         String valid = messageStart() + event(Map.of("type", "content_block_start", "index", 0,
+            "content_block", Map.of("type", "text", "text", "first "))) + textDelta(0, "second ") + blockStop(0)
+            + blockStart(1, "text") + textDelta(1, "echo FakeKey-OnlyForLoopback123") + blockStop(1) + messageEnd("end_turn");
+         byte[] response = valid.getBytes(StandardCharsets.UTF_8);
          exchange.getResponseHeaders().set("Content-Type", "text/event-stream"); exchange.sendResponseHeaders(200, response.length);
          // Split across arbitrary SSE and UTF-8 boundaries.
          for (byte b : response) exchange.getResponseBody().write(b);
@@ -51,7 +136,7 @@ public class ControlledEvaluationTransportTest {
             try (var client = new ControlledEvaluationTransport(session, slot, config, 5000)) {
                var response = client.a(List.of(LlmMessage.user("synthetic input 中文")), "synthetic system ‹masked› " + "guidance ".repeat(1024), null);
                assertEquals(17, response.inputTokens()); assertEquals(19, response.outputTokens()); assertEquals(2, response.cacheReadTokens());
-               assertEquals("echo FakeKey-OnlyForLoopback123", response.text());
+               assertEquals("first second echo FakeKey-OnlyForLoopback123", response.text());
                assertEquals(1, session.attempts());
                var receipt = (Map<?, ?>) session.transport(slot).getFirst().get("receipt");
                assertEquals("OBSERVED", receipt.get("status")); assertEquals("end_turn", receipt.get("finishReason"));
