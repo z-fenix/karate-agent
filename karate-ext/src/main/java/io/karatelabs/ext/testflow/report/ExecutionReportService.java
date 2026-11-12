@@ -1480,6 +1480,22 @@ public final class ExecutionReportService {
       return any;
    }
 
+   private static boolean authenticatedTransportLink(Workspace workspace, String caseId, String runId,
+                                                       String sourceDigest, String approvedCaseDigest) {
+      try {
+         var document = ApprovedAuthoring.map(Json.parseStrict(new String(ApprovedAuthoring.read(workspace, ApprovedEvidenceIndex.MANIFEST_FILE), StandardCharsets.UTF_8)));
+         for (Object item : (List<?>) document.get("manifests")) {
+            var manifest = MAPPER.convertValue(item, io.karatelabs.ext.testflow.automation.AutomationManifest.class);
+            if (!manifest.caseId().equals(caseId) || !manifest.sourceDigest().equals(sourceDigest)
+               || !manifest.approvedCaseDigest().equals(approvedCaseDigest)) continue;
+            // Factory independently authenticates current T, selected scope, original native
+            // and mirror inventories, source/configuration, and exact formal batch/link owner.
+            if (io.karatelabs.ext.testflow.execution.NativeTransportProof.find(workspace, manifest, runId, "formal").isPresent()) return true;
+         }
+      } catch (RuntimeException unavailable) { /* Not a transport presentation capability. */ }
+      return false;
+   }
+
    private static LinkInfo readLink(Workspace workspace, Path file, List<String> issues) {
       Map<String, Object> map = readObject(file);
       String caseId = string(map.get("caseId"));
@@ -1532,9 +1548,18 @@ public final class ExecutionReportService {
                byte[] bytes = ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes());
                evidence = MAPPER.readValue(bytes, RunEvidence.class);
                evidenceArtifact = new ArtifactRef(evidenceRef, Sha256.a(bytes), bytes.length);
+               // An authenticated native transport run has readable original facts but no
+               // observed business-case digest. This route grants presentation only, not a
+               // completed exchange, eligible assertion, business verdict or replay authority.
+               boolean transportReadable = !Boolean.TRUE.equals(map.get("observed"))
+                  && "unsupported".equals(evidence.origin())
+                  && evidenceRef.equals("runs/" + runId + "/testflow-run-evidence.json")
+                  && file.equals(workspace.resolve("execution/formal/" + runId + ".json"))
+                  && authenticatedTransportLink(workspace, caseId, runId,
+                     string(map.get("sourceDigest")), string(map.get("approvedCaseDigest")));
                if (!runId.equals(evidence.runId())
                   || !string(map.get("sourceDigest")).equals(evidence.sourceDigest())
-                  || !string(map.get("approvedCaseDigest")).equals(evidence.approvedCaseDigest())) {
+                  || (!string(map.get("approvedCaseDigest")).equals(evidence.approvedCaseDigest()) && !transportReadable)) {
                   issues.add("integrity.digest:" + evidenceRef);
                   evidence = null;
                } else if (!caseUnitMatches(caseId, evidence)) {

@@ -65,6 +65,7 @@ final class RunnerFormalObservationAdapter implements RunObservation.Adapter, io
          if (attemptedRuntime != e.scenarioRuntime() || e.scenarioRuntime().getCurrentStep().getLine() != stepLine) invalid = true;
          Throwable cause = e.error();
          for (int depth = 0; cause != null && depth < 8; depth++, cause = cause.getCause()) causeTypes.add(cause.getClass().getName());
+         if (cause != null) invalid = true; // Truncated/cyclic chains cannot hide a contradictory cause.
          sequence.add("ERROR");
       } else if (event instanceof io.karatelabs.core.FeatureRunEvent e && e.getType() == io.karatelabs.core.RunEventType.FEATURE_EXIT) {
          if (e.source().getSuite() != nativeSuite || !nativeSource.isBlank()) invalid = true;
@@ -83,8 +84,7 @@ final class RunnerFormalObservationAdapter implements RunObservation.Adapter, io
       var parsed = ProductionFormalRunner.parseRequests(source);
       boolean exact = !parsed.unresolved() && parsed.requests().size() == 1
          && parsed.requests().getFirst().url().equals(attemptedUrl) && parsed.requests().getFirst().method().equals(attemptedMethod);
-      boolean refused = causeTypes.contains("org.apache.hc.client5.http.HttpHostConnectException")
-         || causeTypes.contains("java.net.ConnectException");
+      boolean refused = connectionRefusedCause(causeTypes);
       boolean supported = !invalid && exited && attempts == 1 && responses == 0 && errors == 1 && exact
          && nativeSource.equals(expectedSourceDigest) && allowed(attemptedUrl) && refused && !scenarioId.isBlank()
          && "io.karatelabs.http.ApacheHttpClient".equals(clientClass)
@@ -101,6 +101,11 @@ final class RunnerFormalObservationAdapter implements RunObservation.Adapter, io
       receipt.put("scenarioId", scenarioId); receipt.put("stepLine", stepLine); receipt.put("causeTypes", List.copyOf(causeTypes));
       receipt.put("sequence", List.copyOf(sequence)); receipt.put("businessObserved", false);
       return receipt;
+   }
+
+   /** Only the complete typed native shape actually supported by this bounded producer. */
+   static boolean connectionRefusedCause(List<String> types) {
+      return types.equals(List.of("java.lang.RuntimeException", "org.apache.hc.client5.http.HttpHostConnectException"));
    }
 
    private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");

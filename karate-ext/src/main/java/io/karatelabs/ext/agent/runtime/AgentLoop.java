@@ -55,6 +55,7 @@ public class AgentLoop {
    private final List<ExitCondition> exitConditions = new ArrayList<>();
    private final io.karatelabs.ext.agent.runtime.AgentLoop.LoopContext context = new io.karatelabs.ext.agent.runtime.AgentLoop.LoopContext();
    private volatile ExecutorService toolExecutorService;
+   private final boolean outputOnly;
    private volatile boolean toolUninterruptible;
    private int stuckRecoveryAttempts;
    private AgentOutcome pendingOutcome;
@@ -86,6 +87,7 @@ public class AgentLoop {
    private volatile CountDownLatch pauseLatch;
 
    private AgentLoop(io.karatelabs.ext.agent.runtime.AgentLoop.Builder var1) {
+      this.outputOnly = var1.outputOnly;
       this.llmClient = var1.llmClient;
       this.toolExecutor = (ToolExecutor)(var1.toolExecutor != null ? var1.toolExecutor : new JavaScriptExecutor());
       this.listener = var1.listener;
@@ -232,7 +234,7 @@ public class AgentLoop {
                   io.karatelabs.ext.agent.llm.LlmResponse var37;
                   try {
                      var37 = this.requestLlmWithRetry(var36, (List<io.karatelabs.ext.agent.llm.LlmMessage>)var34);
-                     if (var37.finishReason() == io.karatelabs.ext.agent.llm.LlmResponse.FinishReason.REFUSAL) {
+                     if (!this.outputOnly && var37.finishReason() == io.karatelabs.ext.agent.llm.LlmResponse.FinishReason.REFUSAL) {
                         this.state.addUsage(var37);
                         io.karatelabs.ext.agent.llm.LlmResponse refusal = var37;
                         this.dispatchEvent(() -> this.listener.onLlmResponse(var36, refusal));
@@ -254,6 +256,21 @@ public class AgentLoop {
                   this.dispatchEvent(() -> this.listener.onLlmResponse(var36, var7));
                   String var8 = var37.text();
                   if (this.isStopRequested()) {
+                     break;
+                  }
+
+                  if (this.outputOnly) {
+                     // Deliberately before extractCode, prose hooks, tool_request and evaluation.
+                     // An answer is data, including every fence and any malformed code within it.
+                     AgentOutcome limit = this.checkExitConditions();
+                     if (limit != null) this.applyOutcome(limit);
+                     else if (var37.finishReason() == io.karatelabs.ext.agent.llm.LlmResponse.FinishReason.REFUSAL
+                        || this.lastResponseTruncated || var8 == null || var8.isBlank()) {
+                        this.applyOutcome(AgentOutcome.failure("output-only response incomplete: " + var37.finishReason()));
+                     } else {
+                        this.state.addMessage(io.karatelabs.ext.agent.llm.LlmMessage.assistant(var8));
+                        this.applyOutcome(AgentOutcome.success(var8));
+                     }
                      break;
                   }
 
@@ -1611,6 +1628,7 @@ public class AgentLoop {
    }
 
    public static class Builder {
+      private boolean outputOnly;
       private io.karatelabs.ext.agent.llm.LlmClient llmClient;
       private ToolExecutor toolExecutor;
       private AgentRunListener listener = new AgentRunListener() {};
@@ -1626,6 +1644,11 @@ public class AgentLoop {
       private long toolTimeoutMillis = -1L;
       private String taskSuffix;
       private List<ConversationEntry> conversationHistory;
+
+      public Builder outputOnly(boolean value) {
+         this.outputOnly = value;
+         return this;
+      }
 
       public io.karatelabs.ext.agent.runtime.AgentLoop.Builder llmClient(io.karatelabs.ext.agent.llm.LlmClient var1) {
          this.llmClient = var1;

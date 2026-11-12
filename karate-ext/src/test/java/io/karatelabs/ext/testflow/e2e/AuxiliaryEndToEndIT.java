@@ -202,7 +202,7 @@ public class AuxiliaryEndToEndIT {
          assertEquals(3, report.prompt().runs().stream().map(PromptRunRecord::freshContextIdentity).distinct().count());
          assertEquals(3, report.prompt().runs().stream().map(PromptRunRecord::runId).distinct().count());
          for (var record : report.prompt().runs()) {
-            assertEquals(RecordedHarnessFixture.OUTPUT.strip(), record.rawOutput());
+            assertEquals(RecordedHarnessFixture.OUTPUT, record.rawOutput());
             assertEquals("P2", record.quickEvaluation().risk()); assertFalse(record.conversationHistoryReused());
             assertEquals(0, record.conversationHistoryEntries());
             assertTrue(Files.isRegularFile(flow.workspace().resolve("analyses/prompt-test/runs/" + record.runId() + ".json")));

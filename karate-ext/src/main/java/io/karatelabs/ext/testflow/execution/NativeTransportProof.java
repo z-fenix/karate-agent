@@ -117,7 +117,7 @@ public final class NativeTransportProof {
          && record.provider().equals(nativeReceipt.get("provider")));
       require("io.karatelabs.http.ApacheHttpClient".equals(nativeReceipt.get("httpClientClass")));
       var causes = ApprovedAuthoring.strings(nativeReceipt.get("causeTypes"));
-      require(causes.size() <= 8 && (causes.contains("org.apache.hc.client5.http.HttpHostConnectException") || causes.contains("java.net.ConnectException")));
+      require(RunnerFormalObservationAdapter.connectionRefusedCause(causes));
       var expectedSequence = List.of("HTTP_ENTER", "ERROR", "FEATURE_EXIT", "SUITE_EXIT");
       require(expectedSequence.equals(nativeReceipt.get("sequence")));
       var parsed = ProductionFormalRunner.parseRequests(source);

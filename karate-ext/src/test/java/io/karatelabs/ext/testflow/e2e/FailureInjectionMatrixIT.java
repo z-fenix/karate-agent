@@ -255,6 +255,11 @@ public class FailureInjectionMatrixIT {
       var reports = new ExecutionReportService();
       var report = reports.build(reports.load(flow.workspace(), null));
       assertFalse(report.integrityIssues().toString(), report.integrityIssues().stream().anyMatch(i -> i.startsWith("diagnosis.")));
+      assertFalse(report.integrityIssues().toString(), report.integrityIssues().contains("integrity.digest:runs/" + runId + "/testflow-run-evidence.json"));
+      assertFalse("readable native transport facts are not unreadable business evidence",
+         tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(report).contains("evidence.unreadable"));
+      if (phase.equals("formal")) assertTrue(report.integrityIssues().toString(),
+         report.integrityIssues().stream().anyMatch(i -> i.startsWith("integrity.batch.incomplete")));
       assertEquals(1, ((List<?>) FlowProbe.map(report.sections().get("9-failures-repairs")).get("transportDiagnostics")).size());
       int requests = flow.sut.requests().size();
       var before = AcceptanceSupport.inventory(flow.project.resolve("runs"));
@@ -279,7 +284,16 @@ public class FailureInjectionMatrixIT {
             var issues = new java.util.ArrayList<String>();
             assertTrue(NativeTransportProof.readHistory(flow.workspace(), issues).isEmpty());
             assertTrue(issues.toString(), issues.stream().anyMatch(i -> i.startsWith("diagnosis.transport.invalid:")));
+            assertTransportReportRefused(flow, runId);
          } finally { Files.write(originalReceipt, originalBytes); }
+         for (var changedPath : List.of(flow.workspace().resolve(manifest.scriptRef()),
+            flow.workspace().resolve("execution/formal/" + runId + ".json"))) {
+            byte[] saved = Files.readAllBytes(changedPath);
+            try {
+               Files.writeString(changedPath, new String(saved, java.nio.charset.StandardCharsets.UTF_8) + "\n ");
+               assertTransportReportRefused(flow, runId);
+            } finally { Files.write(changedPath, saved); }
+         }
       } else {
          rejectTransportReceiptVariants(flow, manifest, runId);
       }
@@ -287,9 +301,22 @@ public class FailureInjectionMatrixIT {
       try {
          Files.writeString(ledger, new String(original, java.nio.charset.StandardCharsets.UTF_8) + "\nChanged current requirement\n");
          assertTrue(NativeTransportProof.find(flow.workspace(), manifest, runId, phase).isEmpty());
+         if (phase.equals("formal")) assertThrows(io.karatelabs.ext.testflow.core.ApprovalRequiredException.class,
+            () -> reports.load(flow.workspace(), null));
       } finally { Files.write(ledger, original); }
       assertTrue(NativeTransportProof.find(flow.workspace(), manifest, runId, phase).isPresent());
       assertEquals(before, AcceptanceSupport.inventory(flow.project.resolve("runs")));
+   }
+
+   private static void assertTransportReportRefused(FlowProbe flow, String runId) throws Exception {
+      var reports = new ExecutionReportService();
+      var report = reports.build(reports.load(flow.workspace(), null));
+      assertEquals("INCOMPLETE", report.testVerdict());
+      assertEquals(0, report.failedCount());
+      assertTrue(report.bugs().isEmpty());
+      assertTrue(report.integrityIssues().toString(), report.integrityIssues().contains(
+         "integrity.digest:runs/" + runId + "/testflow-run-evidence.json"));
+      assertTrue(((List<?>) FlowProbe.map(report.sections().get("9-failures-repairs")).get("transportDiagnostics")).isEmpty());
    }
 
    /** Negative-only re-signing challenges semantic authentication, not merely stale digests. */
@@ -301,7 +328,7 @@ public class FailureInjectionMatrixIT {
       byte[] receiptBytes = Files.readAllBytes(mirror), ownerBytes = Files.readAllBytes(ownerPath);
       var store = new FlowStore(flow.workspace()); var owners = new java.util.LinkedHashMap<>(FlowProbe.map(store.load().data().get("nativeAuthoringRuns")));
       int requests = flow.sut.requests().size();
-      for (String variant : List.of("missing-receipt", "original-tamper", "no-cause", "no-attempt", "foreign-source", "foreign-run", "foreign-target", "foreign-case", "foreign-config", "foreign-approval", "foreign-flow", "foreign-selection", "foreign-purpose", "response", "generic-error", "foreign-client")) {
+      for (String variant : List.of("missing-receipt", "original-tamper", "no-cause", "no-attempt", "foreign-source", "foreign-run", "foreign-target", "foreign-case", "foreign-config", "foreign-approval", "foreign-flow", "foreign-selection", "foreign-purpose", "response", "generic-error", "timeout-chain", "base-connect", "contradictory-cause", "foreign-client")) {
          try {
             if (variant.equals("missing-receipt")) Files.delete(mirror);
             else if (variant.equals("original-tamper")) Files.writeString(nativePath, "{}");
@@ -321,6 +348,13 @@ public class FailureInjectionMatrixIT {
                   case "foreign-purpose" -> altered.put("purpose", "formal");
                   case "response" -> altered.put("sequence", List.of("HTTP_ENTER", "HTTP_EXIT", "ERROR", "FEATURE_EXIT", "SUITE_EXIT"));
                   case "generic-error" -> altered.put("causeTypes", List.of("java.lang.RuntimeException"));
+                  case "timeout-chain" -> {
+                     var timeout = new org.apache.hc.client5.http.ConnectTimeoutException("negative native fixture");
+                     timeout.initCause(new java.net.ConnectException("negative native fixture"));
+                     altered.put("causeTypes", List.of(RuntimeException.class.getName(), timeout.getClass().getName(), timeout.getCause().getClass().getName()));
+                  }
+                  case "base-connect" -> altered.put("causeTypes", List.of(RuntimeException.class.getName(), java.net.ConnectException.class.getName()));
+                  case "contradictory-cause" -> altered.put("causeTypes", List.of(RuntimeException.class.getName(), org.apache.hc.client5.http.HttpHostConnectException.class.getName(), java.net.SocketTimeoutException.class.getName()));
                   case "foreign-client" -> altered.put("httpClientClass", "caller.FakeClient");
                   default -> throw new AssertionError(variant);
                }

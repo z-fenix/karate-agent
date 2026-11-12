@@ -24,6 +24,7 @@ import org.slf4j.LoggerFactory;
 
 public final class AgentHarness {
    private static final Logger b = LoggerFactory.getLogger(AgentHarness.class);
+   private final boolean outputOnly;
    private final String c;
    private final List<AgentExtension> d;
    private final io.karatelabs.ext.agent.llm.LlmClient e;
@@ -46,6 +47,7 @@ public final class AgentHarness {
    private final io.karatelabs.ext.agent.events.AgentRunContext u;
 
    private AgentHarness(io.karatelabs.ext.agent.harness.AgentHarness.Builder var1) {
+      this.outputOnly = var1.outputOnly;
       this.c = var1.systemPrompt;
       this.d = List.copyOf(var1.extensions);
       this.e = var1.llmClient;
@@ -91,7 +93,7 @@ public final class AgentHarness {
             var2.subscribe(var6);
          }
 
-         io.karatelabs.ext.agent.runtime.AgentLoop.Builder var17 = io.karatelabs.ext.agent.runtime.AgentLoop.builder().llmClient((io.karatelabs.ext.agent.llm.LlmClient)var3).listener(new AgentEventReporter(var2)).maxIterations(this.h).historyWindow(this.i).conversationHistory(this.t);
+         io.karatelabs.ext.agent.runtime.AgentLoop.Builder var17 = io.karatelabs.ext.agent.runtime.AgentLoop.builder().llmClient((io.karatelabs.ext.agent.llm.LlmClient)var3).listener(new AgentEventReporter(var2)).maxIterations(this.h).outputOnly(this.outputOnly).historyWindow(this.i).conversationHistory(this.t);
          if (this.s != null) {
             var17.toolExecutor(new io.karatelabs.ext.agent.runtime.JavaScriptExecutor(this.s));
             var17.systemPrompt(
@@ -165,7 +167,7 @@ public final class AgentHarness {
    }
 
    private io.karatelabs.ext.agent.llm.LlmClient c() {
-      return a(this.g, this.f, System::getenv).stopSequences(List.of("\n```\n")).extraTokenHeadroom(24576).build();
+      return a(this.g, this.f, System::getenv).stopSequences(this.outputOnly ? List.of() : List.of("\n```\n")).extraTokenHeadroom(24576).build();
    }
 
    public static io.karatelabs.ext.agent.llm.LlmClient.Builder a(String var0, LlmProvider var1, Function<String, String> var2) {
@@ -213,6 +215,7 @@ public final class AgentHarness {
    }
 
    public static final class Builder {
+      private boolean outputOnly;
       private String systemPrompt;
       private final List<AgentExtension> extensions = new ArrayList<>();
       private io.karatelabs.ext.agent.llm.LlmClient llmClient;
@@ -232,6 +235,12 @@ public final class AgentHarness {
       private UnaryOperator<String> redactor;
       private final List<ConversationEntry> conversationHistory = new ArrayList<>();
       private io.karatelabs.ext.agent.events.AgentRunContext runContext;
+
+      /** Opt in to one inert whole-answer response, before any tool/code interpretation. */
+      public Builder outputOnly(boolean value) {
+         this.outputOnly = value;
+         return this;
+      }
 
       public io.karatelabs.ext.agent.harness.AgentHarness.Builder systemPrompt(String var1) {
          this.systemPrompt = var1;

@@ -78,6 +78,35 @@ public class RunnerTransportCaptureTest {
       assertEquals("unsupported", receipt(project, second.runId()).get("condition"));
    }
 
+   @Test public void typedTimeoutBaseConnectAndContradictoryCauseChainsCannotBecomeRefusal() throws Exception {
+      var timeout = new org.apache.hc.client5.http.ConnectTimeoutException("negative fixture");
+      timeout.initCause(new java.net.ConnectException("negative fixture"));
+      var contradictory = new org.apache.hc.client5.http.HttpHostConnectException("negative fixture");
+      contradictory.initCause(new java.net.SocketTimeoutException("negative fixture"));
+      var deep = new org.apache.hc.client5.http.HttpHostConnectException("negative fixture");
+      Throwable tail = new java.net.SocketTimeoutException("negative fixture");
+      for (int i = 0; i < 10; i++) tail = new RuntimeException(tail);
+      deep.initCause(tail);
+      for (Throwable nativeCause : List.of(timeout, new java.net.ConnectException("negative fixture"), contradictory, deep)) {
+         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+         server.start(); String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/one"; server.stop(0);
+         Path project = temp.newFolder().toPath(); Path file = project.resolve("one.feature");
+         byte[] source = ("Feature: one\n@scenario=one @assertion=A1\nScenario: one\n* url '" + url + "'\n* method get\n* status 200\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+         Files.write(file, source); String digest = Sha256.a(source);
+         var capture = new RunnerFormalObservationAdapter(project, digest, "a".repeat(64), "local", "rest", List.of("127.0.0.1"), List.of("http"), url, "authoring", "authoring");
+         var nativeRunner = new io.karatelabs.ext.max.jsapi.Runner(project).withRunListener(event -> {
+            // Negative-only native event fixture, not positive authority or a real timeout probe.
+            if (event instanceof io.karatelabs.core.ErrorRunEvent error)
+               return capture.onEvent(io.karatelabs.core.ErrorRunEvent.of(new RuntimeException(nativeCause), error.scenarioRuntime()));
+            return capture.onEvent(event);
+         });
+         var result = (Map<?, ?>) ((io.karatelabs.js.JavaInvokable) nativeRunner.jsGet("suite")).invoke(file.toString(), Map.of());
+         var request = SuiteRequest.builder().paths(file.toString()).caseId("ONE").sourceDigest(digest).origin("authoring").mode("authoring").build();
+         var receipt = capture.transportReceipt(request, String.valueOf(result.get("runId")), source);
+         assertEquals(nativeCause.getClass().getName() + receipt, "unsupported", receipt.get("condition"));
+      }
+   }
+
    private RunRecord execute(Path project, String url, String before, String after) throws Exception {
       String source = "Feature: native transport\n@scenario=one @assertion=A1\nScenario: one\n" + before + "* url '" + url + "'\n* method get\n" + after;
       Path file = project.resolve("one.feature"); Files.writeString(file, source);
