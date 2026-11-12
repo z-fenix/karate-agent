@@ -9,13 +9,27 @@ import static org.junit.Assert.*;
 public class ControlledEvaluationEntryTest {
    @Rule public TemporaryFolder temp = new TemporaryFolder();
 
+   @Test public void contractV9AuthenticatesBeforeConfigAndRetiresPopulatedTokenV8InMemory() throws Exception {
+      var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "INVALID MUST NOT LOAD");
+      String auth = "deepseek-flash-276-contract-v9-2026-11-13";
+      assertEquals("PREDECESSOR_REJECTED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, "contract-v9-run", "fixture.env").get("reason"));
+      for (String phase : new String[]{"contract-v9-full", "token-v8-run", "full"})
+         assertEquals("CONTRACT_V9_ONLY_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, phase, "fixture.env").get("reason"));
+      var old = root.resolve(SkillBehaviorEvaluationIT.COHORT).resolveSibling("live-cohort-deepseek-flash-2026-11-13-token-v8");
+      Files.createDirectories(old); Files.writeString(old.resolve("journal.jsonl"), "must not inspect");
+      var before = ControlledEvaluationFormatTest.snapshot(old);
+      assertEquals("CONTRACT_V9_REQUIRED_V8_RETIRED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, SkillBehaviorEvaluationIT.TOKEN_AUTHORIZATION, "token-v8-run", "fixture.env").get("reason"));
+      ControlledEvaluationFormatTest.assertSnapshot(before, old); assertFalse(Files.exists(old.resolve("cohort.lock")));
+      assertEquals("UNKNOWN", SkillBehaviorEvaluationIT.requestedEvaluation(root, false, "", "contract-v9-summary", "fixture.env").get("attemptsReserved"));
+   }
+
    @Test public void tokenV8AuthenticatesBeforeConfigAndRetiresCurrentV7InMemory() throws Exception {
       var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "INVALID MUST NOT LOAD");
       String auth = "deepseek-flash-276-token-v8-2026-11-13";
-      assertEquals("PREDECESSOR_REJECTED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, "token-v8-run", "fixture.env").get("reason"));
+      assertEquals("CONTRACT_V9_REQUIRED_V8_RETIRED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, "token-v8-run", "fixture.env").get("reason"));
       for (String phase : new String[]{"token-v8-full", "current-v7-run", "full"})
-         assertEquals("TOKEN_V8_ONLY_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, phase, "fixture.env").get("reason"));
-      assertEquals("TOKEN_V8_ONLY_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, false, auth, "token-v8-run", "fixture.env").get("reason"));
+         assertEquals("CONTRACT_V9_REQUIRED_V8_RETIRED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, phase, "fixture.env").get("reason"));
+      assertEquals("CONTRACT_V9_REQUIRED_V8_RETIRED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, false, auth, "token-v8-run", "fixture.env").get("reason"));
       assertEquals("UNKNOWN", SkillBehaviorEvaluationIT.requestedEvaluation(root, false, "", "token-v8-summary", "fixture.env").get("attemptsReserved"));
       var old = root.resolve(SkillBehaviorEvaluationIT.COHORT).resolveSibling("live-cohort-deepseek-flash-2026-11-13-current-v7"); Files.createDirectories(old); Files.writeString(old.resolve("journal.jsonl"), "must not open");
       var before = ControlledEvaluationFormatTest.snapshot(old);

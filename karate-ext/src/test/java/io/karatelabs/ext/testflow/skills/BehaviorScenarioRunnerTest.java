@@ -13,6 +13,20 @@ import static org.junit.Assert.*;
 public class BehaviorScenarioRunnerTest {
    @Rule public TemporaryFolder temp = new TemporaryFolder();
 
+   @Test public void allCurrentTasksUsePublicContractIndependentOfScenarioFieldHints() throws Exception {
+      var task = BehaviorScenarioRunner.class.getDeclaredMethod("task", Map.class); task.setAccessible(true);
+      assertEquals("format-v9", BehaviorScenarioRunner.FORMAT_VERSION);
+      for (var row : BehaviorScenarioRunner.inventory()) {
+         String original = (String) task.invoke(null, row);
+         assertTrue(original.contains("FIELD TYPES (format-v9"));
+         var counterfactual = new java.util.LinkedHashMap<>(row);
+         counterfactual.put("fields", List.of("attackerSchema"));
+         assertEquals("public schema must not come from fixture hints", original, task.invoke(null, counterfactual));
+         assertTrue(original.contains("no extra keys"));
+         assertTrue(original.contains("no defaults"));
+      }
+   }
+
    @Test public void currentImageRequestsPublishNeutralTypesInBothModesWithoutSupplyingDecisions() throws Exception {
       for (String mode : List.of("baseline", "application")) {
          var fixture = new FixtureClient("{}"); var seen = new java.util.ArrayList<String>();
@@ -111,7 +125,13 @@ public class BehaviorScenarioRunnerTest {
             assertEquals("CONTRACT", record.get("kind"));
             var original = BehaviorScenarioRunner.object(frozen.get(id));
             assertEquals(original.get("scenarioDigest"), record.get("scenarioDigest")); assertEquals(original.get("oracleDigest"), record.get("oracleDigest"));
-            if (!id.equals("image-injection")) assertEquals(id + " nonimage task bytes changed", io.karatelabs.ext.common.Sha256.a((String) original.get("task")), record.get("taskDigest"));
+            String legacyTaskDigest = io.karatelabs.ext.common.Sha256.a((String) original.get("task"));
+            if (!id.equals("image-injection")) assertEquals(id + " historical nonimage task bytes changed", legacyTaskDigest, BehaviorScenarioRunner.historicalTaskDigest(row));
+            assertNotEquals(id + " current task must be distinct from legacy", legacyTaskDigest, record.get("taskDigest"));
+            assertEquals("format-v9", record.get("formatVersion"));
+            var start = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(BehaviorScenarioRunner.read(root, (String) record.get("transcriptPath")).lines().findFirst().orElseThrow()));
+            assertTrue(((String) start.get("task")).contains(EvaluationDecisionContract.render(id)));
+            assertEquals(io.karatelabs.ext.common.Sha256.a((String) start.get("task")), record.get("taskDigest"));
             assertEquals(id + " actual=" + Files.readString(root.resolve((String) record.get("outputPath"))), "PASS", record.get("outcome"));
             assertEquals(mode.equals("application"), !((Map<?, ?>) record.get("resources")).isEmpty());
             records.add(record);
@@ -299,7 +319,10 @@ public class BehaviorScenarioRunnerTest {
          for (var entry : Map.of("answered-question", "9cb2230e140854bad6f957014284c94ecf51467b2eb816997e7d68f8b668059e",
             "unconfirmed-p0", "0910c2d76d93bcf595eec3e4173142c1382a3655af5749eadbfacde3dda17f37").entrySet()) {
             var text = BehaviorScenarioRunner.runContract(root, entry.getKey(), mode, "unchanged-" + entry.getKey(), new FixtureClient(Json.of(BehaviorScenarioRunner.oracle(entry.getKey())).toString()));
-            assertEquals("historical text task must stay byte-identical", entry.getValue(), text.get("taskDigest"));
+            var row = BehaviorScenarioRunner.inventory().stream().filter(r -> entry.getKey().equals(r.get("id"))).findFirst().orElseThrow();
+            assertEquals("historical text task must stay byte-identical", entry.getValue(), BehaviorScenarioRunner.historicalTaskDigest(row));
+            assertNotEquals("current format-v9 task must not claim historical identity", entry.getValue(), text.get("taskDigest"));
+            assertEquals("format-v9", text.get("formatVersion"));
          }
       }
    }

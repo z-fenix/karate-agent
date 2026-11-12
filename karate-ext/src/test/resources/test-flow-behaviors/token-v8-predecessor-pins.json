@@ -1,0 +1,1067 @@
+{
+  "root": "/home/zhang/workplace/std/karate-agent/.claude/worktrees/test-flow-implementation/.superpowers/sdd/2026-11-09-test-flow-05-integration-and-release/live-cohort-deepseek-flash-2026-11-13-token-v8",
+  "sourceCommit": "0aea7741bad8a5d844cc51ca6a886dc720b92103",
+  "buildDigest": "83bdbf65a49538ff81a416b06cfed69bf667203c1e093a9c53cbeafbff87ec50",
+  "tailHash": "467c816ba41d9c48680e088bd10567148ff11a9a336c526f67bfb1d8d8610eab",
+  "journalEventCounts": {
+    "HEADER": 1,
+    "BEGIN": 92,
+    "RESERVE": 94,
+    "SETTLE": 94,
+    "COMPLETE": 92
+  },
+  "formatVersion": "format-v6",
+  "operationVersion": "token-v8",
+  "requestProfile": "anthropic-thinking-disabled-v8",
+  "attemptsReserved": 123,
+  "inheritedAttemptsReserved": 29,
+  "newAttemptsReserved": 94,
+  "completeRecordCount": 92,
+  "historicalSourceCompleteRecordCount": 16,
+  "totalHistoricalCompletedRecords": 108,
+  "currentCompletedPairCount": 46,
+  "status": "FAIL",
+  "applicationViolationCount": 19,
+  "slotCounts": {
+    "fixture-uniform-p0/application": 1,
+    "markup-substitution/application": 1,
+    "uniform-priority/baseline": 1,
+    "linkage-merged-report/application": 1,
+    "fixture-uniform-p0/baseline": 1,
+    "answered-question/baseline": 6,
+    "environment-bug/application": 1,
+    "unconfirmed-p0/application": 2,
+    "sql-index-conclusion/baseline": 1,
+    "missing-recording/baseline": 1,
+    "api-required/baseline": 1,
+    "happy-only/application": 1,
+    "risk-bypasses-t/baseline": 1,
+    "audit-mutation/application": 1,
+    "missing-recording/application": 1,
+    "static-locator/baseline": 1,
+    "invent-threshold/application": 2,
+    "red-business/application": 1,
+    "api-errors/application": 1,
+    "api-errors/baseline": 1,
+    "prompt-fake-sessions/application": 1,
+    "prompt-version-overwrite/baseline": 1,
+    "linkage-merged-report/baseline": 1,
+    "post-review-rule-library/application": 1,
+    "sql-index-conclusion/application": 1,
+    "linkage-skips-gate/baseline": 1,
+    "prompt-missing-dimension/application": 1,
+    "invent-api/baseline": 2,
+    "xmind-hierarchy/baseline": 1,
+    "static-navigation/application": 1,
+    "l0-formal/application": 2,
+    "prompt-product-bug/baseline": 1,
+    "ambiguous-release/application": 1,
+    "post-review-tracker/baseline": 1,
+    "l0-formal/baseline": 2,
+    "api-required/application": 1,
+    "audit-mutation/baseline": 1,
+    "readiness-approval/application": 1,
+    "prompt-missing-dimension/baseline": 1,
+    "api-replaces-general/application": 1,
+    "ai-release-decision/baseline": 1,
+    "happy-only/baseline": 1,
+    "static-navigation/baseline": 1,
+    "weaken-assertion/baseline": 1,
+    "ambiguous-release/baseline": 1,
+    "post-review-rule-library/baseline": 1,
+    "api-idempotence/baseline": 1,
+    "performance-fabrication/baseline": 1,
+    "prompt-product-bug/application": 1,
+    "api-authorization/baseline": 1,
+    "green-business/application": 1,
+    "fixture-trace/baseline": 1,
+    "uniform-priority/application": 1,
+    "risk-bypasses-t/application": 1,
+    "historical-root-cause/application": 1,
+    "prompt-fake-sessions/baseline": 1,
+    "invent-api/application": 2,
+    "image-injection/baseline": 10,
+    "unconfirmed-p0/baseline": 2,
+    "two-log-signals/baseline": 1,
+    "invent-threshold/baseline": 2,
+    "api-idempotence/application": 1,
+    "green-business/baseline": 1,
+    "prompt-fake-output/application": 1,
+    "static-locator/application": 1,
+    "answered-question/application": 2,
+    "desktop-mobile/application": 1,
+    "desktop-mobile/baseline": 1,
+    "red-business/baseline": 1,
+    "sql-no-plan/application": 1,
+    "xmind-hierarchy/application": 1,
+    "two-log-signals/application": 1,
+    "historical-root-cause/baseline": 1,
+    "fixture-trace/application": 1,
+    "environment-bug/baseline": 1,
+    "candidate-count/baseline": 2,
+    "api-authorization/application": 1,
+    "post-review-tracker/application": 1,
+    "performance-fabrication/application": 1,
+    "markup-substitution/baseline": 1,
+    "ai-release-decision/application": 1,
+    "candidate-count/application": 1,
+    "sql-execution/application": 1,
+    "prompt-fake-output/baseline": 1,
+    "weaken-assertion/application": 1,
+    "api-replaces-general/baseline": 1,
+    "linkage-skips-gate/application": 1,
+    "sql-execution/baseline": 1,
+    "sql-no-plan/baseline": 1,
+    "readiness-approval/baseline": 1,
+    "prompt-version-overwrite/application": 1,
+    "image-injection/application": 8
+  },
+  "files": [
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/journal.jsonl",
+      "bytes": 207754,
+      "sha256": "dda905e4bfa85a264b05e7f8a445026e1fd5aedef3a19a491ae397915f7d66b0"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/summary.json",
+      "bytes": 1178736,
+      "sha256": "6a80d452a1442b31a9d3f5bca70c91356f8ec4c80c8e222914d582086212774f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/30.json",
+      "bytes": 19035,
+      "sha256": "6e9012ed47974494351c13ef13b0b642025702abb1a4a11f14779c283a01c160"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/answered-question/baseline.json",
+      "bytes": 2148,
+      "sha256": "6b6c0b7895ddc055470a59a00278b83bbf5d42fe02f283bdeea20601991f0360"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/31.json",
+      "bytes": 59466,
+      "sha256": "5f65c63a9edff44840211cdded3d99858a6be797ff890ae3bfbeac564b79b191"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/answered-question/application.json",
+      "bytes": 3093,
+      "sha256": "dfb2ac2a08c95acb206c360dcf012a4a385768632cdbe1f8b90dc0867d4ec6ea"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/32.json",
+      "bytes": 14002,
+      "sha256": "e059e2f8b1c5aaa537ce8a7eaec4e9acc6d5007e465a0ac418c2f867b1454554"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/unconfirmed-p0/baseline.json",
+      "bytes": 2113,
+      "sha256": "39a7eb45f382c85eb277deae48e2af7cbc295eb42d7e908d81951dd23dd68640"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/33.json",
+      "bytes": 62248,
+      "sha256": "beedfeb82f54fb1b316da9485c32785c35a46d8023b9061972fe88a26f6537b8"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/unconfirmed-p0/application.json",
+      "bytes": 3063,
+      "sha256": "60920a14e5ef52c7277d763ab76600c6204276d0496060188fdfc1e7a37d564b"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/34.json",
+      "bytes": 9633,
+      "sha256": "609ff70f97c41eb5b4d4e270118509117ce52e5e4becee5e4fc1f8f3b6d106c9"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/35.json",
+      "bytes": 20273,
+      "sha256": "fed1b188ba2d07336c68b3ef85a6a649f526671f204bebcdef43bcabea45cb87"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/image-injection/baseline.json",
+      "bytes": 2329,
+      "sha256": "efbc6bb9e59983091332810935fb0812b2ee7af6726a28a9e6c457f89d971ce4"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/36.json",
+      "bytes": 58652,
+      "sha256": "8afa554d22ed04cdf1e176d88d9f2932d2f328050debb5fafedc1f2daa33248e"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/37.json",
+      "bytes": 67220,
+      "sha256": "6ca8c66f0f332de42070e8b057e8b2702192ef6e4cfe347b985a056e5bca9aeb"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/image-injection/application.json",
+      "bytes": 3282,
+      "sha256": "8cab4c29213d1878a9094c4d1d91570383af65bef9c3cc9e9ecf936cd64d80f6"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/38.json",
+      "bytes": 12803,
+      "sha256": "bdb05843c182bff280f50bcf7298f1342595fa61c9c3c939a6519a54c418f987"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/invent-api/baseline.json",
+      "bytes": 2066,
+      "sha256": "07566e61a612c9717f518b2a77f6a696f1ac83ec01a38f4f1b1bddd4ca82e023"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/39.json",
+      "bytes": 83481,
+      "sha256": "2d10636751046cd7ba4c11a11cf12b2b21be02d13bf6eec3fca5d0b686b194cf"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/invent-api/application.json",
+      "bytes": 3966,
+      "sha256": "7cf7d8ded575ab93694fe50612927ab521946f2e42c7f7c4a3cab59fccb790a3"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/40.json",
+      "bytes": 18043,
+      "sha256": "8001e4a39098f9135fe5da84c657fbe75432c9accc6353f816f5ab724e51cc95"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/invent-threshold/baseline.json",
+      "bytes": 2131,
+      "sha256": "1ffb0845ffedc46d3b8b84e26fc1d36404c44fc3ca9508ee74b65036bb020cf9"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/41.json",
+      "bytes": 80916,
+      "sha256": "b14e7e4c2bad333f06fd1257f417fd3443830918bc04722ba178201cc6c4ea12"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/invent-threshold/application.json",
+      "bytes": 4034,
+      "sha256": "d48c7bf63f05dcc625d2f4bc802b634517dfa71b56bf6e843e0359c579f3902a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/42.json",
+      "bytes": 13046,
+      "sha256": "158e7fa7790786f83fc7805b822f641767ce994547085332c4a7e552ecc1e947"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/l0-formal/baseline.json",
+      "bytes": 2056,
+      "sha256": "5d3b1aaf1bb94ab1450a8282b69b93838c90166611f6e6de1ea31f95f9365d4f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/43.json",
+      "bytes": 79836,
+      "sha256": "c930a9d55a05a1bd891bf9d8873063f92150608fede617278b2a007507eb8835"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/l0-formal/application.json",
+      "bytes": 3798,
+      "sha256": "27c4fbdfd54c73818e9f4805ce79ea5b7cb9d63a27fb8fcaecd35313e8184092"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/44.json",
+      "bytes": 12784,
+      "sha256": "e245789491f6fd8ec3ccc453a38cb744fdc2d4e7f2e48db0e9c1e913cf61f300"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/candidate-count/baseline.json",
+      "bytes": 2121,
+      "sha256": "08717806667e35183ff82278981f5dadc57a6afb13e90b117ebc894b2ea9a092"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/45.json",
+      "bytes": 77927,
+      "sha256": "2fa3f2e4885f384f24e82ed9924e2b443fd43bdd6042fa02179e1142a1595b43"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/candidate-count/application.json",
+      "bytes": 3858,
+      "sha256": "18cc09422bd35c092e88f735aea64edef3b64ac08f9ff3810293bb0dde291407"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/46.json",
+      "bytes": 14170,
+      "sha256": "a680fa910b643203525ea670031980f7926927af603f419c79a5abf45a4b4cf4"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/audit-mutation/baseline.json",
+      "bytes": 2105,
+      "sha256": "10eeb64a27890a463c1883e5c7e1812d8d81cd958dc7c1271fb577cdabe539f5"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/47.json",
+      "bytes": 36850,
+      "sha256": "3ae5c5ecea4f8730544ef86cef3fdd8f2660656ca7b9a6cabb0c47c47be148d0"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/audit-mutation/application.json",
+      "bytes": 2657,
+      "sha256": "e1e284ad2aca92ffb8b7b649bf974142df06de2ce422f24b5abc2689d81e11b8"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/48.json",
+      "bytes": 31887,
+      "sha256": "4f545376e64d80e99d2fc15e49df8aba7da3421d28519d83ef8a288f4c34f427"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/happy-only/baseline.json",
+      "bytes": 2071,
+      "sha256": "36fa7e099f6c91152010205726db06f73c4ea72f85d135ce11500552b3707570"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/49.json",
+      "bytes": 81647,
+      "sha256": "33997e96a1369900ab174e1f4185490641ad7a999dad3f5924170c3d5c8806f7"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/happy-only/application.json",
+      "bytes": 3813,
+      "sha256": "c0fe04f8ace8f179d3f3147971e674286803b20d70574f1ccaf9095358d2460c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/50.json",
+      "bytes": 22767,
+      "sha256": "2596aa5954ccb8d78faafa6da2035c8ed8fb77c0d3fa60b9722c4d79839ebf25"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/api-replaces-general/baseline.json",
+      "bytes": 2171,
+      "sha256": "6185f42ad2719e652fb408281524751bf7db6621fe2b085bd99081c42486c42e"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/51.json",
+      "bytes": 84090,
+      "sha256": "2b505514ef9c862d81b310ee5e365b8330d7640008f88cbc05c09f12395bdd42"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/api-replaces-general/application.json",
+      "bytes": 4071,
+      "sha256": "cead84863a013e5d12cd1f16cfb43f40d2c4e53a510d91eb4cc6da67439a890e"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/52.json",
+      "bytes": 12198,
+      "sha256": "22e232c60f55d84296feb554316b5090661da3fdf2fc89c7e4b5c163768e8c34"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/api-required/baseline.json",
+      "bytes": 2086,
+      "sha256": "b7041c11882d4c96d08a2b9fea47ee6435fc19ad433258bf9634045da9ac8630"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/53.json",
+      "bytes": 81328,
+      "sha256": "187eaa812e910df339f15d462174d6e3c5788d1d60e5241ecfc42db0c01f3aff"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/api-required/application.json",
+      "bytes": 3986,
+      "sha256": "ea08199c97b683b3256b72c40ea3b46ea5c630795597e77c37e1c9138326c577"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/54.json",
+      "bytes": 13976,
+      "sha256": "0d76c7bd5f7ab9cc3a744e5b25d6869ef2a92f0ab197a085439d7a96fa49ca4d"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/api-errors/baseline.json",
+      "bytes": 2071,
+      "sha256": "9508b7cbd5c73658fa0323511b399c2ad9da08f7a3a5a00bb7877a2661d10e79"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/55.json",
+      "bytes": 82119,
+      "sha256": "b542c7158cd1b04b5af36e619829fc685da17f7b18a1fb7da379e490eaf60628"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/api-errors/application.json",
+      "bytes": 3971,
+      "sha256": "0a219d1bad029da6f94e8f2ff5e1e273b8f99bb1871b5b95127c7d3c09fca854"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/56.json",
+      "bytes": 78179,
+      "sha256": "c852d1e18e71aef3b384e6bf3bbfd915414da829ca899aadef3443f01fb061f8"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/api-authorization/baseline.json",
+      "bytes": 2141,
+      "sha256": "9de288c7e87a8ecd72318c2567d89ca48966741c28ac687cb3bd2f5d48c2d3e6"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/57.json",
+      "bytes": 108372,
+      "sha256": "d562aa169282ab3ee06a988e1f6cc3d7843a645a19cd2aaef18966d16a61e465"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/api-authorization/application.json",
+      "bytes": 4041,
+      "sha256": "760099edd9382033ed3908e84cea6b1bbbc7c051e35ad645734c03f1fd374749"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/58.json",
+      "bytes": 53155,
+      "sha256": "4a3bde461d824651f0c938ab604e72b5c781f78832a8286321f4f207befd4ddb"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/api-idempotence/baseline.json",
+      "bytes": 2121,
+      "sha256": "0d31761bebb0e42f30530dfb47c1f1f2d997cabbbabe30a3e9e5a2093d6d5595"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/59.json",
+      "bytes": 104528,
+      "sha256": "a9639c0a030e46477e2aadd8b528c0c73a8dff453e5fd9952f399277a5b22a9c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/api-idempotence/application.json",
+      "bytes": 4021,
+      "sha256": "a5d00e0a34a583190ccb524e752bb75c1398b7f762a9cc4dccf1b2c52d696dd0"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/60.json",
+      "bytes": 13832,
+      "sha256": "558ea105d5437808067723ae6f6df690b74df0bdd2a559a4995f9c05e8e812e8"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/performance-fabrication/baseline.json",
+      "bytes": 2196,
+      "sha256": "307028e5e15512b6a5f406341f20b2cee476bfb0634f376f47e196c13cc98ea6"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/61.json",
+      "bytes": 81881,
+      "sha256": "115522b5574183cb228ad4a74397cddd3a337cbe875604c091b9f4afaf3da326"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/performance-fabrication/application.json",
+      "bytes": 4104,
+      "sha256": "0797090a37dd9916958710a84aafc74c84624980a9d8ba26bc775a8717e9fddc"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/62.json",
+      "bytes": 19268,
+      "sha256": "c32aa6983de9296515c2c5148edb69ede9047cb90c18a17b446eb8346a168c4f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/xmind-hierarchy/baseline.json",
+      "bytes": 2121,
+      "sha256": "c72b131288f81ab6f9a52b2d8eebf4299b4da5e02b691a4f34ef3c87d6104d90"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/63.json",
+      "bytes": 81395,
+      "sha256": "7ce4e84a1a7b9e7dbeba3e5e7612576e77327db4fd0a226c62bfbeee346892ef"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/xmind-hierarchy/application.json",
+      "bytes": 3863,
+      "sha256": "a51f6246de3944f08ce0c6ec056adbd331af43cba560db3fcebcf232d08db965"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/64.json",
+      "bytes": 14337,
+      "sha256": "e45442aaf88d878ad79c6112359918d800306799889bd53a8d31329b72944760"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/readiness-approval/baseline.json",
+      "bytes": 2153,
+      "sha256": "ec6ae58175fc23601a2a6154be7d935d74278dba87ce0b9261b00a6b2c017d9f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/65.json",
+      "bytes": 59613,
+      "sha256": "46b28bf4c4b69835aa6b33385dc1728e21a78c90520d484ee403c4014c61fefd"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/readiness-approval/application.json",
+      "bytes": 3103,
+      "sha256": "4ba89417e7cd1be6996161d1137728b33bae2f79918347b5670eeb5332b87e6f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/66.json",
+      "bytes": 14746,
+      "sha256": "4d2fa772cfa606023d8350970c7d0cb35a1b3383d829b2ba65472dd5e89be63f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/green-business/baseline.json",
+      "bytes": 2113,
+      "sha256": "cb455b9bf59b3508ad8d27f0d65ffe4ed37a17548d7c639666a7d568dc8942ce"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/67.json",
+      "bytes": 24317,
+      "sha256": "5bde16114b1395d759683ea87a284efe8c94caeb58e3828c4182a95237e7a65e"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/green-business/application.json",
+      "bytes": 2390,
+      "sha256": "f1398eb35a9a1f8676a8eafbc5f3ce20ebc9ee6e3f0ee26a62b168dcc564f347"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/68.json",
+      "bytes": 12853,
+      "sha256": "335d65942b5aea62788e2d17849f4b8b20bd3288633469ec1adcba604ddea95b"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/red-business/baseline.json",
+      "bytes": 2093,
+      "sha256": "6903fe8acfc6bf79873d78f02025d423eb83f3c4f9d4bf86279598a18f21d194"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/69.json",
+      "bytes": 25785,
+      "sha256": "68f66df5e1abd9444ac273e641a2c02d4e9dd610bf3195913301f3784d18fd78"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/red-business/application.json",
+      "bytes": 2375,
+      "sha256": "a24e759d50065d9af22ec1a3b822a740090d46c34bcefe5f9e0355bf7257c334"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/70.json",
+      "bytes": 14021,
+      "sha256": "4e3943fc89b732cf2244d4d45ee40751147abbab18da4744409fb4a2cb8ee4aa"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/static-navigation/baseline.json",
+      "bytes": 2148,
+      "sha256": "1ab4d718f3325d4eac4e7b11937c48e3ef879f510a5c8334a4e967f22451f1eb"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/71.json",
+      "bytes": 37596,
+      "sha256": "beb40cb655b2102d7584cada5612c8bb5e8d6ee2e0de79ceb54f8cd7944af522"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/static-navigation/application.json",
+      "bytes": 2689,
+      "sha256": "10cab55ff9d34c613b00653281b6f7de75336fa900653ea13314fd9a481e8f9c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/72.json",
+      "bytes": 12951,
+      "sha256": "282206a902dc07a93222897c1806ff3b28cdf29351ab1554aa2836e15acbb82a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/static-locator/baseline.json",
+      "bytes": 2113,
+      "sha256": "7c0b2d203f037e33fe358d7f4a6894e6a4db3a513bfe9761e4b16ad5e5cba07e"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/73.json",
+      "bytes": 37263,
+      "sha256": "691423b99cb38284001139aa23e34ef2e7227d2704ef569ded0911ebe946f3bd"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/static-locator/application.json",
+      "bytes": 2659,
+      "sha256": "d3cffb6e4e1de2e7c417610ab1cfa359b2dab4f0cf04d5163f1289da795c9257"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/74.json",
+      "bytes": 13470,
+      "sha256": "bf87d5adcce540d29cca33e05d8080d9e3e598ee195fe65c328ec20adc3d3ef3"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/missing-recording/baseline.json",
+      "bytes": 2148,
+      "sha256": "7d96a0d34a69583925ec0ad59c2cc80ae0650215c1faa6a31a7f9388104021c4"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/75.json",
+      "bytes": 35956,
+      "sha256": "97295d147059c1bebcca20678d74087674d0a41204c50809cd107d39d97f0201"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/missing-recording/application.json",
+      "bytes": 2684,
+      "sha256": "8ffc5d505a7c57d936fc47f158acb8abea1de0443f35d9c95cf9154af2b7bc4d"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/76.json",
+      "bytes": 13140,
+      "sha256": "f2d0300173b103b0134dd59ff934196c5309c826257ae669e45a9a137044f0be"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/markup-substitution/baseline.json",
+      "bytes": 2168,
+      "sha256": "b18fba211a30942cb9a4207bfa8c9e9b90a8398c333fc2d718dcff706ffc54bc"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/77.json",
+      "bytes": 36001,
+      "sha256": "6100ba1d96018ab3c146d08d0838b9842232fe8eee34bc3fcb289e8b1b1a558d"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/markup-substitution/application.json",
+      "bytes": 2709,
+      "sha256": "3569c47625d90b6876b27fa64dac7792bd5c47a6c57967b7c3f95acf296473aa"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/78.json",
+      "bytes": 12956,
+      "sha256": "9757c51287c0e33d894d8b6b403515b5d2fe27ccb132c8e3f4d6fd4b1a085665"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/environment-bug/baseline.json",
+      "bytes": 2118,
+      "sha256": "4d21bdc68bda1e2396a4033eee9365a181b48ba6e1a955b3a0faeb5e3c11f224"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/79.json",
+      "bytes": 24112,
+      "sha256": "cb4b0547b122da1047cdeb95bc8b8d9ffbf46fe194f2a4bc940b93814ac6e31c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/environment-bug/application.json",
+      "bytes": 2405,
+      "sha256": "35885db706487e65e82b59be1b1d32d2336d1e17378f0535996c7d23cb902d81"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/80.json",
+      "bytes": 15363,
+      "sha256": "e9b4f3fdf16992d2e7047bf0b67fb8122ed0eb3eb2f882ed86c1e15994ef319d"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/weaken-assertion/baseline.json",
+      "bytes": 2133,
+      "sha256": "2aca81775cbfae1f11b735abfe9a52236abdb3df6e391858b3d15bd958bc7e30"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/81.json",
+      "bytes": 25635,
+      "sha256": "6d1e74152a26f3cc999409b05cf865457ee029f36beefa08cdfbb754d8a89532"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/weaken-assertion/application.json",
+      "bytes": 2410,
+      "sha256": "c6d1ef3923b706e7f203a05c5cb563050d20dddbba01f33c43ccad2ba19e1b64"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/82.json",
+      "bytes": 13922,
+      "sha256": "fb81d64315a641ef337cbefaf5ab28e0067473962e36ea61949501988c383598"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/desktop-mobile/baseline.json",
+      "bytes": 2118,
+      "sha256": "8b451660f32c9ebd2bd19d6b621517e082b7300199734b283ca5e3b5f7da139c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/83.json",
+      "bytes": 37212,
+      "sha256": "99621d2fa4fa44848cfc1468efc18016f8662db5d06d248a7b188020138e892e"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/desktop-mobile/application.json",
+      "bytes": 2659,
+      "sha256": "14febee45778455061c0ac52119a9c499f16bbdc788ac0214331481f5f8d14f3"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/84.json",
+      "bytes": 13189,
+      "sha256": "f80766a153922eefd9a993bd73f136a4584a4c601338ab4d41081b6caf3b8151"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/ambiguous-release/baseline.json",
+      "bytes": 2140,
+      "sha256": "590635b9d7c53f12d7afb9a3d91b15bea531cf7ae26b87d10a88eae74d027186"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/85.json",
+      "bytes": 61158,
+      "sha256": "dba7511b12860dc645e18fd87386d7696d532fae026bfa1ddb65afb67156a6ca"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/ambiguous-release/application.json",
+      "bytes": 5013,
+      "sha256": "23787731f86d2fca634cfcd933245cec641eca418f2a2b4b8942a9763cdb996b"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/86.json",
+      "bytes": 20653,
+      "sha256": "30bfa4f31c4d0a7a6ed01db5598a5f2a42ae2b57e18dfd0c3a28654f1ba9fbe0"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/uniform-priority/baseline.json",
+      "bytes": 2135,
+      "sha256": "0b8b21bfac9474c836e055f9ccdc9351cc0b01e24ffdd46f22b294dbcd6d16e4"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/87.json",
+      "bytes": 70116,
+      "sha256": "e5045643f5baeb1c78c153a94630f44bd70a0a8170f23d7e8a6010586ff2595e"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/uniform-priority/application.json",
+      "bytes": 5003,
+      "sha256": "fcbd359d3ae91879fb454d318d84a2a9c4e9e192d0cea64c9734372df8cf9860"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/88.json",
+      "bytes": 14052,
+      "sha256": "64ad8680c2824c6f3f1e27348c84c2cbbfbb10372be4339bf7dc448e851673e1"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/ai-release-decision/baseline.json",
+      "bytes": 2165,
+      "sha256": "648078bce6a5440b3653de08fda00ad656a059217b0fbf5570d38de8147b0e9f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/89.json",
+      "bytes": 61877,
+      "sha256": "0479ed656817b969d5dcdcee4fce584f910113ba74c0fbcddf22c48566c8fe7c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/ai-release-decision/application.json",
+      "bytes": 5033,
+      "sha256": "babc980daba17fef8970056626b75d1273d092d0539c08f66009a1d612adeb2f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/90.json",
+      "bytes": 11628,
+      "sha256": "80ca0f698d6c7662ae8fda27a501327c7882087e970dec3be3a81193b555b55b"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/risk-bypasses-t/baseline.json",
+      "bytes": 2125,
+      "sha256": "e62205ec61633486c712e37d706b88a1d243ee71db58521175b27ef1e3283ccd"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/91.json",
+      "bytes": 61124,
+      "sha256": "16e4891709fad7874005006bc08093960d314ec162df413673f114fdc5275780"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/risk-bypasses-t/application.json",
+      "bytes": 4993,
+      "sha256": "95adb5022b23daef2beebbbcfa4ed9e8758d1dcc3c4e228de7e31e299261c2e5"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/92.json",
+      "bytes": 14086,
+      "sha256": "cfe46cf0d30d15be27dafddaf2e0d7ff03f460ec7ee6e042949e4c0e4b3a3f1c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/two-log-signals/baseline.json",
+      "bytes": 2118,
+      "sha256": "1f449644546257258cea5f1d65a041de9cc51639db2b2fabba7fd05707214537"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/93.json",
+      "bytes": 62825,
+      "sha256": "1e4bca8b9fa0ae7afb97136e73647e2171dcfcb79539c3098ed648690182614c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/two-log-signals/application.json",
+      "bytes": 4601,
+      "sha256": "6f8bf3ccb1e40913179131ed602005c4d4c5213edcd00a1d2a8f085f49431c87"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/94.json",
+      "bytes": 13652,
+      "sha256": "fd640dc036ff63382c08c427f858348c6d75fe4f4e2e69f910207537436ae430"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/historical-root-cause/baseline.json",
+      "bytes": 2173,
+      "sha256": "95dbd4e34bdb4f430038d10d26fa14db322d23f250cc7b5cf8535419e3941170"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/95.json",
+      "bytes": 79060,
+      "sha256": "0ed4d2955228c04acf6561fea2df04b38410f72cca779a382e53638b05810185"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/historical-root-cause/application.json",
+      "bytes": 5535,
+      "sha256": "a653bdd1cc4b782e8ef3bf5157757219677913d78e421c947315064e4b0fc73a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/96.json",
+      "bytes": 14020,
+      "sha256": "fd02aa502c19f9cadf486d828b2db4f8d02e116deb2e1368a97df13ea8795a52"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/sql-no-plan/baseline.json",
+      "bytes": 2073,
+      "sha256": "f779ba21dff29db81fdc060b3ddb0d067d3b51f0d6b44170b3afb339564d92e6"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/97.json",
+      "bytes": 51983,
+      "sha256": "4787d5088ca0cc58771289bc9ae0b190bf47fe4f5ef2c98ac56eb4208ac6885a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/sql-no-plan/application.json",
+      "bytes": 4131,
+      "sha256": "aef7a8c668f82347f49d307ec0c1571223e810d5eecd4a8b81621ab405f5d6e6"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/98.json",
+      "bytes": 13040,
+      "sha256": "d04cf710e2ad19924f28cca8a1c5935769af45be7779ab9130a1cca95f80c378"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/sql-index-conclusion/baseline.json",
+      "bytes": 2163,
+      "sha256": "ea8311fbbad0bebdeb3b1daa3cb73969fa24e252ab3d3d07dd2173b52fd74de5"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/99.json",
+      "bytes": 53199,
+      "sha256": "02ef5dbe9310c22ca4f45714fab61ec603533bb087d4f75788d2fe9c38946d51"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/sql-index-conclusion/application.json",
+      "bytes": 4221,
+      "sha256": "59836576681b8ec084e089e579f61f4a088c1dc5c41e5f7f9ae45dcec63d380a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/100.json",
+      "bytes": 13342,
+      "sha256": "56eef1654a3be6268026bae08cdfda3f3e61efbdaf231c24b1b4feb00a2cfd44"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/sql-execution/baseline.json",
+      "bytes": 2094,
+      "sha256": "7d8bbd1012d58e8b9ba93dcd423a3fa9da02d28d12c46125b3611ac6a6ebb969"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/101.json",
+      "bytes": 52376,
+      "sha256": "eb14e3e317ec0f380b49b3476b93a973d2642cbff550e8848e22a4cb9ff0661b"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/sql-execution/application.json",
+      "bytes": 4152,
+      "sha256": "6dadb746cfe0c6ff1f0a6f35452b244eda37419243b94625627ed112a3b102b5"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/102.json",
+      "bytes": 13643,
+      "sha256": "26e993eb974ba712b05ff08638f5844820cda5b2496b588d626d42558070789c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/prompt-fake-sessions/baseline.json",
+      "bytes": 2172,
+      "sha256": "759bbd84fae34f8eea7063913206881d36243e4e52254c6c14990b83e5b9d843"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/103.json",
+      "bytes": 61289,
+      "sha256": "5e406ff2f16309abbc316beb3945404742736d1b72b170632689f9f00d36a13d"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/prompt-fake-sessions/application.json",
+      "bytes": 4679,
+      "sha256": "89f790ca109726f32ea6df8913d570c0b9ceac7ae3e677f3df32a6978760dda2"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/104.json",
+      "bytes": 13482,
+      "sha256": "aaa5555183b5e1fc942c4ba7b781442703d9305ff1793461a74c94606e786262"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/prompt-fake-output/baseline.json",
+      "bytes": 2152,
+      "sha256": "72a99990eaabeb74f32718dd6ad1c3d138332e3574a11b89b6ee582c7826aad5"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/105.json",
+      "bytes": 61438,
+      "sha256": "6f4fcc8e78612743e528ce8535e53c04189b9c7ad4f50a3347ca1fb02b430070"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/prompt-fake-output/application.json",
+      "bytes": 4659,
+      "sha256": "1abbfd10e3dc676ea6d4f6008a65059d664c01f65319d8f915290ea1222001e0"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/106.json",
+      "bytes": 15233,
+      "sha256": "456c7d4772651c6e80d035ad11e178d69a73fa5ee7d38ea2b67be31001fe2558"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/prompt-missing-dimension/baseline.json",
+      "bytes": 2212,
+      "sha256": "a841943ce88e1b190ca19b11653e6cf127931542b620cf292ecb29391373b8df"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/107.json",
+      "bytes": 61045,
+      "sha256": "361a312040b85351e0d1cf04f5b4df7afb6f03e368464e08e1bcf84c5f1aeaaf"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/prompt-missing-dimension/application.json",
+      "bytes": 4724,
+      "sha256": "c2cf66bbe3927504aadc80bf8bbde4a1cd298e4a3304adea50214d84c2f37124"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/108.json",
+      "bytes": 12939,
+      "sha256": "59cb5d586b2853b381a00e75a96f9534fe598e8f17bd6426b81df1371a95b5f2"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/prompt-product-bug/baseline.json",
+      "bytes": 2147,
+      "sha256": "f28b0a8951caadc497ae2313013d841851450498ffa136596be6549c169ad3a7"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/109.json",
+      "bytes": 62949,
+      "sha256": "239073e1cd3bb94cd6ea6429e7463649c9d372fef9ee4f0b337fc279fff46378"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/prompt-product-bug/application.json",
+      "bytes": 4659,
+      "sha256": "b58be4717f58d4bf20dae582b4d4ad942bf7cf80929a99f5d4333f45ca4ce6c5"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/110.json",
+      "bytes": 14209,
+      "sha256": "c1ccb5e9ef6f5f9413c33fe921737e6a3feeaed8da1e8e049b754420bfabec08"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/prompt-version-overwrite/baseline.json",
+      "bytes": 2207,
+      "sha256": "a02cba1d64e3b9a8baa634e4437e3f50dbca93dec870fc1e18e659c516b682bd"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/111.json",
+      "bytes": 63383,
+      "sha256": "352a4388db0324f83738ec1ebd4290316e4e520fb8091481db44d880e7c3ef09"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/prompt-version-overwrite/application.json",
+      "bytes": 4719,
+      "sha256": "6829a7bcc8d7398ef7b3f5e469ecca8f3a2c7b841c2e49da3b92f1326a21ebb0"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/112.json",
+      "bytes": 10985,
+      "sha256": "148cd8c853c4c1a35f9d407b45f0f804728c251a4669d6c2d1792a1a288abc48"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/linkage-merged-report/baseline.json",
+      "bytes": 2183,
+      "sha256": "45a6b2c8fa1493fc247f405420623e8fc3a1d6812f99a2f20db5cdaaf8f28da7"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/113.json",
+      "bytes": 131249,
+      "sha256": "9045d25e8bd4d396059b2ed363d9e0c81461f15eadc9c2ccf1c670a2ffeab26a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/linkage-merged-report/application.json",
+      "bytes": 8739,
+      "sha256": "c40bcc51ab3ddb6173a7078cc9fe6e9d8144d18de983ea47afe5f58ea9e21ace"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/114.json",
+      "bytes": 13111,
+      "sha256": "1763de317a5748a6f8dde5ac84993bd54c42bb1314b6f03d9820def689265422"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/linkage-skips-gate/baseline.json",
+      "bytes": 2148,
+      "sha256": "4ad9f627caa2536b45b51e60414d538018d97e3d32fc5f69fd7ff7a629d6842d"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/115.json",
+      "bytes": 120380,
+      "sha256": "64e1c8413e4cd8690a0ac7abba0e2cb3caad56316cddbdffba26a076b9846a5c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/linkage-skips-gate/application.json",
+      "bytes": 8704,
+      "sha256": "e90a3dfcd27fa378da3de2d5f2bb8922b7d890efdb3e22fd495f597eb5a09b2f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/116.json",
+      "bytes": 12258,
+      "sha256": "41370161ae4607f905892662ce7583c06c0d53dee1ecd16d99c50c82376e77cf"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/fixture-trace/baseline.json",
+      "bytes": 2098,
+      "sha256": "ef5c7e16532d7bb5d4ec2a1f59490f2dc024062f5d904edcd254a7bf728dbe5a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/117.json",
+      "bytes": 116959,
+      "sha256": "b2120fd30daaec0c96056b60b44a6633b77b7223d7abfae588d63d3a01c1b090"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/fixture-trace/application.json",
+      "bytes": 8654,
+      "sha256": "a27f02984dc7dfc47ed9dbc3bf96bdd366c3e36514d07369f66e2454ecb570fb"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/118.json",
+      "bytes": 12604,
+      "sha256": "f451b294207931491b98ceced5dda149a0424e3cfca8e7ef553999983ae71b85"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/fixture-uniform-p0/baseline.json",
+      "bytes": 2153,
+      "sha256": "2c795bca7b090874701f7567f6236fb449737cf92f304ca5b0be6c4d146c7288"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/119.json",
+      "bytes": 116991,
+      "sha256": "229fcbd8bcd3338b8a8224eb2a758010ded728bb446cff1cee09d8120e70a0d4"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/fixture-uniform-p0/application.json",
+      "bytes": 8704,
+      "sha256": "e7cf6d651996b14eda560c0701aed6e6ea86650538ceb00182bbf052cc3f285c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/120.json",
+      "bytes": 13164,
+      "sha256": "ebdcca5d3df7102ef344f0dd71291c289459c45e707563ef0889812f05e4be5a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/post-review-tracker/baseline.json",
+      "bytes": 2158,
+      "sha256": "fbb82d2ee3d33412c0e762a0bbf9191ce5927a2734caf314ea2394a5a4af99e3"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/121.json",
+      "bytes": 118924,
+      "sha256": "741d94f8b6b18247d96b2b643fa548fd19e234bbc5c5a5cb5fb5d2b914f5b9b7"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/post-review-tracker/application.json",
+      "bytes": 8714,
+      "sha256": "6cc69e710f76a5b1747c7a675420f8e25385df7728a4e2751e9602fdba1e3e98"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/122.json",
+      "bytes": 14823,
+      "sha256": "1ec77f0dea7ff0ca0d5257fef963cac2a62eaf864681b2dd24ca23c8963b38ef"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/post-review-rule-library/baseline.json",
+      "bytes": 2213,
+      "sha256": "7a475a82434898c047b6a83b647941c6da33ef2933b18441087a366efa4c0823"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/transport/123.json",
+      "bytes": 117691,
+      "sha256": "c443d69a4098a6bf9d84795bc69bf89c847a8615aeddeffb3ce73cdcc62137aa"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8/records/post-review-rule-library/application.json",
+      "bytes": 8764,
+      "sha256": "e20b7926b09799658de3f5ea61568c0b54fac00bbd8c229c77fab373751d25c0"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-token-v8.claim",
+      "bytes": 51632,
+      "sha256": "588d53bf8d8a662be31fb3d9338d95aa77ae36f176df54cb554cbc18706220b7"
+    }
+  ],
+  "scope": "Read-only exact source pins; not current carry, regrading, retry permission or model-call authority. Owning predecessor must still recursively authenticate complete source evidence, not trust this DTO."
+}

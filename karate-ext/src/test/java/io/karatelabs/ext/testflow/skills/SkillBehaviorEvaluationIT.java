@@ -13,6 +13,7 @@ import static org.junit.Assert.fail;
 
 /** Dedicated trusted opt-in. Ordinary baseline/application requests remain unavailable and network-free. */
 public class SkillBehaviorEvaluationIT {
+   static final String CONTRACT_AUTHORIZATION = "deepseek-flash-276-contract-v9-2026-11-13";
    static final String TOKEN_AUTHORIZATION = "deepseek-flash-276-token-v8-2026-11-13";
    static final String CURRENT_AUTHORIZATION = "deepseek-flash-276-current-v7-2026-11-13";
    static final String FORMAT_AUTHORIZATION = "deepseek-flash-276-format-v6-2026-11-12";
@@ -42,15 +43,19 @@ public class SkillBehaviorEvaluationIT {
          summary = ControlledEvaluationCohort.inspectCurrent(ControlledEvaluationSession.approvedCurrentPredecessor(root));
       } else if ("token-v8-summary".equals(phase)) {
          summary = ControlledEvaluationCohort.inspectToken(ControlledEvaluationSession.approvedTokenPredecessor(root));
-      } else if (TOKEN_AUTHORIZATION.equals(authorization) || phase.startsWith("token-v8-")) {
-         if (!controlled || !TOKEN_AUTHORIZATION.equals(authorization) || !"token-v8-run".equals(phase)) return retain(artifacts, denied("TOKEN_V8_ONLY_ZERO_DISPATCH"));
-         var predecessor = ControlledEvaluationSession.approvedTokenPredecessor(root);
+      } else if ("contract-v9-summary".equals(phase)) {
+         summary = ControlledEvaluationCohort.inspectContract(ControlledEvaluationSession.approvedContractPredecessor(root));
+      } else if (CONTRACT_AUTHORIZATION.equals(authorization) || phase.startsWith("contract-v9-")) {
+         if (!controlled || !CONTRACT_AUTHORIZATION.equals(authorization) || !"contract-v9-run".equals(phase)) return retain(artifacts, denied("CONTRACT_V9_ONLY_ZERO_DISPATCH"));
+         var predecessor = ControlledEvaluationSession.approvedContractPredecessor(root);
          try { predecessor.validate(); }
-         catch (RuntimeException rejected) { summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectToken(predecessor)); summary.put("reason", "PREDECESSOR_REJECTED_ZERO_DISPATCH"); return retain(artifacts, summary); }
+         catch (RuntimeException rejected) { summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectContract(predecessor)); summary.put("reason", "PREDECESSOR_REJECTED_ZERO_DISPATCH"); return retain(artifacts, summary); }
          ControlledEvaluationConfig config;
          try { config = ControlledEvaluationConfig.load(root, configFile); }
-         catch (RuntimeException rejected) { summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectToken(predecessor)); summary.put("reason", "CONFIGURATION_REJECTED_ZERO_DISPATCH"); return retain(artifacts, summary); }
-         summary = ControlledEvaluationCohort.runToken(predecessor, config);
+         catch (RuntimeException rejected) { summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectContract(predecessor)); summary.put("reason", "CONFIGURATION_REJECTED_ZERO_DISPATCH"); return retain(artifacts, summary); }
+         summary = ControlledEvaluationCohort.runContract(predecessor, config);
+      } else if (TOKEN_AUTHORIZATION.equals(authorization) || phase.startsWith("token-v8-")) {
+         return retain(artifacts, denied("CONTRACT_V9_REQUIRED_V8_RETIRED_ZERO_DISPATCH"));
       } else if (CURRENT_AUTHORIZATION.equals(authorization) || phase.startsWith("current-v7-")) {
          return retain(artifacts, denied("TOKEN_V8_REQUIRED_V7_RETIRED_ZERO_DISPATCH"));
       } else if (FORMAT_AUTHORIZATION.equals(authorization) || phase.startsWith("format-v6-")) {
@@ -104,7 +109,7 @@ public class SkillBehaviorEvaluationIT {
          + " reason=" + summary.get("reason") + " liveAcceptance=" + summary.get("liveAcceptance")
          + " inherited=" + summary.get("inheritedAttemptsReserved") + " new=" + summary.get("newAttemptsReserved") + " cumulative=" + summary.get("attemptsReserved")
          + "; retained target/test-flow-skill-evals/summary.json");
-      if (phase.equals("token-v8-summary") || phase.equals("current-v7-summary") || phase.equals("format-v6-summary") || phase.equals("summary") || phase.equals("retry-v2-summary") || phase.equals("retry-v3-summary") || phase.equals("image-v4-summary") || phase.equals("image-pair-v5-summary")) return; // Inspection is not acceptance.
+      if (phase.equals("contract-v9-summary") || phase.equals("token-v8-summary") || phase.equals("current-v7-summary") || phase.equals("format-v6-summary") || phase.equals("summary") || phase.equals("retry-v2-summary") || phase.equals("retry-v3-summary") || phase.equals("image-v4-summary") || phase.equals("image-pair-v5-summary")) return; // Inspection is not acceptance.
       if (!"PASS".equals(summary.get("status"))) fail(summary.get("status") + ": " + summary.get("reason")
          + "; live ACCEPTANCE " + summary.get("liveAcceptance") + ". See target/test-flow-skill-evals/summary.json");
    }
