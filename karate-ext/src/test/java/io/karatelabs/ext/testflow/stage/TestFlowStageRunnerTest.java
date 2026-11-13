@@ -94,6 +94,79 @@ public class TestFlowStageRunnerTest {
    }
 
    @Test
+   public void actualRoutedRequestPlacesGuidanceBeforeHostWithoutChangingTaskOrSuffix() {
+      StageContext.Policy policy = basePolicy("design").task("composition task")
+         .systemPrompt("HOST POLICY\n  exact whitespace ")
+         .routingContext(new SkillRoutingContext(Set.of("rest"), Set.of(), Set.of()))
+         .requiredOutputs(List.of("out.json")).build();
+      RecordingLlmClient baseline = new RecordingLlmClient();
+      baseline.enqueue("```js\nStage.writeOutput('out.json', '{}'); Stage.finish('done');\n```", 0);
+      StageResult base = new TestFlowStageRunner(baseline, false).execute(context("composition-base", policy));
+      assertTrue(base.error(), base.success());
+      String originalHostAndSuffix = baseline.systemPrompts.get(0);
+      assertTrue(originalHostAndSuffix.startsWith(policy.systemPrompt()));
+      RecordingLlmClient application = new RecordingLlmClient();
+      application.enqueue("```js\nStage.writeOutput('out.json', '{}'); Stage.finish('done');\n```", 0);
+      TestFlowStageRunner runner = new TestFlowStageRunner(application);
+      StageContext routed = context("composition-guidance", policy);
+      Map<String, String> resources = runner.stageResources(routed);
+      assertTrue("real route must exercise multiple guidance blocks", resources.size() > 1);
+      StringBuilder expected = new StringBuilder();
+      resources.forEach((path, body) -> expected.append("\n\n--- Packaged stage resource: ")
+         .append(path).append(" ---\n").append(body));
+      expected.append("\n\n").append(originalHostAndSuffix);
+      StageResult result = runner.execute(routed);
+      assertTrue(result.error(), result.success());
+      assertEquals("actual request must place every exact routed block before host policy and unchanged suffix",
+         expected.toString(), application.systemPrompts.get(0));
+      assertEquals("composition task", application.requests.get(0).get(0).text());
+   }
+
+   @Test
+   public void pureCompositionPreservesNullEmptyWhitespaceAndOrderedResourceBytes() {
+      Map<String, String> one = Map.of("z", "Z\n");
+      var multiple = new java.util.LinkedHashMap<String, String>(one); multiple.put("a", "A");
+      String first = "\n\n--- Packaged stage resource: z ---\nZ\n";
+      String both = first + "\n\n--- Packaged stage resource: a ---\nA";
+      for (String policy : new String[]{null, "", " \n ", "HOST\n"}) {
+         String host = policy == null ? "" : policy;
+         assertEquals(host, TestFlowStageRunner.composeStageSystemPrompt(policy, Map.of()));
+         String tail = host.isEmpty() ? "" : "\n\n" + host;
+         assertEquals(first + tail, TestFlowStageRunner.composeStageSystemPrompt(policy, one));
+         assertEquals(both + tail, TestFlowStageRunner.composeStageSystemPrompt(policy, multiple));
+      }
+   }
+
+   @Test
+   public void actualApiWebAuxiliaryAndEmptyRoutesKeepPolicyDefaultsAndExtensionSuffix() throws Exception {
+      int sequence = 0;
+      for (String stage : List.of("api-authoring", "web-authoring", "sql", "unrouted-stage")) {
+         var extension = stage.equals("web-authoring")
+            ? new io.karatelabs.ext.testflow.automation.web.WebAuthoringExtension(WebFixtures.installAuthoringWorkspace(temp.newFolder().toPath()).context())
+            : new AgentExtension() { @Override public String promptFragment() { return "CALLER EXTENSION TAIL\n"; } };
+         for (String host : new String[]{null, "", " \n ", "EXACT HOST\n"}) {
+            StageContext.Policy policy = basePolicy(stage).task("unchanged task").systemPrompt(host)
+               .requiredOutputs(List.of("out.json")).addExtension(extension).build();
+            var baseline = new RecordingLlmClient(); var application = new RecordingLlmClient();
+            String script = "```js\nStage.writeOutput('out.json', '{}'); Stage.finish('done');\n```";
+            baseline.enqueue(script, 0); application.enqueue(script, 0);
+            var base = new TestFlowStageRunner(baseline, false).execute(context("matrix-base-" + sequence, policy));
+            assertTrue(base.error(), base.success());
+            var runner = new TestFlowStageRunner(application);
+            var ctx = context("matrix-guidance-" + sequence++, policy); var resources = runner.stageResources(ctx);
+            assertEquals(stage, stage.equals("unrouted-stage"), resources.isEmpty());
+            StringBuilder expected = new StringBuilder();
+            resources.forEach((path, body) -> expected.append("\n\n--- Packaged stage resource: ").append(path).append(" ---\n").append(body));
+            if (!resources.isEmpty() && host != null && !host.isEmpty()) expected.append("\n\n");
+            expected.append(baseline.systemPrompts.get(0));
+            var result = runner.execute(ctx); assertTrue(result.error(), result.success());
+            assertEquals(stage + "/" + host, expected.toString(), application.systemPrompts.get(0));
+            assertEquals("unchanged task", application.requests.get(0).get(0).text());
+         }
+      }
+   }
+
+   @Test
    public void defaultProductOutputsRemainByteExactDespiteTranscriptRedaction() throws Exception {
       RecordingLlmClient client = new RecordingLlmClient();
       client.enqueue("```js\nStage.writeOutput('source.js', 'const value = \"fixture-source-token\";'); Stage.finish('done');\n```", 0);

@@ -37,6 +37,39 @@ final class ControlledEvaluationCohort {
          result.put("attemptsReserved", "UNKNOWN"); result.put("inheritedAttemptsReserved", "UNVERIFIED"); result.put("newAttemptsReserved", "UNKNOWN"); return result;
       }
    }
+   static Map<String, Object> contractSummary(ControlledEvaluationSession view) { return summary(view, "CONTRACT_REQUIRED_COHORT_OBSERVED"); }
+   /** Pure source-owned eligibility accounting. No collector, write, current evidence or authorization. */
+   static Map<String, Object> compatibilityPlan(ControlledEvaluationSession.V9Source source) {
+      var view = source.validate(); var slots = new ArrayList<Map<String, Object>>(); int changed = 0;
+      var records = new LinkedHashMap<String, Map<String, Object>>();
+      for (var record : view.records()) records.put(record.get("scenarioId") + "/" + record.get("mode"), record);
+      for (var row : BehaviorScenarioRunner.inventory()) for (String mode : List.of("baseline", "application")) {
+         String id = (String) row.get("id"), key = id + "/" + mode;
+         var old = BehaviorScenarioRunner.originalV9InputProfile(row, mode); var now = BehaviorScenarioRunner.currentInputProfile(row, mode);
+         var comparisons = new LinkedHashMap<String, Object>(); var reasons = new ArrayList<String>();
+         var sourceDigests = new LinkedHashMap<String, String>(); var currentDigests = new LinkedHashMap<String, String>();
+         for (String field : old.keySet()) {
+            boolean same = old.get(field).equals(now.get(field)); comparisons.put(field, same); if (!same) reasons.add(field);
+            sourceDigests.put(field, io.karatelabs.ext.common.Sha256.a(Json.of(Map.of("value", old.get(field))).toString()));
+            currentDigests.put(field, io.karatelabs.ext.common.Sha256.a(Json.of(Map.of("value", now.get(field))).toString()));
+         }
+         boolean eligible = reasons.isEmpty(); if (!eligible) changed++;
+         var record = records.get(key); if (record == null) throw new IllegalStateException("incomplete authenticated source");
+         var slot = new LinkedHashMap<String, Object>(); slot.put("slot", key); slot.put("sourceOwned", true);
+         slot.put("sourceOrigin", Map.of("root", source.root().toString(), "recordPath", "records/" + key + ".json", "recordDigest", source.hashes().get("records/" + key + ".json")));
+         slot.put("sourceBuildDigest", source.buildDigest()); slot.put("currentBuildDigest", ControlledEvaluationSession.currentBuildDigest());
+         slot.put("sourceRevision", old.get("decisionContractRevision")); slot.put("currentRevision", now.get("decisionContractRevision"));
+         slot.put("sourceGrade", record.get("outcome")); slot.put("comparisons", comparisons); slot.put("changedReasons", reasons);
+         slot.put("sourceInputDigests", sourceDigests); slot.put("currentInputDigests", currentDigests);
+         slot.put("candidateEligible", eligible); slot.put("blockers", List.of("NO_CARRY_AUTHORITY")); slots.add(slot);
+      }
+      var sourceSummary = contractSummary(view);
+      var result = new LinkedHashMap<String, Object>(); result.put("status", "UNMEASURED_COMPATIBILITY_PLAN");
+      result.put("sourceHistoryRecordCount", ((Number) sourceSummary.get("historicalRecordCount")).intValue() + view.records().size());
+      result.put("sourceAttemptsReserved", view.attempts()); result.put("sourceStatus", sourceSummary.get("status"));
+      result.put("slots", List.copyOf(slots)); result.put("changedSlotCount", changed); result.put("potentiallyCompatibleSlotCount", slots.size() - changed);
+      result.put("carriedRecordCount", 0); result.put("currentEvidenceCount", 0); result.put("liveAcceptance", "INCOMPLETE"); return result;
+   }
    static Map<String, Object> tokenSummary(ControlledEvaluationSession view) { return summary(view, "TOKEN_REQUIRED_COHORT_OBSERVED"); }
    static Map<String, Object> runToken(ControlledEvaluationSession.V7Predecessor p, ControlledEvaluationConfig config) {
       var identity = new LinkedHashMap<>(config.identity()); identity.put("requestProfile", ControlledEvaluationSession.TOKEN_PROFILE);
@@ -443,6 +476,7 @@ final class ControlledEvaluationCohort {
    private static Map<String, Object> notRun(ControlledEvaluationSession session, Map<String, Object> row, String mode) {
       var result = new LinkedHashMap<>(BehaviorScenarioRunner.notRun(row, mode));
       if (session.historicalV6()) result.put("taskDigest", BehaviorScenarioRunner.historicalTaskDigest(row));
+      if (session.historicalV9()) result.put("taskDigest", BehaviorScenarioRunner.historicalV9TaskDigest(row));
       result.put("status", session.hasSlot((String) row.get("id"), mode) ? "FAILED_OR_UNCERTAIN_DO_NOT_REPLAY" : "NOT_DISPATCHED");
       result.put("provider", session.identity().get("service")); result.put("model", session.identity().get("model"));
       if (session.hasSlot((String) row.get("id"), mode)) {

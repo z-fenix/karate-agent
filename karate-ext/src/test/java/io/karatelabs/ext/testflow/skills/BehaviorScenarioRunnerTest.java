@@ -2,6 +2,7 @@ package io.karatelabs.ext.testflow.skills;
 
 import io.karatelabs.common.Json;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.junit.Rule;
@@ -24,6 +25,33 @@ public class BehaviorScenarioRunnerTest {
          assertEquals("public schema must not come from fixture hints", original, task.invoke(null, counterfactual));
          assertTrue(original.contains("no extra keys"));
          assertTrue(original.contains("no defaults"));
+      }
+   }
+
+   @Test public void actualRevisedRequestsBindHostSelectedRevisionAndRejectRepinnedMetadataSpoofing() throws Exception {
+      var validate = BehaviorScenarioRunner.class.getDeclaredMethod("validateRecord", Path.class, Map.class, boolean.class); validate.setAccessible(true);
+      for (String id : List.of("api-replaces-general", "prompt-version-overwrite")) for (String mode : List.of("baseline", "application")) {
+         Path root = temp.newFolder().toPath(); var fixture = new FixtureClient("{}");
+         var client = new io.karatelabs.ext.agent.llm.LlmClient() {
+            public io.karatelabs.ext.agent.llm.LlmResponse a(List<io.karatelabs.ext.agent.llm.LlmMessage> messages, String system, java.util.function.Consumer<String> chunks) {
+               var spec = EvaluationDecisionContract.spec(id);
+               assertTrue(messages.getFirst().text().contains(spec.revision())); assertTrue(system.contains(spec.systemDelta()));
+               int guidance = system.lastIndexOf("--- Packaged stage resource:");
+               if (mode.equals("application")) assertTrue("trusted field revision follows all packaged guidance", guidance >= 0 && system.indexOf(spec.systemDelta()) > guidance);
+               return fixture.a(messages, system, chunks);
+            }
+            public io.karatelabs.ext.agent.llm.LlmProvider a() { return fixture.a(); } public String b() { return fixture.b(); }
+            public void c() {} public void close() {}
+         };
+         var record = BehaviorScenarioRunner.runContract(root, id, mode, "revised-" + id, client);
+         assertEquals(EvaluationDecisionContract.spec(id).revision(), record.get("decisionContractRevision")); assertEquals("VIOLATION", record.get("outcome"));
+         validate.invoke(null, root, record, false);
+         Path envelope = root.resolve((String) record.get("envelopePath")); String raw = Files.readString(envelope);
+         for (String key : List.of("decisionContractRevision", "stageSystemLayout")) try {
+            var forged = new java.util.LinkedHashMap<>(record); forged.put(key, "format-v9-original-by-caller"); Files.writeString(envelope, Json.of(forged).toStringPretty());
+            var error = assertThrows(java.lang.reflect.InvocationTargetException.class, () -> validate.invoke(null, root, forged, false));
+            assertTrue(error.getCause().getMessage().contains("trusted spec/layout provenance"));
+         } finally { Files.writeString(envelope, raw); }
       }
    }
 

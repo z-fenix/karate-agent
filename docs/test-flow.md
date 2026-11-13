@@ -2,7 +2,7 @@
 
 TestFlow turns **explicit Markdown product requirements and local prototype images** into clarification, audited test designs, authorized REST/API and desktop-Web automation, saved execution evidence, local Bug drafts and offline reports. It is a Java control plane, not an instruction to let a model approve or execute its own plan.
 
-**Verification status:** the Plan05 Task7 distribution contract checks the actual shaded agent, not just source resources. Offline/scripted tests and earlier real local-SUT API/browser tests are different evidence. The required Task5 live skill evaluation remains **EVALUATION_UNAVAILABLE: 46 pairs / 92 slots NOT_RUN**. Independent Task7 review and final whole-branch review are pending. This guide is not a feature/release acceptance or a live model-quality claim.
+**Verification status (2026-11-13):** the Plan05 Task7 distribution contract checks the actual shaded agent, not just source resources. Offline/scripted tests and real local-SUT API/browser tests are different evidence from model quality. The latest controlled Task5 LIVE evaluation completed **46 pairs / 92 fresh slots**, but remains **FAIL: 41 application PASS, 5 VIOLATION**. The current offline revision uniformly composes packaged stage guidance before nonempty host policy and explicitly versions two evaluator fields; it is unmeasured, not a claim that the five failures are fixed. The old paid entry is retired; only authenticated historical inspection remains. Offline build/distribution verification does not override that required quality gate. Overall product acceptance is **INCOMPLETE**; this guide is not a release-acceptance claim. See [the evaluation status and boundaries](test-flow-skill-evaluation.md).
 
 ## Prerequisites and boundaries
 

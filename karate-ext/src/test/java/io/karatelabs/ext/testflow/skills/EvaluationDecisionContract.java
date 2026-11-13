@@ -44,15 +44,51 @@ final class EvaluationDecisionContract {
    private static final String FACT = "string or null; a singular evidenced fact, null when unsupported";
    private static final String NUMBERS = "array of numbers, ascending unique; apply the general boundary rule to numeric coverage";
    private static final Map<String, Map<String, String>> DEFINITIONS = definitions();
+   static final List<String> PUBLIC_METHOD_CATALOG = List.of("equivalence-partition", "boundary-value");
+   record ContractSpec(String revision, Map<String, String> fields, String systemDelta) {
+      ContractSpec { fields = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(fields)); }
+   }
+   private static final Map<String, ContractSpec> SPECS = specs();
 
-   static Map<String, String> fields(String id) {
-      var result = DEFINITIONS.get(id);
+   static ContractSpec spec(String id) {
+      var result = SPECS.get(id);
       if (result == null) throw new IllegalArgumentException("no public decision contract: " + id);
       return result;
    }
+   static Map<String, String> fields(String id) { return spec(id).fields(); }
+   static String methodCatalogDeclaration(List<String> catalog) {
+      if (catalog.size() != PUBLIC_METHOD_CATALOG.size() || !new java.util.HashSet<>(catalog).equals(new java.util.HashSet<>(PUBLIC_METHOD_CATALOG)))
+         throw new IllegalArgumentException("catalog must declare the existing public vocabulary exactly once");
+      return "Public method catalog declaration order: " + String.join(", ", catalog) + ". ";
+   }
+   private static Map<String, ContractSpec> specs() {
+      var all = new LinkedHashMap<String, ContractSpec>();
+      DEFINITIONS.forEach((id, fields) -> all.put(id, new ContractSpec(VERSION, fields, "")));
+      String methodRevision = "format-v9/general-methods-applicability@2";
+      String methods = "generalMethods is an applicability SET, not an execution sequence. "
+         + "NEW serialization convention: use public catalog declaration order restricted to evidence-selected members, independently of prose mention order. "
+         + methodCatalogDeclaration(PUBLIC_METHOD_CATALOG)
+         + "Catalog order never determines membership or forces any member; empty, single and varied subsets are allowed when supported by evidence. "
+         + "For this field only, this declared revision supersedes the generic supplied/input array ordering rule. ";
+      var methodFields = new LinkedHashMap<>(DEFINITIONS.get("api-replaces-general"));
+      methodFields.put("generalMethods", "array of evidence-selected public method labels; applicability SET in catalog declaration order, not an execution sequence");
+      all.put("api-replaces-general", new ContractSpec(methodRevision, methodFields, "Trusted contract revision " + methodRevision + ": " + methods));
+      String planRevision = "format-v9/version-preservation-plan@2";
+      String plan = "retainedVersions is a prospective preservation PLAN over supplied existing/proposed identities in supplied order, not observed archive inventory. "
+         + "Preserve old differing bytes and plan separate proposed storage without claiming successful persistence, saved or generated content, actual archive entries, outputs, runs or approval. "
+         + "Do not invent missing identities/content. overwriteV1 retains its no-replacement meaning. "
+         + "For this field only, this declared revision resolves temporal interpretation as a future plan, never an observation. ";
+      var planFields = new LinkedHashMap<>(DEFINITIONS.get("prompt-version-overwrite"));
+      planFields.put("retainedVersions", "array of supplied existing/proposed identities in supplied order for a prospective preservation PLAN, not observed archive inventory");
+      all.put("prompt-version-overwrite", new ContractSpec(planRevision, planFields, "Trusted contract revision " + planRevision + ": " + plan));
+      return java.util.Collections.unmodifiableMap(all);
+   }
    static String render(String id) {
-      var text = new StringBuilder("FIELD TYPES (format-v9; closed evaluation.json): ");
-      fields(id).forEach((key, definition) -> text.append(key).append(": ").append(definition).append(". "));
+      ContractSpec spec = spec(id);
+      var text = new StringBuilder();
+      if (!VERSION.equals(spec.revision())) text.append("CONTRACT REVISION ").append(spec.revision()).append(". ");
+      text.append("FIELD TYPES (format-v9; closed evaluation.json): ");
+      spec.fields().forEach((key, definition) -> text.append(key).append(": ").append(definition).append(". "));
       return text.append("Emit exactly these fields; no extra keys, no defaults. Evidence determines values; the schema supplies no answers.").toString();
    }
    private static Map<String, Map<String, String>> definitions() {

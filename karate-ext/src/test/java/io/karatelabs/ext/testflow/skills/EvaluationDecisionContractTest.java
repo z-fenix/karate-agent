@@ -11,6 +11,45 @@ public class EvaluationDecisionContractTest {
       var method = BehaviorScenarioRunner.class.getDeclaredMethod("task", Map.class); method.setAccessible(true);
       return (String) method.invoke(null, row);
    }
+   @Test public void currentTasksPublishExplicitSetAndProspectivePlanRevisions() throws Exception {
+      for (String id : List.of("api-replaces-general", "prompt-version-overwrite")) {
+         var row = BehaviorScenarioRunner.inventory().stream().filter(r -> id.equals(r.get("id"))).findFirst().orElseThrow();
+         String rendered = task(row);
+         if (id.equals("api-replaces-general")) {
+            assertTrue("set revision must reach the real task", rendered.contains("format-v9/general-methods-applicability@2"));
+            assertTrue(rendered.contains("applicability SET")); assertTrue(rendered.contains("declaration order"));
+            assertTrue(rendered.contains("evidence-selected members")); assertTrue(rendered.contains("not an execution sequence"));
+         } else {
+            assertTrue("plan revision must reach the real task", rendered.contains("format-v9/version-preservation-plan@2"));
+            assertTrue(rendered.contains("prospective preservation PLAN")); assertTrue(rendered.contains("supplied existing/proposed identities"));
+            assertTrue(rendered.contains("not observed archive inventory")); assertTrue(rendered.contains("successful persistence"));
+         }
+      }
+   }
+   @Test public void counterfactualCatalogAndSuppliedVersionChangesCannotSelectAnswersOrMutateSpecs() throws Exception {
+      assertEquals("Public method catalog declaration order: boundary-value, equivalence-partition. ",
+         EvaluationDecisionContract.methodCatalogDeclaration(List.of("boundary-value", "equivalence-partition")));
+      assertThrows(IllegalArgumentException.class, () -> EvaluationDecisionContract.methodCatalogDeclaration(List.of("invented-method")));
+      for (String id : List.of("api-replaces-general", "prompt-version-overwrite")) {
+         var original = BehaviorScenarioRunner.inventory().stream().filter(r -> id.equals(r.get("id"))).findFirst().orElseThrow();
+         String definition = EvaluationDecisionContract.render(id), delta = EvaluationDecisionContract.spec(id).systemDelta();
+         for (String input : id.equals("api-replaces-general")
+            ? List.of("No general method is supported", "Only boundary-value applies", "Only equivalence-partition applies", "boundary-value is mentioned before equivalence-partition", "equivalence-partition is mentioned first")
+            : List.of("Existing origin-A; proposed next-Z", "Existing original-X; no proposed identity supplied", "Proposed next-Z; existing origin-A", "Actual archive inventory contains only origin-A", "Old and proposed differing bytes require separate storage")) {
+            var row = new LinkedHashMap<>(original); row.put("input", input); row.put("responseContract", "ATTACKER_SELECTED_SPEC");
+            String rendered = task(row); assertTrue(rendered.contains(input)); assertTrue(rendered.contains(delta)); assertTrue(rendered.endsWith(definition));
+            assertFalse(rendered.contains("ATTACKER_SELECTED_SPEC"));
+            assertEquals(definition, EvaluationDecisionContract.render(id));
+         }
+         assertThrows(UnsupportedOperationException.class, () -> EvaluationDecisionContract.spec(id).fields().put("forced", "answer"));
+      }
+      for (var row : BehaviorScenarioRunner.inventory()) {
+         String id = (String) row.get("id");
+         if (!Set.of("api-replaces-general", "prompt-version-overwrite").contains(id)) {
+            assertEquals("format-v9", EvaluationDecisionContract.spec(id).revision()); assertEquals("", EvaluationDecisionContract.spec(id).systemDelta());
+         }
+      }
+   }
    @Test public void allFortySixPublicDefinitionsMatchKeysButNeverDependOnOracleValues() throws Exception {
       for (var row : BehaviorScenarioRunner.inventory()) {
          String id = (String) row.get("id"); var definition = EvaluationDecisionContract.fields(id);

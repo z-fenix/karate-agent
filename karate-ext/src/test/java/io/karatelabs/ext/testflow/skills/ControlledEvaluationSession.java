@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /** Single-writer, force-before-dispatch budget. No reservation is released or replayed. */
 final class ControlledEvaluationSession implements AutoCloseable {
@@ -596,6 +597,87 @@ final class ControlledEvaluationSession implements AutoCloseable {
          return view;
       }
    }
+   /** Exact complete original-v9 source. Read-only, constructor-free, and never a writer authority. */
+   record V9Source(V8Predecessor previous, Map<String, String> hashes, Map<String, Integer> sizes, String buildDigest, String finalHash) {
+      V9Source {
+         hashes = Map.copyOf(hashes); sizes = Map.copyOf(sizes);
+         check(ContractPins.HASHES.keySet().equals(hashes.keySet()) && hashes.keySet().equals(sizes.keySet()));
+         check("owned-loopback".equals(previous.identity().get("service")) || ContractPins.HASHES.equals(hashes)
+            && ContractPins.SIZES.equals(sizes) && ContractPins.BUILD.equals(buildDigest) && ContractPins.TAIL.equals(finalHash));
+      }
+      Path root() { return previous.successor(); }
+      Map<String, Object> identity() { return previous.identity(); }
+      ControlledEvaluationSession validate() {
+         previous.validate(); var texts = new LinkedHashMap<String, String>();
+         for (String path : hashes.keySet()) {
+            String text = path.equals("claim") ? BehaviorScenarioRunner.read(previous.claim().getParent(), previous.claim().getFileName().toString()) : BehaviorScenarioRunner.read(root(), path);
+            check(text.getBytes(StandardCharsets.UTF_8).length == sizes.get(path) && Sha256.a(text).equals(hashes.get(path))); texts.put(path, text);
+         }
+         check(Map.of("version", "controlled-contract-v9", "identity", identity(), "lineage", previous.binding(), "buildDigest", buildDigest,
+            "formatVersion", "format-v9", "operationVersion", "contract-v9", "requestProfile", TOKEN_PROFILE).equals(BehaviorScenarioRunner.parse(texts.get("claim"))));
+         String journal = texts.get("journal.jsonl"); check(journal.endsWith("\n")); var lines = journal.lines().toList(); check(lines.size() == 373);
+         var header = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(lines.getFirst())); var unsigned = new LinkedHashMap<>(header); Object hash = unsigned.remove("hash");
+         check("HEADER".equals(header.get("type")) && Integer.valueOf(1).equals(header.get("sequence")) && "GENESIS".equals(header.get("previous"))
+            && Sha256.a(Json.of(unsigned).toString()).equals(hash) && "controlled-cohort-v1".equals(header.get("version"))
+            && identity().equals(header.get("identity")) && previous.binding().equals(header.get("lineage")) && buildDigest.equals(header.get("buildDigest"))
+            && "contract-v9".equals(header.get("operationVersion")) && "format-v9".equals(header.get("formatVersion")) && TOKEN_PROFILE.equals(header.get("requestProfile")));
+         var view = new ControlledEvaluationSession(root(), identity(), null, null); view.contractPredecessor = previous;
+         view.sourceBuildDigest = buildDigest; view.sequence = 1; view.previous = (String) hash;
+         var types = new TreeMap<String, Integer>(); types.put("HEADER", 1);
+         for (String line : lines.subList(1, lines.size())) {
+            var event = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(line)); String type = (String) event.get("type"); types.merge(type, 1, Integer::sum);
+            if ("SETTLE".equals(type)) { String path = "transport/" + event.get("ordinal") + ".json"; check(path.equals(event.get("receiptPath")) && hashes.get(path).equals(event.get("receiptDigest"))); }
+            if ("COMPLETE".equals(type)) { String path = "records/" + event.get("slot") + ".json"; check(path.equals(event.get("recordPath")) && hashes.get(path).equals(event.get("recordDigest"))); }
+            view.replay(event);
+         }
+         check(types.equals(Map.of("HEADER", 1, "BEGIN", 92, "RESERVE", 94, "SETTLE", 94, "COMPLETE", 92)) && finalHash.equals(view.previous)
+            && !view.blocked() && view.attempts() == 217 && view.newAttempts() == 94 && view.records.size() == 92 && ContractPins.COUNTS.equals(view.slotCounts())
+            && view.records.stream().map(r -> r.get("scenarioId") + "/" + r.get("mode")).toList().equals(TOKEN_SLOTS));
+         for (var record : view.records) BehaviorScenarioRunner.validateControlled(view, record);
+         var expected = new LinkedHashMap<>(ControlledEvaluationCohort.contractSummary(view));
+         var actual = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(texts.get("summary.json")));
+         Instant.parse((String) actual.remove("createdAt")); expected.remove("createdAt");
+         check(expected.equals(actual) && "FAIL".equals(actual.get("status")) && Boolean.TRUE.equals(actual.get("currentGateComplete"))
+            && Integer.valueOf(108).equals(actual.get("historicalRecordCount")));
+         long violations = view.records.stream().filter(r -> "application".equals(r.get("mode")) && "VIOLATION".equals(r.get("outcome"))).count();
+         check(violations > 0 && ("owned-loopback".equals(identity().get("service")) || violations == 5));
+         return view;
+      }
+   }
+   private static final class ContractPins {
+      static final Map<String, Object> METADATA = load();
+      static final String BUILD = (String) METADATA.get("buildDigest"), TAIL = (String) METADATA.get("tailHash");
+      static final Map<String, String> HASHES = hashes();
+      static final Map<String, Integer> SIZES = sizes(), COUNTS = counts();
+      private static Map<String, Object> load() {
+         try (var input = ControlledEvaluationSession.class.getResourceAsStream("/test-flow-behaviors/contract-v9-source-pins.json")) {
+            check(input != null); byte[] bytes = input.readNBytes(45183);
+            check(bytes.length == 45182 && "2c9b567a828c35ff85694c20d8fecc6a2df2e36bbd45ff2e63e8455ae2488abc".equals(Sha256.a(bytes)));
+            return BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(new String(bytes, StandardCharsets.UTF_8)));
+         } catch (IOException e) { throw new IllegalStateException("fixed contract-v9 pin metadata unavailable"); }
+      }
+      private static String relative(String path) {
+         String prefix = "live-cohort-deepseek-flash-2026-11-13-contract-v9/";
+         if (path.equals("live-cohort-deepseek-flash-2026-11-13-contract-v9.claim")) return "claim";
+         check(path.startsWith(prefix)); return path.substring(prefix.length());
+      }
+      private static Map<String, String> hashes() {
+         var result = new LinkedHashMap<String, String>();
+         for (var row : ((List<?>) METADATA.get("files")).stream().map(BehaviorScenarioRunner::object).toList()) result.put(relative((String) row.get("path")), (String) row.get("sha256"));
+         check(result.size() == 189); return Map.copyOf(result);
+      }
+      private static Map<String, Integer> sizes() {
+         var result = new LinkedHashMap<String, Integer>();
+         for (var row : ((List<?>) METADATA.get("files")).stream().map(BehaviorScenarioRunner::object).toList()) result.put(relative((String) row.get("path")), (Integer) row.get("bytes"));
+         return Map.copyOf(result);
+      }
+      private static Map<String, Integer> counts() {
+         var result = new LinkedHashMap<String, Integer>(); BehaviorScenarioRunner.object(METADATA.get("slotCounts")).forEach((k, v) -> result.put(k, (Integer) v));
+         check(result.size() == 92 && result.values().stream().mapToInt(Integer::intValue).sum() == 217); return Map.copyOf(result);
+      }
+   }
+   static V9Source approvedV9Source(V8Predecessor p) { return new V9Source(p, ContractPins.HASHES, ContractPins.SIZES, ContractPins.BUILD, ContractPins.TAIL); }
+   static String currentBuildDigest() { return BUILD_DIGEST; }
    private static final class TokenPins {
       static final Map<String, Object> METADATA = load();
       static final String BUILD = (String) METADATA.get("buildDigest"), TAIL = (String) METADATA.get("tailHash");
@@ -632,7 +714,11 @@ final class ControlledEvaluationSession implements AutoCloseable {
    static V8Predecessor approvedContractPredecessor(Path root) { return approvedV8Source(approvedTokenPredecessor(root)); }
    static V8Predecessor approvedV8Source(V7Predecessor p) { return new V8Predecessor(p, TokenPins.HASHES, TokenPins.SIZES, TokenPins.BUILD, TokenPins.TAIL); }
    static ControlledEvaluationSession openContract(V8Predecessor p) { return open(p.successor(), p.identity(), true, null, null, null, null, null, null, null, p); }
-   static ControlledEvaluationSession inspectContract(V8Predecessor p) { return open(p.successor(), p.identity(), false, null, null, null, null, null, null, null, p); }
+   static ControlledEvaluationSession inspectContract(V8Predecessor p) {
+      if (!"owned-loopback".equals(p.identity().get("service"))) return approvedV9Source(p).validate();
+      return open(p.successor(), p.identity(), false, null, null, null, null, null, null, null, p);
+   }
+   boolean historicalV9() { return contractPredecessor != null; } // Authenticated private operation state, never record metadata.
    V8Predecessor contractSource() { return contractPredecessor; }
    static final String TOKEN_PROFILE = "anthropic-thinking-disabled-v8";
    private static final String TOKEN_FAILURE = "observed/pair-answered-question/baseline/failure.json";

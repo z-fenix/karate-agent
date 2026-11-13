@@ -184,10 +184,16 @@ public final class TestFlowStageRunner implements TestFlowStageExecutor {
    }
 
    private String stageSystemPrompt(StageContext context) {
-      StringBuilder prompt = new StringBuilder(context.policy().systemPrompt() == null
-         ? "" : context.policy().systemPrompt());
-      stageResources(context).forEach((path, text) -> prompt.append("\n\n--- Packaged stage resource: ")
-            .append(path).append(" ---\n").append(text));
+      return composeStageSystemPrompt(context.policy().systemPrompt(), stageResources(context));
+   }
+
+   static String composeStageSystemPrompt(String policy, Map<String, String> resources) {
+      String host = policy == null ? "" : policy;
+      if (resources.isEmpty()) return host;
+      StringBuilder prompt = new StringBuilder();
+      resources.forEach((path, text) -> prompt.append("\n\n--- Packaged stage resource: ")
+         .append(path).append(" ---\n").append(text));
+      if (!host.isEmpty()) prompt.append("\n\n").append(host);
       return prompt.toString();
    }
 

@@ -59,7 +59,8 @@ public class ControlledEvaluationContractTest {
                assertTrue(system.contains(EvaluationDecisionContract.AUTHORITY)); assertTrue(system.contains(EvaluationDecisionContract.RULES));
                String transcript = BehaviorScenarioRunner.read(session.root(), (String) record.get("transcriptPath"));
                var start = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(transcript.lines().findFirst().orElseThrow()));
-               assertTrue(((String) start.get("task")).contains(EvaluationDecisionContract.render((String) record.get("scenarioId"))));
+               var row = BehaviorScenarioRunner.inventory().stream().filter(r -> record.get("scenarioId").equals(r.get("id"))).findFirst().orElseThrow();
+               assertEquals("retired contract-v9 keeps its exact original task", BehaviorScenarioRunner.originalV9InputProfile(row, (String) record.get("mode")).get("task"), start.get("task"));
             }
          }
          assertEquals("OFFLINE_TRANSPORT_PASS", ControlledEvaluationCohort.runContract(p, f.http().config()).get("status"));

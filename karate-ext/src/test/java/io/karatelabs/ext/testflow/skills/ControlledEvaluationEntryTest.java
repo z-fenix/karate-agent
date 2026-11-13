@@ -9,12 +9,12 @@ import static org.junit.Assert.*;
 public class ControlledEvaluationEntryTest {
    @Rule public TemporaryFolder temp = new TemporaryFolder();
 
-   @Test public void contractV9AuthenticatesBeforeConfigAndRetiresPopulatedTokenV8InMemory() throws Exception {
+   @Test public void contractV9RetiresBeforeSourceConfigAndKeepsPureSummary() throws Exception {
       var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "INVALID MUST NOT LOAD");
       String auth = "deepseek-flash-276-contract-v9-2026-11-13";
-      assertEquals("PREDECESSOR_REJECTED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, "contract-v9-run", "fixture.env").get("reason"));
+      assertEquals("CONTRACT_V9_RETIRED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, "contract-v9-run", "fixture.env").get("reason"));
       for (String phase : new String[]{"contract-v9-full", "token-v8-run", "full"})
-         assertEquals("CONTRACT_V9_ONLY_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, phase, "fixture.env").get("reason"));
+         assertEquals("CONTRACT_V9_RETIRED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, phase, "fixture.env").get("reason"));
       var old = root.resolve(SkillBehaviorEvaluationIT.COHORT).resolveSibling("live-cohort-deepseek-flash-2026-11-13-token-v8");
       Files.createDirectories(old); Files.writeString(old.resolve("journal.jsonl"), "must not inspect");
       var before = ControlledEvaluationFormatTest.snapshot(old);

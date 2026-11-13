@@ -46,14 +46,7 @@ public class SkillBehaviorEvaluationIT {
       } else if ("contract-v9-summary".equals(phase)) {
          summary = ControlledEvaluationCohort.inspectContract(ControlledEvaluationSession.approvedContractPredecessor(root));
       } else if (CONTRACT_AUTHORIZATION.equals(authorization) || phase.startsWith("contract-v9-")) {
-         if (!controlled || !CONTRACT_AUTHORIZATION.equals(authorization) || !"contract-v9-run".equals(phase)) return retain(artifacts, denied("CONTRACT_V9_ONLY_ZERO_DISPATCH"));
-         var predecessor = ControlledEvaluationSession.approvedContractPredecessor(root);
-         try { predecessor.validate(); }
-         catch (RuntimeException rejected) { summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectContract(predecessor)); summary.put("reason", "PREDECESSOR_REJECTED_ZERO_DISPATCH"); return retain(artifacts, summary); }
-         ControlledEvaluationConfig config;
-         try { config = ControlledEvaluationConfig.load(root, configFile); }
-         catch (RuntimeException rejected) { summary = new LinkedHashMap<>(ControlledEvaluationCohort.inspectContract(predecessor)); summary.put("reason", "CONFIGURATION_REJECTED_ZERO_DISPATCH"); return retain(artifacts, summary); }
-         summary = ControlledEvaluationCohort.runContract(predecessor, config);
+         return retain(artifacts, denied("CONTRACT_V9_RETIRED_ZERO_DISPATCH"));
       } else if (TOKEN_AUTHORIZATION.equals(authorization) || phase.startsWith("token-v8-")) {
          return retain(artifacts, denied("CONTRACT_V9_REQUIRED_V8_RETIRED_ZERO_DISPATCH"));
       } else if (CURRENT_AUTHORIZATION.equals(authorization) || phase.startsWith("current-v7-")) {
