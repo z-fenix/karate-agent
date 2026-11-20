@@ -57,6 +57,10 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          .addRequestInterceptorLast((request, entity, context) -> {
             // Last HTTP-protocol observer, after the durable reservation and before any socket write.
             // An unexpected second execution is rejected BEFORE sending (redirect/retry are also disabled).
+            if (cancelled) throw new org.apache.hc.core5.http.HttpException("controlled outbound cancellation",
+               new java.util.concurrent.CancellationException());
+            if (System.nanoTime() >= deadline) throw new org.apache.hc.core5.http.HttpException("controlled outbound deadline",
+               new java.util.concurrent.TimeoutException());
             observedBytes = entity == null ? -1 : entity.getContentLength();
             if (reservedOrdinal <= 0 || dispatches.getAndIncrement() != 0 || !"POST".equals(request.getMethod())
                || !config.endpoint().getScheme().equals(request.getScheme())
@@ -82,7 +86,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
       int ordinal = session.reserve(slot, Sha256.a(request), Sha256.a(config.redactor().apply(system)),
          Sha256.a(config.redactor().apply(Json.of(hostMessages(messages)).toString())), messages.stream().anyMatch(LlmMessage::hasImages));
       reservedOrdinal = ordinal; requestBytes = request.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-      dispatches.set(0); requestObserved = false;
+      dispatches.set(0); requestObserved = false; observedBytes = 0;
       var wire = new Wire();
       Map<String, Object> receipt = new LinkedHashMap<>();
       receipt.put("ordinal", ordinal); receipt.put("scenarioId", slot.scenario()); receipt.put("mode", slot.mode());
@@ -100,11 +104,18 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
       try {
          var requestBuilder = SimpleRequestBuilder.post(config.endpoint()).setBody(request.getBytes(java.nio.charset.StandardCharsets.UTF_8), ContentType.APPLICATION_JSON)
             .addHeader("x-api-key", config.secret()).addHeader("anthropic-version", "2023-06-01").addHeader("Accept", "text/event-stream");
+         // Reservation/proof authentication and receipt preparation consume the same slot deadline.
+         // Keep these post-reservation rejections inside the spent-attempt settlement region.
+         if (cancelled) throw new java.util.concurrent.CancellationException();
+         if (System.nanoTime() >= deadline) throw new java.util.concurrent.TimeoutException();
          active = http.execute(SimpleRequestProducer.create(requestBuilder.build()), wire, null);
          if (cancelled) active.cancel(true);
          long remaining = deadline - System.nanoTime();
-         if (remaining <= 0) throw new java.util.concurrent.TimeoutException();
-         active.get(remaining, TimeUnit.NANOSECONDS);
+         // Even after expiry, surface an already-completed failure rather than relabel unrelated HTTP errors.
+         active.get(Math.max(0, remaining), TimeUnit.NANOSECONDS);
+         // Cancellation must still win over successful completion when cancel(true) was too late.
+         if (cancelled) throw new java.util.concurrent.CancellationException();
+         if (System.nanoTime() >= deadline) throw new java.util.concurrent.TimeoutException();
          if (!requestObserved || dispatches.get() != 1) throw new IllegalStateException();
          if (wire.code != 200) { status = "HTTP_ERROR"; throw new IllegalStateException(); }
          status = "INVALID_RESPONSE";
@@ -121,8 +132,21 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          if (detail.length() > 32768) detail = "oversized transport diagnostic suppressed";
          detail = config.redactor().apply(detail);
          receipt.put("errorDetail", detail.substring(0, Math.min(2048, detail.length())));
-         receipt.put("errorKind", failure instanceof java.util.concurrent.TimeoutException ? "DEADLINE"
-            : failure instanceof java.util.concurrent.CancellationException ? "CANCELLED" : status);
+         Throwable temporal = failure;
+         // Only our last outbound interceptor's exact Apache wrapper may expose a temporal cause.
+         // Do not search arbitrary cause chains or infer temporal rejection from diagnostic messages.
+         if (failure instanceof java.util.concurrent.ExecutionException && failure.getCause() != null
+            && failure.getCause().getClass() == org.apache.hc.core5.http.HttpException.class) {
+            var outbound = failure.getCause(); var cause = outbound.getCause();
+            if (cause != null && cause.getCause() == null
+               && (cause.getClass() == java.util.concurrent.TimeoutException.class
+                  || cause.getClass() == java.util.concurrent.CancellationException.class)
+               && java.util.Arrays.stream(outbound.getStackTrace()).anyMatch(frame ->
+                  ControlledEvaluationTransport.class.getName().equals(frame.getClassName()) && frame.getMethodName().startsWith("lambda$new$")))
+               temporal = cause;
+         }
+         receipt.put("errorKind", temporal instanceof java.util.concurrent.TimeoutException ? "DEADLINE"
+            : temporal instanceof java.util.concurrent.CancellationException ? "CANCELLED" : status);
          if (active != null && !active.isDone()) active.cancel(true);
          // The reservation remains spent even if HTTP settlement is unknown; never expose raw exception chains.
       } finally {
@@ -144,9 +168,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
       return response;
    }
    private static Map<String, Object> identity(ControlledEvaluationConfig config, ControlledEvaluationSession session) {
-      var expected = new LinkedHashMap<>(config.identity());
-      if (session.disabledThinking()) expected.put("requestProfile", ControlledEvaluationSession.TOKEN_PROFILE);
-      return expected;
+      return session.transportIdentity(config.identity());
    }
    /** Non-content counts survive rejection; malformed/absent framing never implies compatibility. */
    static Map<String, Object> responseMetadata(String source) {

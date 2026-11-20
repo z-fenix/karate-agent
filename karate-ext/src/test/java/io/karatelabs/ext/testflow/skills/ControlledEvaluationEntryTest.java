@@ -9,6 +9,38 @@ import static org.junit.Assert.*;
 public class ControlledEvaluationEntryTest {
    @Rule public TemporaryFolder temp = new TemporaryFolder();
 
+   @Test public void hostV10WrongAuthorizationOrPhaseRejectsBeforeAnySourceOrConfigAccess() throws Exception {
+      var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "INVALID MUST NOT LOAD");
+      var old = root.resolve(SkillBehaviorEvaluationIT.COHORT).resolveSibling("live-cohort-deepseek-flash-2026-11-13-contract-v9");
+      Files.createDirectories(old); Files.writeString(old.resolve("journal.jsonl"), "stopped source; must not open");
+      var snapshot = ControlledEvaluationFormatTest.snapshot(old);
+      String auth = "deepseek-flash-276-host-composition-v10-2026-11-13";
+      for (String phase : new String[]{"host-composition-v10-full", "host-composition-v10-smoke", "full", "contract-v9-run"})
+         assertEquals("HOST_COMPOSITION_V10_RETIRED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, phase, "fixture.env").get("reason"));
+      for (String wrong : new String[]{"", "wrong", SkillBehaviorEvaluationIT.CONTRACT_AUTHORIZATION})
+         assertEquals("HOST_COMPOSITION_V10_RETIRED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, true, wrong, "host-composition-v10-run", "fixture.env").get("reason"));
+      assertEquals("HOST_COMPOSITION_V10_RETIRED_ZERO_DISPATCH", SkillBehaviorEvaluationIT.requestedEvaluation(root, false, auth, "host-composition-v10-run", "fixture.env").get("reason"));
+      ControlledEvaluationFormatTest.assertSnapshot(snapshot, old); assertFalse(Files.exists(old.resolve("cohort.lock")));
+      assertFalse(Files.exists(old.resolveSibling("live-cohort-deepseek-flash-2026-11-13-host-composition-v10")));
+      assertFalse(Files.exists(old.resolveSibling("live-cohort-deepseek-flash-2026-11-13-host-composition-v10.claim")));
+      assertEquals("INVALID MUST NOT LOAD", Files.readString(root.resolve("fixture.env")));
+   }
+
+   @Test public void hostV10RetiresBeforeSourceAndDestinationAccessAndSummaryNeverLoadsConfig() throws Exception {
+      var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "INVALID MUST NOT LOAD");
+      String auth = "deepseek-flash-276-host-composition-v10-2026-11-13";
+      var result = SkillBehaviorEvaluationIT.requestedEvaluation(root, true, auth, "host-composition-v10-run", "fixture.env");
+      assertEquals("HOST_COMPOSITION_V10_RETIRED_ZERO_DISPATCH", result.get("reason"));
+      assertEquals("UNKNOWN", result.get("attemptsReserved")); assertEquals("INCOMPLETE", result.get("liveAcceptance"));
+      var summary = SkillBehaviorEvaluationIT.requestedEvaluation(root, false, "", "host-composition-v10-summary", "fixture.env");
+      assertEquals("HOST_COMPOSITION_V10_LOCKED_MISSING_OR_INCONSISTENT", summary.get("reason"));
+      assertEquals("host-composition-v10", summary.get("operationVersion")); assertEquals("UNKNOWN", summary.get("attemptsReserved"));
+      assertFalse(Files.exists(root.resolve(SkillBehaviorEvaluationIT.COHORT)));
+      var target = root.resolve(SkillBehaviorEvaluationIT.COHORT).resolveSibling("live-cohort-deepseek-flash-2026-11-13-host-composition-v10");
+      assertFalse(Files.exists(target)); assertFalse(Files.exists(target.resolveSibling(target.getFileName() + ".claim")));
+      assertEquals("INVALID MUST NOT LOAD", Files.readString(root.resolve("fixture.env")));
+   }
+
    @Test public void contractV9RetiresBeforeSourceConfigAndKeepsPureSummary() throws Exception {
       var root = temp.newFolder().toPath(); Files.writeString(root.resolve("fixture.env"), "INVALID MUST NOT LOAD");
       String auth = "deepseek-flash-276-contract-v9-2026-11-13";

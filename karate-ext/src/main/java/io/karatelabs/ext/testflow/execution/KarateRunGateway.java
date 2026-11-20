@@ -2,20 +2,41 @@ package io.karatelabs.ext.testflow.execution;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.core.ArtifactIO;
+import io.karatelabs.ext.testflow.core.ArtifactLimits;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.js.JavaInvokable;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.channels.Channels;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import tools.jackson.databind.json.JsonMapper;
@@ -51,6 +72,32 @@ public final class KarateRunGateway implements RunGateway {
       "karate-summary.html", "karate-summary.json", "karate-results.json",
       "karate-timeline.html", "karate-logs.html");
 
+   // Bound both receipts (including legacy entries) and visited closure entries (including
+   // directories and ignored feature files). Match the shared export file/byte ceilings;
+   // a depth-bound directory is an error, never an excuse to omit unvisited descendants.
+   private static final int MAX_ARTIFACTS = ArtifactLimits.DEFAULT_MAX_FILES;
+   private static final long MAX_ARTIFACT_BYTES = ArtifactLimits.DEFAULT_MAX_STAGE_OUTPUT_BYTES;
+   private static final int MAX_RESOURCE_DEPTH = 12;
+   private static final int ARTIFACT_READ_SECONDS = 2;
+   // Two independent native suites must read concurrently. Four readers leave two further
+   // slots for overlapping evidence reads or stalled providers, without unbounded threads.
+   private static final int ARTIFACT_READERS = 4;
+   private static final int ARTIFACT_READ_QUEUE = 32;
+   // Eight queued waves at the two-second execution bound, plus one scheduling wave.
+   // Queue wait is separate: a queued read does not spend its running-I/O deadline.
+   private static final int ARTIFACT_QUEUE_SECONDS =
+      (ARTIFACT_READ_QUEUE / ARTIFACT_READERS + 1) * ARTIFACT_READ_SECONDS;
+   // Cancellation is best-effort. Only a running callable owns a permit and it retains
+   // that permit until actual exit; cancelled-before-start and rejected tasks own none.
+   private static final Semaphore ARTIFACT_READER = new Semaphore(ARTIFACT_READERS);
+   private static final ThreadPoolExecutor ARTIFACT_READS = new ThreadPoolExecutor(
+      ARTIFACT_READERS, ARTIFACT_READERS, 0, TimeUnit.SECONDS,
+      new ArrayBlockingQueue<>(ARTIFACT_READ_QUEUE), task -> {
+         Thread thread = new Thread(task, "testflow-artifact-reader");
+         thread.setDaemon(true);
+         return thread;
+      }, new ThreadPoolExecutor.AbortPolicy());
+
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
    private final Path projectRoot;
@@ -58,12 +105,25 @@ public final class KarateRunGateway implements RunGateway {
    private final Path runsRoot;
    private final io.karatelabs.ext.max.jsapi.Runner runner;
    private final RunObservation.Adapter observationAdapter;
+   private final Consumer<Path> beforeArtifactOpen;
+   private final Consumer<Path> afterArtifactOpen;
 
    public KarateRunGateway(Path projectRoot) {
       this(projectRoot, (request, runId, sourceDigest) -> RunObservation.unsupported());
    }
 
    KarateRunGateway(Path projectRoot, RunObservation.Adapter observationAdapter) {
+      this(projectRoot, observationAdapter, path -> { });
+   }
+
+   /** An open-boundary observer has no authority to supply bytes or bypass validation. */
+   KarateRunGateway(Path projectRoot, RunObservation.Adapter observationAdapter,
+                    Consumer<Path> beforeArtifactOpen) {
+      this(projectRoot, observationAdapter, beforeArtifactOpen, path -> { });
+   }
+
+   KarateRunGateway(Path projectRoot, RunObservation.Adapter observationAdapter,
+                    Consumer<Path> beforeArtifactOpen, Consumer<Path> afterArtifactOpen) {
       if (projectRoot == null) {
          throw new IllegalArgumentException("projectRoot is required");
       }
@@ -80,6 +140,10 @@ public final class KarateRunGateway implements RunGateway {
       this.runner = new io.karatelabs.ext.max.jsapi.Runner(this.projectRoot);
       this.observationAdapter = java.util.Objects.requireNonNull(observationAdapter,
          "observationAdapter");
+      this.beforeArtifactOpen = java.util.Objects.requireNonNull(beforeArtifactOpen,
+         "beforeArtifactOpen");
+      this.afterArtifactOpen = java.util.Objects.requireNonNull(afterArtifactOpen,
+         "afterArtifactOpen");
       if (observationAdapter instanceof ProtocolRunCapture capture) runner.withRunListener(capture);
       else if (observationAdapter instanceof RunnerFormalObservationAdapter capture) runner.withRunListener(capture);
    }
@@ -98,6 +162,7 @@ public final class KarateRunGateway implements RunGateway {
                "invalid Web check header before execution: " + message(e), e);
          }
       }
+      requireArtifactFilesystem();
       Object function = runner.jsGet("suite");
       if (!(function instanceof JavaInvokable suite)) {
          throw new IllegalStateException("the existing Runner has no suite dispatch function");
@@ -615,7 +680,38 @@ public final class KarateRunGateway implements RunGateway {
       writeAtomic(metaPath, bytes);
    }
 
+   private void requireArtifactFilesystem() {
+      Path directory = ArtifactIO.confined(projectRootReal, Path.of("runs"));
+      try {
+         Files.createDirectories(directory);
+         try (var handle = Files.newDirectoryStream(directory)) {
+            if (!(handle instanceof SecureDirectoryStream<?>)
+               || !Files.getFileStore(directory).supportsFileAttributeView(PosixFileAttributeView.class)) {
+               throw new IllegalStateException("Runner evidence requires secure directory handles and POSIX permissions");
+            }
+         }
+         Path probe = Files.createTempDirectory(directory, "testflow-fs-",
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+         Path source = runsRoot.resolve(probe.getFileName()).resolve("source");
+         try {
+            byte[] check = {1};
+            Files.write(source, check, StandardOpenOption.CREATE_NEW);
+            byte[] observed = readOwnedArtifact(source, artifactAttributes(source), ARTIFACT_READS, false);
+            if (!java.util.Arrays.equals(check, observed))
+               throw new IllegalStateException("Runner evidence filesystem returned different bytes before execution");
+         } finally {
+            Files.deleteIfExists(source);
+            Files.deleteIfExists(probe);
+         }
+      } catch (IOException | UnsupportedOperationException e) {
+         throw new IllegalStateException("Runner evidence filesystem check failed before execution", e);
+      }
+   }
+
    private List<ArtifactRef> artifacts(String runId) {
+      if (runId == null || !RUN_ID.matcher(runId).matches() || runId.contains("..")) {
+         throw new SecurityException("invalid artifact run id: " + runId);
+      }
       List<ArtifactRef> artifacts = new ArrayList<>();
       addArtifact(artifacts, "runs/" + runId + "/" + META_FILE);
       addArtifact(artifacts, "runs/" + runId + "/" + EVENTS_FILE);
@@ -626,16 +722,268 @@ public final class KarateRunGateway implements RunGateway {
       for (String name : NATIVE_REPORT_FILES) {
          addArtifact(artifacts, "runs/" + runId + "/" + name);
       }
+      List<String> closure = new ArrayList<>();
+      String prefix = "runs/" + runId + "/";
+      int[] visited = {0};
+      if (artifactAttributes(projectRoot.resolve(prefix + "index.html")) != null) {
+         closure.add(prefix + "index.html");
+         visited[0]++;
+      }
+      collectClosure(prefix + "feature-html", 1, closure, visited);
+      collectClosure(prefix + "res", MAX_RESOURCE_DEPTH, closure, visited);
+      collectClosure(prefix + "embeds", 1, closure, visited);
+      closure.sort(String::compareTo);
+      for (String relative : closure) {
+         int before = artifacts.size();
+         addArtifact(artifacts, relative);
+         if (artifacts.size() == before) {
+            throw new IllegalStateException("enumerated native artifact disappeared: " + relative);
+         }
+      }
       return List.copyOf(artifacts);
+   }
+
+   private void collectClosure(String relative, int maxDepth, List<String> closure, int[] visited) {
+      Path directory = projectRoot.resolve(relative);
+      BasicFileAttributes attributes = artifactAttributes(directory);
+      if (attributes == null) return;
+      if (!attributes.isDirectory()) {
+         throw new IllegalStateException("native report directory is not a directory: " + relative);
+      }
+      try (var paths = Files.walk(directory, maxDepth)) {
+         var iterator = paths.iterator();
+         while (iterator.hasNext()) {
+            Path path = iterator.next();
+            if (++visited[0] > MAX_ARTIFACTS) {
+               throw new IllegalStateException("native report enumeration exceeds " + MAX_ARTIFACTS);
+            }
+            BasicFileAttributes entry = artifactAttributes(path);
+            if (entry == null) throw new IllegalStateException("native report entry disappeared: " + path);
+            if (entry.isDirectory()) {
+               if (!path.equals(directory) && directory.relativize(path).getNameCount() >= maxDepth) {
+                  throw new IllegalStateException("native report directory at depth bound: " + path);
+               }
+            } else if (!entry.isRegularFile()) {
+               throw new IllegalStateException("native report entry is not a regular file: " + path);
+            } else if (!relative.endsWith("/feature-html") || path.getFileName().toString().endsWith(".html")) {
+               closure.add(projectRoot.relativize(path).toString().replace('\\', '/'));
+            }
+         }
+      } catch (IOException | UncheckedIOException e) {
+         throw new IllegalStateException("cannot enumerate native report closure: " + relative, e);
+      }
    }
 
    private void addArtifact(List<ArtifactRef> artifacts, String relative) {
       Path path = projectRoot.resolve(relative);
-      if (!Files.isRegularFile(path)) {
-         return;
+      BasicFileAttributes attributes = artifactAttributes(path);
+      if (attributes == null) return;
+      if (!attributes.isRegularFile()) {
+         throw new IllegalStateException("run artifact is not a regular file: " + relative);
       }
-      byte[] bytes = read(path);
+      if (artifacts.stream().anyMatch(ref -> ref.path().equals(relative))) {
+         throw new IllegalStateException("duplicate run artifact: " + relative);
+      }
+      if (artifacts.size() >= MAX_ARTIFACTS || attributes.size() > MAX_ARTIFACT_BYTES) {
+         throw new IllegalStateException("run artifact count or byte limit exceeded: " + relative);
+      }
+      byte[] bytes = readOwnedArtifact(path, attributes);
       artifacts.add(new ArtifactRef(relative, Sha256.a(bytes), bytes.length));
+   }
+
+   private byte[] readOwnedArtifact(Path path, BasicFileAttributes expected) {
+      return readOwnedArtifact(path, expected, ARTIFACT_READS);
+   }
+
+   private byte[] readOwnedArtifact(Path path, BasicFileAttributes expected, ExecutorService executor) {
+      return readOwnedArtifact(path, expected, executor, true);
+   }
+
+   private byte[] readOwnedArtifact(Path path, BasicFileAttributes expected, ExecutorService executor,
+                                    boolean notifyObservers) {
+      try {
+         if (executor instanceof ThreadPoolExecutor pool) pool.purge();
+         CountDownLatch started = new CountDownLatch(1);
+         long[] startedAt = {0}; // published to the waiting caller by the start latch
+         var task = executor.submit(() -> {
+            startedAt[0] = System.nanoTime();
+            started.countDown();
+            if (!ARTIFACT_READER.tryAcquire(ARTIFACT_READ_SECONDS, TimeUnit.SECONDS)) {
+               throw new IllegalStateException("artifact reader unavailable after bounded wait: " + path);
+            }
+            try { return readPinnedArtifact(path, expected, notifyObservers); }
+            finally { ARTIFACT_READER.release(); }
+         });
+         try {
+            if (!started.await(ARTIFACT_QUEUE_SECONDS, TimeUnit.SECONDS)) {
+               task.cancel(true);
+               throw new IllegalStateException("artifact reader queue wait timed out: " + path);
+            }
+            long remaining = TimeUnit.SECONDS.toNanos(ARTIFACT_READ_SECONDS)
+               - (System.nanoTime() - startedAt[0]);
+            return task.get(Math.max(0, remaining), TimeUnit.NANOSECONDS);
+         } catch (TimeoutException e) {
+            task.cancel(true);
+            throw new IllegalStateException("artifact open/read timed out: " + path, e);
+         } catch (InterruptedException e) {
+            task.cancel(true);
+            throw e;
+         } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException failure) throw failure;
+            throw new IllegalStateException("cannot securely read run artifact: " + path, e.getCause());
+         } finally {
+            if (task.isCancelled() && executor instanceof ThreadPoolExecutor pool) pool.purge();
+         }
+      } catch (RejectedExecutionException e) {
+         throw new IllegalStateException("artifact reader rejected task: " + path, e);
+      } catch (InterruptedException e) {
+         Thread.currentThread().interrupt();
+         throw new IllegalStateException("artifact read interrupted: " + path, e);
+      }
+   }
+
+   private byte[] readPinnedArtifact(Path path, BasicFileAttributes expected, boolean notifyObservers) {
+      Path relative = projectRoot.relativize(path);
+      Path owned = projectRootReal.resolve(relative.subpath(0, 2));
+      Path nested = relative.subpath(2, relative.getNameCount());
+      try (var anchor = Files.newDirectoryStream(owned.getRoot())) {
+         if (!(anchor instanceof SecureDirectoryStream<Path> secure)) {
+            throw new SecurityException("provider cannot securely open run artifacts: " + path);
+         }
+         return withArtifactDirectory(secure, owned.getRoot().relativize(owned), ownedDirectory ->
+            withArtifactDirectory(ownedDirectory, nested.getParent(), parent ->
+               readBoundArtifact(ownedDirectory, parent, nested.getFileName(), owned, path, expected, notifyObservers)));
+      } catch (IOException | UnsupportedOperationException e) {
+         throw new SecurityException("cannot open confined run artifact: " + path, e);
+      }
+   }
+
+   private byte[] withArtifactDirectory(SecureDirectoryStream<Path> directory, Path relative,
+                                       ArtifactDirectoryRead read) throws IOException {
+      if (relative == null) return read.apply(directory);
+      Path component = relative.getName(0);
+      BasicFileAttributes before = directory.getFileAttributeView(component,
+         BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).readAttributes();
+      if (!before.isDirectory() || before.isSymbolicLink() || before.fileKey() == null) {
+         throw new SecurityException("unsafe directory in artifact handle chain: " + component);
+      }
+      try (var child = directory.newDirectoryStream(component, LinkOption.NOFOLLOW_LINKS)) {
+         BasicFileAttributes opened = child.getFileAttributeView(BasicFileAttributeView.class).readAttributes();
+         if (!opened.isDirectory() || !before.fileKey().equals(opened.fileKey())) {
+            throw new SecurityException("artifact directory identity changed: " + component);
+         }
+         return relative.getNameCount() == 1 ? read.apply(child)
+            : withArtifactDirectory(child, relative.subpath(1, relative.getNameCount()), read);
+      }
+   }
+
+   @FunctionalInterface
+   private interface ArtifactDirectoryRead {
+      byte[] apply(SecureDirectoryStream<Path> directory) throws IOException;
+   }
+
+   private byte[] readBoundArtifact(SecureDirectoryStream<Path> ownedDirectory,
+                                    SecureDirectoryStream<Path> parent, Path leaf,
+                                    Path owned, Path path, BasicFileAttributes expected,
+                                    boolean notifyObservers) throws IOException {
+      var sourceView = parent.getFileAttributeView(leaf, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+      BasicFileAttributes before = sourceView.readAttributes();
+      requireSameArtifact(expected, before, path);
+      Path privateDirectory;
+      try {
+         privateDirectory = Files.createTempDirectory(owned, ".testflow-artifact-",
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+      } catch (IOException | UnsupportedOperationException e) {
+         throw new SecurityException("cannot create private artifact binding directory: " + path, e);
+      }
+      Path privateName = privateDirectory.getFileName();
+      Path boundName = privateDirectory.getFileSystem().getPath("artifact");
+      try {
+         try (var binding = ownedDirectory.newDirectoryStream(privateName, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+               var permissions = binding.getFileAttributeView(PosixFileAttributeView.class);
+               if (permissions == null) {
+                  throw new SecurityException("provider cannot verify private binding permissions: " + path);
+               }
+               var attributes = permissions.readAttributes();
+               var created = Files.readAttributes(privateDirectory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+               if (!attributes.isDirectory() || attributes.fileKey() == null
+                  || !attributes.fileKey().equals(created.fileKey())
+                  || !attributes.permissions().equals(PosixFilePermissions.fromString("rwx------"))) {
+                  throw new SecurityException("private artifact binding directory is not isolated: " + path);
+               }
+               if (notifyObservers) beforeArtifactOpen.accept(path);
+               // The link syscall binds one inode. Validate that inode before opening it;
+               // subsequent source-name swaps cannot redirect the controlled binding name.
+               // The 0700 directory excludes other users, not another writer under our own
+               // account (which can also rewrite the persisted receipts themselves).
+               Files.createLink(privateDirectory.resolve(boundName), path);
+               var boundView = binding.getFileAttributeView(boundName, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+               requireSameArtifact(before, boundView.readAttributes(), path);
+               try (var channel = binding.newByteChannel(boundName, Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
+                    var input = Channels.newInputStream(channel)) {
+                  if (notifyObservers) afterArtifactOpen.accept(path);
+                  byte[] bytes = input.readNBytes((int) MAX_ARTIFACT_BYTES + 1);
+                  if (bytes.length > MAX_ARTIFACT_BYTES || bytes.length != before.size()) {
+                     throw new SecurityException("run artifact bytes changed or exceeded limit: " + path);
+                  }
+                  requireSameArtifact(before, boundView.readAttributes(), path);
+                  requireSameArtifact(before, sourceView.readAttributes(), path);
+                  requireSameArtifact(before, artifactAttributes(path), path);
+                  return bytes;
+               }
+            } finally {
+               try { binding.deleteFile(boundName); }
+               catch (NoSuchFileException ignored) { /* no link was created */ }
+            }
+         } finally {
+            ownedDirectory.deleteDirectory(privateName);
+         }
+      } catch (IOException | UnsupportedOperationException e) {
+         throw new SecurityException("cannot create/read/clean private hard-link binding: " + path, e);
+      }
+   }
+
+   private static void requireSameArtifact(BasicFileAttributes expected, BasicFileAttributes actual, Path path) {
+      if (expected == null || actual == null || expected.fileKey() == null
+         || !actual.isRegularFile() || actual.isSymbolicLink()
+         || !expected.fileKey().equals(actual.fileKey()) || expected.size() != actual.size()
+         || !expected.lastModifiedTime().equals(actual.lastModifiedTime())) {
+         throw new SecurityException("run artifact identity changed or is unavailable: " + path);
+      }
+   }
+
+   /** Missing is allowed; unsafe, unresolvable or uninspectable is not missing. */
+   private BasicFileAttributes artifactAttributes(Path path) {
+      if (!path.startsWith(projectRoot) || !path.normalize().equals(path)) {
+         throw new SecurityException("run artifact escapes its owned run: " + path);
+      }
+      Path relative = projectRoot.relativize(path);
+      if (relative.getNameCount() < 2 || !"runs".equals(relative.getName(0).toString())
+         || !RUN_ID.matcher(relative.getName(1).toString()).matches()
+         || relative.getName(1).toString().contains("..")) {
+         throw new SecurityException("run artifact has no owned run: " + path);
+      }
+      Path owned = projectRoot.resolve(relative.subpath(0, 2));
+      Path current = projectRoot;
+      BasicFileAttributes attributes = null;
+      try {
+         for (Path component : relative) {
+            current = current.resolve(component);
+            attributes = Files.readAttributes(current, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (attributes.isSymbolicLink()) {
+               throw new SecurityException("symbolic link in run artifact path: " + current);
+            }
+         }
+         if (!path.toRealPath().startsWith(owned.toRealPath())) {
+            throw new SecurityException("run artifact resolves outside its owned run: " + path);
+         }
+         return attributes;
+      } catch (NoSuchFileException e) {
+         return null;
+      } catch (IOException e) {
+         throw new IllegalStateException("cannot inspect run artifact: " + path, e);
+      }
    }
 
    private byte[] evidenceBytes(RunEvidence evidence) {

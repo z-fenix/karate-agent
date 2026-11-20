@@ -27,6 +27,11 @@ public final class ExportRedactor {
       return out.append(BugDraftService.redact(configured.apply(value.substring(start)))).toString();
    }
 
+   /** Checks the configured masking policy without applying generic text heuristics. */
+   public boolean hasConfiguredSecret(String value) {
+      return value != null && !value.equals(configured.apply(value));
+   }
+
    public Object value(Object value) {
       if (value instanceof String text) return text(text);
       if (value instanceof Map<?,?> map) {

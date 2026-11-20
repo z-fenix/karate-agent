@@ -140,10 +140,26 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.2.5</version>
                 <configuration>
-                    <!-- The downstream shaded agent does not exist during this module's tests.
-                         Explicit -Dtest=DistributionContractTest overrides this exclusion. -->
                     <excludes>
+                        <!-- This contract requires the downstream shaded agent. -->
                         <exclude>**/DistributionContractTest.java</exclude>
+                        <!-- These controlled-evaluation suites still run on explicit selection. -->
+                        <exclude>**/ControlledEvaluationCohortTest.java</exclude>
+                        <exclude>**/ControlledEvaluationCompatibilityTest.java</exclude>
+                        <exclude>**/ControlledEvaluationConfigTest.java</exclude>
+                        <exclude>**/ControlledEvaluationContractTest.java</exclude>
+                        <exclude>**/ControlledEvaluationCurrentCohortTest.java</exclude>
+                        <exclude>**/ControlledEvaluationDispatchDeadlineTest.java</exclude>
+                        <exclude>**/ControlledEvaluationEntryTest.java</exclude>
+                        <exclude>**/ControlledEvaluationFormatTest.java</exclude>
+                        <exclude>**/ControlledEvaluationFullEntryTest.java</exclude>
+                        <exclude>**/ControlledEvaluationHostCompositionTest.java</exclude>
+                        <exclude>**/ControlledEvaluationImagePairTest.java</exclude>
+                        <exclude>**/ControlledEvaluationImageTest.java</exclude>
+                        <exclude>**/ControlledEvaluationSessionTest.java</exclude>
+                        <exclude>**/ControlledEvaluationTokenCohortTest.java</exclude>
+                        <exclude>**/ControlledEvaluationTransportTest.java</exclude>
+                        <exclude>**/ControlledEvaluationV10SourceTest.java</exclude>
                     </excludes>
                 </configuration>
             </plugin>

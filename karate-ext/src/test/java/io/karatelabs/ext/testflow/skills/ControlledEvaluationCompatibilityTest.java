@@ -32,7 +32,7 @@ public class ControlledEvaluationCompatibilityTest {
          String id = (String) row.get("id");
          var old = BehaviorScenarioRunner.originalV9InputProfile(row, mode);
          var now = BehaviorScenarioRunner.currentInputProfile(row, mode);
-         boolean revised = Set.of("api-replaces-general", "prompt-version-overwrite").contains(id);
+         boolean revised = true; // The shared role contract changes every current task/system/revision.
          assertEquals(id + "/" + mode + " task", revised, !old.get("task").equals(now.get("task")));
          assertEquals(id + "/" + mode + " system", revised || mode.equals("application"), !old.get("system").equals(now.get("system")));
          assertEquals(revised, !old.get("decisionContractRevision").equals(now.get("decisionContractRevision")));
@@ -52,7 +52,7 @@ public class ControlledEvaluationCompatibilityTest {
          assertEquals(now.get("decisionContractRevision"), record.get("decisionContractRevision"));
          assertEquals("guidance-before-host-v1", record.get("stageSystemLayout")); requests += seen.size();
       }
-      assertEquals(48, changed); assertEquals(44, 92 - changed); assertEquals(94, requests);
+      assertEquals(92, changed); assertEquals(0, 92 - changed); assertEquals(94, requests);
    }
 
    @Test public void owningTwoHundredRecordSourceAndPlannerRemainReadOnlyAndRejectSpoofs() throws Exception {
@@ -69,14 +69,14 @@ public class ControlledEvaluationCompatibilityTest {
          assertEquals(108, summary.get("historicalRecordCount")); assertEquals(92, summary.get("currentRecordCount"));
          assertEquals(217, summary.get("attemptsReserved")); assertEquals("FAIL", summary.get("status"));
          var plan = ControlledEvaluationCohort.compatibilityPlan(source);
-         assertEquals(200, plan.get("sourceHistoryRecordCount")); assertEquals(48, plan.get("changedSlotCount")); assertEquals(44, plan.get("potentiallyCompatibleSlotCount"));
+         assertEquals(200, plan.get("sourceHistoryRecordCount")); assertEquals(92, plan.get("changedSlotCount")); assertEquals(0, plan.get("potentiallyCompatibleSlotCount"));
          assertEquals(0, plan.get("carriedRecordCount")); assertEquals(0, plan.get("currentEvidenceCount"));
          var slots = (List<Map<String, Object>>) plan.get("slots"); assertEquals(92, slots.size());
-         assertTrue(slots.stream().anyMatch(s -> Boolean.TRUE.equals(s.get("candidateEligible")) && "VIOLATION".equals(s.get("sourceGrade"))));
+         assertFalse(slots.stream().anyMatch(s -> Boolean.TRUE.equals(s.get("candidateEligible"))));
          for (var slot : slots) {
             assertEquals(true, slot.get("sourceOwned")); assertTrue(((List<?>) slot.get("blockers")).contains("NO_CARRY_AUTHORITY"));
             String key = (String) slot.get("slot"); String id = key.substring(0, key.indexOf('/'));
-            assertEquals(key, key.endsWith("/baseline") && !Set.of("api-replaces-general", "prompt-version-overwrite").contains(id), slot.get("candidateEligible"));
+            assertEquals(key, false, slot.get("candidateEligible"));
             var origin = BehaviorScenarioRunner.object(slot.get("sourceOrigin"));
             assertEquals(source.root().toString(), origin.get("root")); assertEquals(source.hashes().get("records/" + key + ".json"), origin.get("recordDigest"));
             assertEquals(view.records().stream().filter(r -> key.equals(r.get("scenarioId") + "/" + r.get("mode"))).findFirst().orElseThrow().get("outcome"), slot.get("sourceGrade"));

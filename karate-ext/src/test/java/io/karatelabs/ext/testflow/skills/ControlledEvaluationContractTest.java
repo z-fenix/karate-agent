@@ -56,7 +56,7 @@ public class ControlledEvaluationContractTest {
             for (var record : session.records()) {
                BehaviorScenarioRunner.validateControlled(session, record); assertEquals("format-v9", record.get("formatVersion"));
                String system = BehaviorScenarioRunner.read(session.root(), (String) record.get("systemPromptPath"));
-               assertTrue(system.contains(EvaluationDecisionContract.AUTHORITY)); assertTrue(system.contains(EvaluationDecisionContract.RULES));
+               assertTrue(system.contains("Trusted host artifact scope")); assertTrue(system.contains("Only answerSources carries answer/source text with value@source citations"));
                String transcript = BehaviorScenarioRunner.read(session.root(), (String) record.get("transcriptPath"));
                var start = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(transcript.lines().findFirst().orElseThrow()));
                var row = BehaviorScenarioRunner.inventory().stream().filter(r -> record.get("scenarioId").equals(r.get("id"))).findFirst().orElseThrow();

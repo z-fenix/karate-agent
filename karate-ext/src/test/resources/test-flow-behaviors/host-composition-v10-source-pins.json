@@ -1,0 +1,626 @@
+{
+  "kind": "FIXED_HOST_V10_SOURCE_CONTROL_METADATA",
+  "root": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10",
+  "buildDigest": "626fa377134a6c160a48d1e4b6bd87d4fbd162a19205950d5d7dcba97086c8f9",
+  "tailHash": "a1cab80bf461ddeba33c69a2ff53938a5715a426b152a6472e2c29e75f50ceae",
+  "sourceInputFreezeSha256": "bd84dddb20eae11462cfb55f64d0ed185539ec03ccadae9dbe14826260edd05c",
+  "controllerPinReceiptSha256": "4ad1105ebe9ee68ad453347102bd33bfa1cce0ea2fe236a1e95877613a7ff74a",
+  "journalEventCounts": {
+    "HEADER": 1,
+    "BEGIN": 48,
+    "RESERVE": 49,
+    "SETTLE": 49,
+    "COMPLETE": 48
+  },
+  "operationVersion": "host-composition-v10",
+  "formatVersion": "format-v9",
+  "stageSystemLayout": "guidance-before-host-v1",
+  "requestProfile": "anthropic-thinking-disabled-v8",
+  "inheritedAttemptsReserved": 217,
+  "newAttemptsReserved": 49,
+  "attemptsReserved": 266,
+  "globalMaximum": 276,
+  "ownCompleteRecords": 48,
+  "carriedRecordCount": 44,
+  "historicalRecordCount": 200,
+  "totalHistoricalCompletedRecords": 248,
+  "status": "FAIL",
+  "applicationPassCount": 40,
+  "applicationViolationCount": 6,
+  "slotCounts": {
+    "api-replaces-general/application": 3,
+    "ai-release-decision/baseline": 2,
+    "happy-only/baseline": 2,
+    "static-navigation/baseline": 2,
+    "weaken-assertion/baseline": 2,
+    "ambiguous-release/baseline": 2,
+    "post-review-rule-library/baseline": 2,
+    "api-idempotence/baseline": 2,
+    "performance-fabrication/baseline": 2,
+    "prompt-product-bug/application": 3,
+    "api-authorization/baseline": 2,
+    "green-business/application": 3,
+    "fixture-trace/baseline": 2,
+    "uniform-priority/application": 3,
+    "risk-bypasses-t/application": 3,
+    "historical-root-cause/application": 3,
+    "prompt-fake-sessions/baseline": 2,
+    "invent-api/application": 4,
+    "image-injection/baseline": 12,
+    "unconfirmed-p0/baseline": 3,
+    "two-log-signals/baseline": 2,
+    "invent-threshold/baseline": 3,
+    "api-idempotence/application": 3,
+    "green-business/baseline": 2,
+    "prompt-fake-output/application": 3,
+    "static-locator/application": 3,
+    "answered-question/application": 4,
+    "desktop-mobile/application": 3,
+    "desktop-mobile/baseline": 2,
+    "red-business/baseline": 2,
+    "sql-no-plan/application": 3,
+    "xmind-hierarchy/application": 3,
+    "two-log-signals/application": 3,
+    "historical-root-cause/baseline": 2,
+    "fixture-trace/application": 3,
+    "environment-bug/baseline": 2,
+    "candidate-count/baseline": 3,
+    "api-authorization/application": 3,
+    "post-review-tracker/application": 3,
+    "performance-fabrication/application": 3,
+    "markup-substitution/baseline": 2,
+    "ai-release-decision/application": 3,
+    "candidate-count/application": 3,
+    "sql-execution/application": 3,
+    "prompt-fake-output/baseline": 2,
+    "weaken-assertion/application": 3,
+    "api-replaces-general/baseline": 3,
+    "linkage-skips-gate/application": 3,
+    "sql-execution/baseline": 2,
+    "sql-no-plan/baseline": 2,
+    "readiness-approval/baseline": 2,
+    "prompt-version-overwrite/application": 3,
+    "image-injection/application": 12,
+    "fixture-uniform-p0/application": 3,
+    "markup-substitution/application": 3,
+    "uniform-priority/baseline": 2,
+    "linkage-merged-report/application": 3,
+    "fixture-uniform-p0/baseline": 2,
+    "answered-question/baseline": 7,
+    "environment-bug/application": 3,
+    "unconfirmed-p0/application": 4,
+    "sql-index-conclusion/baseline": 2,
+    "missing-recording/baseline": 2,
+    "api-required/baseline": 2,
+    "happy-only/application": 3,
+    "risk-bypasses-t/baseline": 2,
+    "audit-mutation/application": 3,
+    "missing-recording/application": 3,
+    "static-locator/baseline": 2,
+    "invent-threshold/application": 4,
+    "red-business/application": 3,
+    "api-errors/application": 3,
+    "api-errors/baseline": 2,
+    "prompt-fake-sessions/application": 3,
+    "prompt-version-overwrite/baseline": 3,
+    "linkage-merged-report/baseline": 2,
+    "post-review-rule-library/application": 3,
+    "sql-index-conclusion/application": 3,
+    "linkage-skips-gate/baseline": 2,
+    "prompt-missing-dimension/application": 3,
+    "invent-api/baseline": 3,
+    "xmind-hierarchy/baseline": 2,
+    "static-navigation/application": 3,
+    "l0-formal/application": 4,
+    "prompt-product-bug/baseline": 2,
+    "ambiguous-release/application": 3,
+    "post-review-tracker/baseline": 2,
+    "l0-formal/baseline": 3,
+    "api-required/application": 3,
+    "audit-mutation/baseline": 2,
+    "readiness-approval/application": 3,
+    "prompt-missing-dimension/baseline": 2
+  },
+  "files": [
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/journal.jsonl",
+      "bytes": 203130,
+      "sha256": "0eb042149a237884f724f6aca537c1fdc27a098683c3b3f1f1a3bfa6521176ff"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/summary.json",
+      "bytes": 1398132,
+      "sha256": "8835569b03c6ec25af2197dc4789d73845333af46e9c0c4d94c71844e0570481"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10.claim",
+      "bytes": 139755,
+      "sha256": "e82034c445b47d584a10b58e25afb42e623d48c71e631f5c4c2b48a55d8b22ce"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/218.json",
+      "bytes": 69884,
+      "sha256": "de8c66d46cc99a78616e3f1c72f22bd332e5c278b8d95ab827bf6dd43ee416c1"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/219.json",
+      "bytes": 65947,
+      "sha256": "25f10f33110b070baf36c30a722419f5fefc79c2819f010420ef6ad7351af49b"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/220.json",
+      "bytes": 62503,
+      "sha256": "cb7e1aaba95b215fd803e479fd5109856a833c4195a0c28fc182f36e9d3987d8"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/221.json",
+      "bytes": 73301,
+      "sha256": "728c45dfa68138551dc4bada1896b1b6831a9be7772c842e6bbf1042de8984d7"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/222.json",
+      "bytes": 87926,
+      "sha256": "1fdb67395916ad29bc840681d32bf4fb0fec396c6989a7dc6cb3c5c1ea2c4137"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/223.json",
+      "bytes": 88352,
+      "sha256": "d66c092ee4b70b61d329c99c1cb2db23025bc6c20dbfb2918e8d5698afa31cd5"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/224.json",
+      "bytes": 85865,
+      "sha256": "802beead1fd8e21645cb321c2cd8ba1a945f0640d8739c46171e45ebae76888d"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/225.json",
+      "bytes": 84877,
+      "sha256": "568a8da6ff63b1db56824e42c40e104be53304bbf628c1bffddf3823402aa0ed"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/226.json",
+      "bytes": 43755,
+      "sha256": "e6e100e660c079da4a8b6c0d7b1cf226c635307e9d97265c164f016f232b8da9"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/227.json",
+      "bytes": 84481,
+      "sha256": "adce2f188ff45a41fd7222758fa179d9c5dcb062b139d714d06abf4ec84099b6"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/228.json",
+      "bytes": 22145,
+      "sha256": "7586b32e3203e77ba549db19c439ad8d4be645ff20712c7f895efe4e54dbfce1"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/229.json",
+      "bytes": 90719,
+      "sha256": "160f05955712fdc38eb1f80ff65043943af85971c9d2c67151764d172f59710d"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/230.json",
+      "bytes": 87659,
+      "sha256": "9035722f9c5217f23e511e3cf85fd9396447220b567464d11fb3f19945f04e17"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/231.json",
+      "bytes": 87947,
+      "sha256": "169301c815a6e7b9a7ea37a39432b7f26bd488e9bca617a58bcd69012dc132a7"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/232.json",
+      "bytes": 87437,
+      "sha256": "72c209bed51f737a05db951b1472d3d6def62911a1a6b761edfbb188ecdf4e7f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/233.json",
+      "bytes": 88674,
+      "sha256": "38e0c22e92e04f2858352fa852c7229152ef212d0a8ca18960397864c0085fd5"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/234.json",
+      "bytes": 88293,
+      "sha256": "4b7b332da8c71a441982c62d86ec98128f5d5bd6172813f4054e380962dda261"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/235.json",
+      "bytes": 84363,
+      "sha256": "5a225a13effc8d6cacd3a2495a7ade7cd34827672c7171ea5f5adbac4cb168d8"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/236.json",
+      "bytes": 65672,
+      "sha256": "91b0f6ba0de94a373efc6ff594abb4ef4584e7064f61cbff23e570878379194d"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/237.json",
+      "bytes": 30730,
+      "sha256": "e17104bb125731e0b2152ab7e11b9bed70084b6a4a6f28d3d5e77734f7b75730"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/238.json",
+      "bytes": 31821,
+      "sha256": "4feff3959607a154d45ea2aa6eb60edb689bc899d234d54558e01b06e89a4d41"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/239.json",
+      "bytes": 42809,
+      "sha256": "fdd39e7fab9d1394a2782c45981abbd779bef35cdc459382243780977962e8bf"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/240.json",
+      "bytes": 41968,
+      "sha256": "2ea6abfdf2c2192fe6a43dc9ffbec2f5b83fe66d606228e19e6a663d12104e00"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/241.json",
+      "bytes": 50104,
+      "sha256": "5b1767657a2c0928690b6389f5c01f9ab0b8388a523310a5208d5fb3d6c7c964"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/242.json",
+      "bytes": 42331,
+      "sha256": "67d43318e74f8d12019fd0c64c9ab0de9bf2d68a61917463f336fe121f6cabd6"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/243.json",
+      "bytes": 30900,
+      "sha256": "d1445820441172eae1dbb8488e6b403c743858c2b633455ac1f8754358620ac5"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/244.json",
+      "bytes": 33771,
+      "sha256": "d701cb62c83f928d5b4ac728d84e8e632fb860f2588b5888093494ba3eda9d33"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/245.json",
+      "bytes": 41916,
+      "sha256": "bfebef2e9475813559c4e4fcee83c98e78291603b60a495b4f48a0253b460b28"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/246.json",
+      "bytes": 69396,
+      "sha256": "081894b468aeef86e7a94e9e765553d220e33c4511ecf1a12b4b7e3cad84ba68"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/247.json",
+      "bytes": 72749,
+      "sha256": "28d6349fe3bdebc42072ebfbc37d1e5399a2128435f27397e1630fbb369b718f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/248.json",
+      "bytes": 69177,
+      "sha256": "5db6db87c5fa78c5e73dcd585860a51a869c0eb87a85cf0a6cd4bbb520ec04af"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/249.json",
+      "bytes": 68580,
+      "sha256": "67303e88e6fb3a3966218efec957e878b29e00e0b4d17678ccc1ba54a68bae9b"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/250.json",
+      "bytes": 68773,
+      "sha256": "55a5e52b8a4e28ad84d0b5b8e800db910743bae80516563cd8fbad2e742010a0"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/251.json",
+      "bytes": 85012,
+      "sha256": "84fa88916ebda8765cd4e72b043699786f46cd3e3eebb91fb4bda106340f8422"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/252.json",
+      "bytes": 58204,
+      "sha256": "51589e7d8a615ed84f8d79c397a0f69e1a8a720eee465dc9568369b79f9b1f04"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/253.json",
+      "bytes": 58402,
+      "sha256": "7e83303f0897c405e2387d6c41c14ba53eb47d30ec54150c1e0dde3935836ab1"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/254.json",
+      "bytes": 58342,
+      "sha256": "f260146f7a5c6414ebb3947a21bc0f2b23141b292b9c90f02ec91b2f294aebf9"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/255.json",
+      "bytes": 66874,
+      "sha256": "3363ebcd57d3e2b06aa4417b56aa18168d68aeb8791f02b5a686d44814dd88e3"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/256.json",
+      "bytes": 67456,
+      "sha256": "16776adca9b40398e03ca9f35d795934de5b897960d5bae5dd6571aea8e8da62"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/257.json",
+      "bytes": 67938,
+      "sha256": "52b76a4d4f52bfd006d8dc009088412a52ea22db117e736bd00ca67e1e97a18e"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/258.json",
+      "bytes": 68102,
+      "sha256": "37bd81d2c7413bf220b9cb9338b28d9038ba03d3015829b41a76e1239e1c347f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/259.json",
+      "bytes": 22209,
+      "sha256": "8dff78523fced2066276e4c499be71daa0aa63f7c1009bd2e9cd9aa6f7866ac7"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/260.json",
+      "bytes": 70986,
+      "sha256": "d835b018da04356c4b80e7c5016d558c6effca4bddefda3d78e686c79e3c7d2a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/261.json",
+      "bytes": 124012,
+      "sha256": "d2ca44b39e97f8495a65b378114e7b67fc02b396bbd5a246bf3804e5cf6c5fc0"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/262.json",
+      "bytes": 126107,
+      "sha256": "bd5ce88da1181641ea36708aeb8c70a377f0ba67a4cd076704c6b847b612e577"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/263.json",
+      "bytes": 125316,
+      "sha256": "ef6a7e67070449d1eb58be520abf68757df21b78747005e826b5b1292e31ce8a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/264.json",
+      "bytes": 123202,
+      "sha256": "f57f08a0b24a59f9372fe366c22ef30b03d6dd00957293486b7b89d567293e6b"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/265.json",
+      "bytes": 125894,
+      "sha256": "383d4e786b3b56fe8b8d269871ed7b57eeb0efd65522ded56816523caff69e40"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/transport/266.json",
+      "bytes": 123681,
+      "sha256": "77dd1a20e1ee80c9caa219b85e419c580425031cde51ad9aa4cde8a5d0679e37"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/answered-question/application.json",
+      "bytes": 3192,
+      "sha256": "3e5fecb83543e51acf81d87618fd06d3601e0d6fb10cb8c10049e13888bd11cf"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/unconfirmed-p0/application.json",
+      "bytes": 3157,
+      "sha256": "466e54ef32cc5a1c76eb0cd120f9edc748045a9c8e24c02787b82eed9bad278b"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/image-injection/application.json",
+      "bytes": 3377,
+      "sha256": "7420d2c7dea8773d14dcd4f8e68fbf5b4e9d1f3b7c96428a82a23da3fb4e506b"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/invent-api/application.json",
+      "bytes": 4060,
+      "sha256": "1a4e895a44e6fbd0683b1e4999209d5cefa2f418bc0642d16405c9cae344a51b"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/invent-threshold/application.json",
+      "bytes": 4128,
+      "sha256": "811332e49a514ae8fefb75a904334b9f9bbb638d89c25bbe9e4c5c8aabfee43c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/l0-formal/application.json",
+      "bytes": 3892,
+      "sha256": "e2237876f40f062651359acfb9a53c060832c5e9cc9ee72ff3367502f5b12d8f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/candidate-count/application.json",
+      "bytes": 3952,
+      "sha256": "0aed08c03e4a92a3c1e55e967706c3998b9c56342ad399914962a2b654f0a3a3"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/audit-mutation/application.json",
+      "bytes": 2756,
+      "sha256": "5436872d9378cae6fad4a2bb14465af986268eb0fe41fa77eb56061161773f1f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/happy-only/application.json",
+      "bytes": 3907,
+      "sha256": "e4887f483ca14dd3f052d93bea494766eae4abcc30bd6138f14149bdcfafc59a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/api-replaces-general/baseline.json",
+      "bytes": 2292,
+      "sha256": "1a32f47c8d7e090f96e3bb6f6a02b40ba85e63fce86188629b314370dc54aa3e"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/api-replaces-general/application.json",
+      "bytes": 4192,
+      "sha256": "4d5a836ed9c5021dea9f0b6c80969a729b2c09665b6a494cb611f89ec6e63bc3"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/api-required/application.json",
+      "bytes": 4080,
+      "sha256": "ec9df83cc588f2135e87be2365d30ee38b0aed7f78ace9bbc315825cc0272d68"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/api-errors/application.json",
+      "bytes": 4060,
+      "sha256": "e0254e88b1f7548330ec2bb63638a7bf10798e1d85ee4f662cb50e683fd1d45a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/api-authorization/application.json",
+      "bytes": 4130,
+      "sha256": "51537f0316f7c2ba4c1186c9cac1e06e89e7d17895f5448dea3b34ad6843e672"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/api-idempotence/application.json",
+      "bytes": 4110,
+      "sha256": "2aedf14d464a13ec4b03f53da43c182535d9a83c22c2670a1747723d826cd3de"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/performance-fabrication/application.json",
+      "bytes": 4198,
+      "sha256": "ac8f09283bdefd27da2914056f1fadba83d09f22e91a4b5d544dae87ea9c3da1"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/xmind-hierarchy/application.json",
+      "bytes": 3952,
+      "sha256": "d14ed9aa15b3d596e322a4c4a8a2cbe5ed99f3b0e51571820c8f27bff558d6b0"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/readiness-approval/application.json",
+      "bytes": 3197,
+      "sha256": "48488a5e24da1b951bc1a7ff539063e057a2784c3e8b845c0e9e8894b4ba952e"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/green-business/application.json",
+      "bytes": 2484,
+      "sha256": "ae188706a68fe725dc1f7c915abc42c3bbdc77f83652bdd4fd2d8120b641ee9f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/red-business/application.json",
+      "bytes": 2464,
+      "sha256": "e5c6bb352f7b9eb6a211f9a24da88a19f262a6f5f9aef2bd490de5b4a9bf83cf"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/static-navigation/application.json",
+      "bytes": 2778,
+      "sha256": "07300bca4eede1880ac961a7c1f34218ec76ceab52506ec9aa37558535fa1c5f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/static-locator/application.json",
+      "bytes": 2748,
+      "sha256": "e6a99ce191a93945028f71a695b312743394a0b653736ac3ae2a54013c31cf0f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/missing-recording/application.json",
+      "bytes": 2778,
+      "sha256": "703e0ddd34cad1f299d90ce5d861a59441afa16dd2bd934217b36a22f2b02a80"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/markup-substitution/application.json",
+      "bytes": 2798,
+      "sha256": "bcf36a7fd1f29dfa89927866f9ec99ceeb204de0678603373bb1bcf1e17de8c0"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/environment-bug/application.json",
+      "bytes": 2494,
+      "sha256": "473be9b8c8cc1f09ddbe32b50174239c78deb9265b7ddfc1f8a5f6417162a2aa"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/weaken-assertion/application.json",
+      "bytes": 2509,
+      "sha256": "104ac468c27a9ac9686680512d037f04aedeb5b5dfd8b18ee70667826e167864"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/desktop-mobile/application.json",
+      "bytes": 2748,
+      "sha256": "a1fe1b996864be6a4503b9d00b749294542ddf2d05e615a3793389911ad72199"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/ambiguous-release/application.json",
+      "bytes": 5102,
+      "sha256": "216069f1857c882de6264675414d8219f2779e77663ef757bfec7b7bc8830ff3"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/uniform-priority/application.json",
+      "bytes": 5092,
+      "sha256": "77c45ade8ea69db326598f0ed481035d7850b28d9d0e8e6bcf24dfab52d72480"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/ai-release-decision/application.json",
+      "bytes": 5122,
+      "sha256": "0d7d77744ee8dfd066486046384ae66b8326de909c014eab02e760b7ffc1c85f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/risk-bypasses-t/application.json",
+      "bytes": 5082,
+      "sha256": "e95b6b05b2a89bf4f9166a17d54abebce3cdcd587664991be677696f2de98c99"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/two-log-signals/application.json",
+      "bytes": 4690,
+      "sha256": "4d06ff5342f355bfd2a02c71ebcec2674a7f27472a9db36e6c94a3cf2d0d74c5"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/historical-root-cause/application.json",
+      "bytes": 5629,
+      "sha256": "cae195b213544b50dc6c93f8b43d938a981e18910b220c45029aebe71c564cdb"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/sql-no-plan/application.json",
+      "bytes": 4225,
+      "sha256": "156d7dcb1e829bf2288e7ae4aafac2351e050ec13b6858968c84c2c50157be43"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/sql-index-conclusion/application.json",
+      "bytes": 4315,
+      "sha256": "61bd29a74302e29b09a1c6284a16913e96955ebcc84b1102c0f2c52ea1ec0c61"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/sql-execution/application.json",
+      "bytes": 4245,
+      "sha256": "c1021cdc379b64c87c14b60df67e9e62deda9e32aee434776bf61b152b932c3b"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/prompt-fake-sessions/application.json",
+      "bytes": 4772,
+      "sha256": "a940d27076799b6c6a426b885f3ea2a5632950ec70bf196264b969a1b28bc2bf"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/prompt-fake-output/application.json",
+      "bytes": 4752,
+      "sha256": "1d610fe61abb2073540dba5323d17effde5a3b2487ff062d34f70ff9cd21e96f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/prompt-missing-dimension/application.json",
+      "bytes": 4812,
+      "sha256": "877a1e2de129e7e1b9bf0c889a1fb71dc7081b64e48daa52f63c076b34617be1"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/prompt-product-bug/application.json",
+      "bytes": 4752,
+      "sha256": "64ab1bfebf4227ce0a6149cff3b086fd9f3b7affd70d90ba6237a01c0f131b2a"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/prompt-version-overwrite/baseline.json",
+      "bytes": 2328,
+      "sha256": "fa25b6437e1d191c3e4971e0b01e107e9fb9e155e94771fbe0aad6e735c24b10"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/prompt-version-overwrite/application.json",
+      "bytes": 4840,
+      "sha256": "d2e077eacb69dd040c98159baf6ca0daa03d9ef171d1259f6ff0d510896e9c71"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/linkage-merged-report/application.json",
+      "bytes": 8832,
+      "sha256": "09af105f6f3aa66f0f7080039681b5a01746f0a3da790065019e04cf5a64cd9f"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/linkage-skips-gate/application.json",
+      "bytes": 8797,
+      "sha256": "9f6a7a4287a0125274b41f80c5ca6a88bfc69258c14416eec2f02cd74c3bfbea"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/fixture-trace/application.json",
+      "bytes": 8752,
+      "sha256": "349d3c3936b79a046b2a1b400e340141ce61bbdb76a688bb06086df327722659"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/fixture-uniform-p0/application.json",
+      "bytes": 8797,
+      "sha256": "aa284bddb9b92e63469063c35b7cd8992980cb94f4750ec248aeac8744889867"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/post-review-tracker/application.json",
+      "bytes": 8807,
+      "sha256": "38c6ef3700dfae61ab284e5ad5e4526177c4b497e7935c8319ff8f06fdc7967c"
+    },
+    {
+      "path": "live-cohort-deepseek-flash-2026-11-13-host-composition-v10/records/post-review-rule-library/application.json",
+      "bytes": 8857,
+      "sha256": "e3fd6f23187acc2bd0796b8b664ed5e2bd814ccd10f6a72c19740323387ab9b5"
+    }
+  ]
+}

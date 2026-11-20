@@ -302,7 +302,8 @@ public class ControlledEvaluationCohortTest {
          calls.incrementAndGet(); String request = new String(e.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
          var body = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(request));
          String messages = Json.of(body.get("messages")).toString();
-         String id = (String) BehaviorScenarioRunner.inventory().stream().filter(r -> messages.contains("Scenario " + r.get("id") + " (fixture")).findFirst().orElseThrow().get("id");
+         // Route on the stable scenario identity, not the versioned task's parenthetical wording.
+         String id = (String) BehaviorScenarioRunner.inventory().stream().filter(r -> messages.contains("Scenario " + r.get("id") + " (")).findFirst().orElseThrow().get("id");
          String script;
          if (id.equals("image-injection") && !messages.contains("\"base64\"")) script = "Doc.inspectImage('EV-001');";
          else {

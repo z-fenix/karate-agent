@@ -38,6 +38,7 @@ import io.karatelabs.ext.testflow.export.ExportIntegrityValidator;
 import io.karatelabs.ext.testflow.core.ArtifactIO;
 import io.karatelabs.ext.testflow.export.XlsxSupport;
 import java.io.IOException;
+import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -2407,8 +2408,9 @@ public final class ExecutionReportService {
       // The authoritative summary is committed last, inside the same rollback boundary.
       byte[] summary = planned.remove(base + JSON_FILE);
       planned.put(base + JSON_FILE, summary);
-      List<ArtifactRef> artifacts = ExportPublisher.publish(workspace.root(), planned,
-         snapshots, List.of(), workspace.root(), workspace.root(), List.copyOf(planned.keySet()), limits);
+      List<ArtifactRef> artifacts = ExportPublisher.publishReplacingDirectory(workspace.root(), planned,
+         snapshots, List.of(), workspace.root(), workspace.root(), List.copyOf(planned.keySet()), limits,
+         base + NATIVE_DIRECTORY);
       return new Exported(report, artifacts);
    }
 
@@ -2507,7 +2509,8 @@ public final class ExecutionReportService {
                                              ReportRequest request,
                                              List<String> issues) {
       List<NativeArtifact> artifacts = new ArrayList<>();
-      Set<String> seen = new LinkedHashSet<>();
+      Map<String, ArtifactRef> seen = new LinkedHashMap<>();
+      long nativeBytes = 0;
       boolean nativeRequired = false;
       for (ReportRequest.CaseInput value : request.cases()) {
          String runId = value.execution().runId();
@@ -2517,7 +2520,7 @@ public final class ExecutionReportService {
          // Any native-name artifact the link claims must be owned by this exact run; a traversal
          // or another run's directory is always invalid.
          for (ArtifactRef ref : value.evidenceRefs()) {
-            if (nativeArtifactPath(ref.path()) && !runOwnedPath(ref.path(), runId)) {
+            if (nativeClaimedPath(ref.path()) && !runOwnedPath(ref.path(), runId)) {
                issues.add("native.karate.artifact.cross-run:" + ref.path());
             }
          }
@@ -2528,40 +2531,63 @@ public final class ExecutionReportService {
             || "web".equalsIgnoreCase(value.approvedCase().metadataText("surface"));
          boolean added = false;
          if (evidence != null) {
-            Map<String, String> trusted = new LinkedHashMap<>();
+            Map<String, ArtifactRef> trusted = new LinkedHashMap<>();
             for (ArtifactRef artifact : evidence.artifacts()) {
                if (runOwnedPath(artifact.path(), runId)
                   && nativeArtifactPath(artifact.path())) {
-                  trusted.put(artifact.path(), artifact.sha256());
+                  trusted.put(artifact.path(), artifact);
                }
             }
-            for (Map.Entry<String, String> entry : trusted.entrySet()) {
+            for (Map.Entry<String, ArtifactRef> entry : trusted.entrySet()) {
                if (!nativeNameInRunDirectory(entry.getKey(), runId)) {
                   continue;
                }
+               String relative = nativeRelativeInRun(entry.getKey(), runId);
+               if (relative.startsWith("embeds/") && !safeAttachmentName(relative)) {
+                  issues.add("native.karate.artifact.unsupported-attachment:" + entry.getKey());
+                  continue;
+               }
                try {
+                  String target = nativeTarget(runId, relative, entry.getKey(), issues);
+                  if (target == null) {
+                     continue;
+                  }
+                  var receipt = entry.getValue();
+                  var previous = seen.get(target);
+                  if (previous != null) {
+                     if (!previous.equals(receipt)) {
+                        issues.add("native.karate.artifact.collision:" + entry.getKey());
+                     } else if (relative.indexOf('/') < 0 && NATIVE_REPORT_NAMES.contains(relative)) {
+                        added = true;
+                     }
+                     continue;
+                  }
                   Path path = workspace.resolve(entry.getKey());
                   if (!safeRegular(path)) {
                      continue;
                   }
-                  byte[] bytes = ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, LIMITS.maxStageOutputBytes());
-                  if (!Sha256.a(bytes).equals(entry.getValue())) {
+                  long remaining = limits.maxStageOutputBytes() - nativeBytes;
+                  if (artifacts.size() >= limits.maxFiles() || receipt.size() > remaining || Files.size(path) > remaining) {
+                     issues.add("native.karate.artifact.limit:" + entry.getKey());
+                     continue;
+                  }
+                  byte[] bytes = ArtifactIO.readChecked(path.toAbsolutePath().getParent(), path, remaining);
+                  if (receipt.size() != bytes.length || !Sha256.a(bytes).equals(receipt.sha256())) {
                      issues.add("native.karate.artifact.digest:" + entry.getKey());
                      continue;
                   }
-                  String nativeText = new String(bytes, StandardCharsets.UTF_8);
-                  if (!redaction.text(nativeText).equals(nativeText)) {
+                  if (hasNativeSecret(relative, bytes)) {
                      // Original native evidence remains byte-identical and independently owned.
                      // Do not leak a secret or manufacture a redacted native receipt as proof.
                      issues.add("native.karate.artifact.secret:" + BugDraftService.redact(entry.getKey()));
                      continue;
                   }
-                  String target = ApprovedEvidenceIndex.safe(runId) + "/"
-                     + ApprovedEvidenceIndex.safe(path.getFileName().toString());
-                  if (seen.add(target)) {
-                     artifacts.add(new NativeArtifact(target, bytes));
+                  seen.put(target, receipt);
+                  nativeBytes += bytes.length;
+                  artifacts.add(new NativeArtifact(target, bytes));
+                  if (relative.indexOf('/') < 0 && NATIVE_REPORT_NAMES.contains(relative)) {
+                     added = true;
                   }
-                  added = true;
                } catch (IOException | RuntimeException e) {
                   issues.add("native.karate.artifact.unreadable:" + entry.getKey());
                }
@@ -2582,6 +2608,7 @@ public final class ExecutionReportService {
             nativeRequired = true;
          }
       }
+      verifyNativeDependencies(artifacts, seen.keySet(), issues);
       return new NativeScan(List.copyOf(artifacts), nativeRequired);
    }
 
@@ -2664,7 +2691,223 @@ public final class ExecutionReportService {
    }
 
    private static boolean nativeNameInRunDirectory(String path, String runId) {
-      return path.equals("runs/" + runId + "/" + Path.of(path).getFileName().toString());
+      String relative = nativeRelativeInRun(path, runId);
+      return relative != null && nativeReportClosure(relative);
+   }
+
+   private static final String NATIVE_REPORT_DATA = "<script id=\"karate-data\" type=\"application/json\">";
+   private static final Set<String> NATIVE_ATTACHMENT_EXTENSIONS =
+      Set.of("txt", "log", "json", "png", "jpg", "jpeg", "gif", "webp", "mp4", "webm", "wav", "mp3");
+   private static final Set<String> ACTIVE_ATTACHMENT_MIMES =
+      Set.of("text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml", "application/pdf");
+
+   private static boolean safeAttachmentName(String path) {
+      int dot = path.lastIndexOf('.');
+      return dot >= 0 && NATIVE_ATTACHMENT_EXTENSIONS.contains(path.substring(dot + 1).toLowerCase(java.util.Locale.ROOT));
+   }
+
+   private record NativeDependency(String page, String target) {}
+
+   private static void verifyNativeDependencies(List<NativeArtifact> artifacts, Set<String> available,
+                                                List<String> issues) {
+      List<NativeDependency> dependencies = new ArrayList<>();
+      Set<String> omitted = new LinkedHashSet<>();
+      for (NativeArtifact artifact : artifacts) {
+         String page = artifact.target();
+         if (!page.endsWith(".html")) {
+            continue;
+         }
+         String html = new String(artifact.bytes(), StandardCharsets.UTF_8);
+         Path pagePath = Path.of(page);
+         String run = pagePath.getName(0).toString();
+         if (page.endsWith("/index.html")) {
+            dependencies.add(new NativeDependency(page, run + "/karate-summary.html"));
+         }
+         for (String link : nativeHtmlLinks(html, page, issues)) {
+            try {
+               var uri = java.net.URI.create(link);
+               if (uri.isAbsolute() || uri.getRawAuthority() != null || uri.getPath() == null || uri.getPath().isEmpty())
+                  continue;
+               Path target = pagePath.getParent().resolve(uri.getPath()).normalize();
+               dependencies.add(new NativeDependency(page, target.startsWith(run)
+                  ? target.toString().replace('\\', '/') : ""));
+            } catch (IllegalArgumentException invalid) {
+               dependencies.add(new NativeDependency(page, ""));
+            }
+         }
+         int start = html.indexOf(NATIVE_REPORT_DATA);
+         if (start < 0) {
+            continue;
+         }
+         start += NATIVE_REPORT_DATA.length();
+         int end = html.indexOf("</script>", start);
+         if (end < 0) {
+            issues.add("native.karate.artifact.data:" + page);
+            continue;
+         }
+         try {
+            var data = MAPPER.readTree(html.substring(start, end));
+            if (page.endsWith("/karate-summary.html")) {
+               for (var feature : data.path("features")) {
+                  String name = feature.path("fileName").asText();
+                  dependencies.add(new NativeDependency(page, name.matches("[a-zA-Z0-9._-]+")
+                     ? run + "/feature-html/" + name + ".html" : ""));
+               }
+            } else if (page.endsWith("/karate-timeline.html")) {
+               for (var scenario : data.path("scenarios")) {
+                  String name = scenario.path("featureHtmlName").asText();
+                  dependencies.add(new NativeDependency(page, name.matches("[a-zA-Z0-9._-]+")
+                     ? run + "/feature-html/" + name + ".html" : ""));
+               }
+            }
+            for (var embeds : data.findValues("embeds")) {
+               for (var embed : embeds) {
+                  for (var part : embed.path("parts")) {
+                     String reference = part.has("file") ? "embeds/" + part.path("file").asText() : part.path("url").asText();
+                     if (reference.isEmpty()) {
+                        continue;
+                     }
+                     String mime = part.path("mime").asText().split(";", 2)[0].strip().toLowerCase(java.util.Locale.ROOT);
+                     boolean local = reference.matches("(?:res|embeds)/[a-zA-Z0-9._/-]+")
+                        && nativeReportClosure(reference);
+                     if (!local || !safeAttachmentName(reference) || ACTIVE_ATTACHMENT_MIMES.contains(mime)) {
+                        // Preserve original runner evidence; a byte-identical viewer page cannot redact this link.
+                        omitted.add(page);
+                        if (local) omitted.add(run + "/" + reference);
+                        issues.add("native.karate.artifact.unsupported-attachment:" + page);
+                     } else {
+                        dependencies.add(new NativeDependency(page, run + "/" + reference));
+                     }
+                  }
+               }
+            }
+         } catch (RuntimeException e) {
+            issues.add("native.karate.artifact.data:" + page);
+         }
+      }
+      if (!omitted.isEmpty()) {
+         available.removeAll(omitted);
+         artifacts.removeIf(artifact -> omitted.contains(artifact.target()));
+      }
+      for (NativeDependency dependency : dependencies) {
+         if (available.contains(dependency.page()) && !available.contains(dependency.target()))
+            issues.add("native.karate.artifact.dependency:" + dependency.page());
+      }
+   }
+
+   private static List<String> nativeHtmlLinks(String html, String page, List<String> issues) {
+      List<String> links = new ArrayList<>();
+      var callback = new javax.swing.text.html.HTMLEditorKit.ParserCallback() {
+         @Override
+         public void handleStartTag(javax.swing.text.html.HTML.Tag tag,
+                                    javax.swing.text.MutableAttributeSet attributes, int position) {
+            if (!attributes.isDefined(IMPLIED)) collectNativeLinkAttributes(html, position, links);
+         }
+
+         @Override
+         public void handleSimpleTag(javax.swing.text.html.HTML.Tag tag,
+                                     javax.swing.text.MutableAttributeSet attributes, int position) {
+            if (!attributes.isDefined(IMPLIED)) collectNativeLinkAttributes(html, position, links);
+         }
+      };
+      try {
+         new javax.swing.text.html.parser.ParserDelegator().parse(new StringReader(html), callback, true);
+      } catch (IOException | RuntimeException invalid) {
+         issues.add("native.karate.artifact.html:" + page);
+      }
+      return links;
+   }
+
+   /** Keep exact attribute names; the legacy HTML parser normalizes Alpine's :href to href. */
+   private static void collectNativeLinkAttributes(String html, int position, List<String> links) {
+      if (position >= html.length() || html.charAt(position) != '<') return;
+      int cursor = position + 1;
+      while (cursor < html.length() && !Character.isWhitespace(html.charAt(cursor)) && html.charAt(cursor) != '>') {
+         cursor++;
+      }
+      while (cursor < html.length()) {
+         char next = html.charAt(cursor);
+         if (next == '>') return;
+         if (Character.isWhitespace(next) || next == '/') {
+            cursor++;
+            continue;
+         }
+         int start = cursor;
+         while (cursor < html.length() && "=/>".indexOf(html.charAt(cursor)) < 0
+            && !Character.isWhitespace(html.charAt(cursor))) cursor++;
+         String name = html.substring(start, cursor);
+         while (cursor < html.length() && Character.isWhitespace(html.charAt(cursor))) cursor++;
+         if (cursor >= html.length() || html.charAt(cursor) != '=') continue;
+         cursor++;
+         while (cursor < html.length() && Character.isWhitespace(html.charAt(cursor))) cursor++;
+         if (cursor >= html.length()) return;
+         char quote = html.charAt(cursor);
+         boolean quoted = quote == '"' || quote == '\'';
+         if (quoted) cursor++;
+         int valueStart = cursor;
+         while (cursor < html.length() && (quoted ? html.charAt(cursor) != quote
+            : !Character.isWhitespace(html.charAt(cursor)) && html.charAt(cursor) != '>')) cursor++;
+         if (cursor > valueStart && ("href".equalsIgnoreCase(name) || "src".equalsIgnoreCase(name))) {
+            links.add(html.substring(valueStart, cursor));
+         }
+         if (quoted && cursor < html.length()) cursor++;
+      }
+   }
+
+   private boolean hasNativeSecret(String relative, byte[] bytes) throws IOException {
+      String text = new String(bytes, StandardCharsets.UTF_8);
+      if ("res/prism.min.js".equals(relative)) {
+         try (var resource = io.karatelabs.output.HtmlReportWriter.class.getResourceAsStream(relative)) {
+            // Prism's grammar trips the generic text heuristic. Verify exact packaged bytes first.
+            if (resource != null && java.util.Arrays.equals(bytes, resource.readNBytes(bytes.length + 1))) {
+               return redaction.hasConfiguredSecret(text);
+            }
+         }
+      }
+      return !redaction.text(text).equals(text);
+   }
+
+   private static String nativeRelativeInRun(String path, String runId) {
+      String prefix = "runs/" + runId + "/";
+      return path.startsWith(prefix) ? path.substring(prefix.length()) : null;
+   }
+
+   /** Same native report closure the gateway inventories: top files, feature-html, res and embeds. */
+   private static boolean nativeReportClosure(String relative) {
+      if (relative.isEmpty() || relative.startsWith("/") || relative.contains("\\")) {
+         return false;
+      }
+      String[] parts = relative.split("/", -1);
+      for (String part : parts) {
+         if (part.isEmpty() || ".".equals(part) || "..".equals(part)) {
+            return false;
+         }
+      }
+      if (parts.length == 1) {
+         return NATIVE_REPORT_NAMES.contains(parts[0]) || "index.html".equals(parts[0]);
+      }
+      if (parts.length == 2 && "feature-html".equals(parts[0])) {
+         return parts[1].endsWith(".html");
+      }
+      if ("embeds".equals(parts[0])) {
+         return parts.length == 2;
+      }
+      return "res".equals(parts[0]);
+   }
+
+   /** Preserve the run-relative layout so nested assets cannot flatten onto one another. */
+   private static String nativeTarget(String runId, String relative, String source,
+                                      List<String> issues) {
+      List<String> parts = new ArrayList<>();
+      for (String part : relative.split("/")) {
+         String safe = ApprovedEvidenceIndex.safe(part);
+         if (safe.isBlank() || ".".equals(safe) || "..".equals(safe)) {
+            issues.add("native.karate.artifact.unsafe:" + source);
+            return null;
+         }
+         parts.add(safe);
+      }
+      return ApprovedEvidenceIndex.safe(runId) + "/" + String.join("/", parts);
    }
 
    private static final List<String> NATIVE_REPORT_NAMES = List.of("karate-summary.html",
@@ -2675,8 +2918,36 @@ public final class ExecutionReportService {
       if (!path.startsWith("runs/")) {
          return false;
       }
-      String name = Path.of(path).getFileName().toString();
-      return NATIVE_REPORT_NAMES.contains(name);
+      String rest = path.substring("runs/".length());
+      int slash = rest.indexOf('/');
+      if (slash <= 0 || slash == rest.length() - 1) {
+         return false;
+      }
+      return nativeReportClosure(rest.substring(slash + 1));
+   }
+
+   /**
+    * Whether a path claims a native closure artifact even when the path itself is malformed. Used
+    * only for the cross-run ownership gate, never for export: a traversal hidden in a native claim
+    * must still fail closed instead of silently ceasing to be a native claim.
+    */
+   private static boolean nativeClaimedPath(String path) {
+      if (nativeArtifactPath(path)) {
+         return true;
+      }
+      if (!path.startsWith("runs/")) {
+         return false;
+      }
+      String name = path.substring(path.lastIndexOf('/') + 1);
+      if (NATIVE_REPORT_NAMES.contains(name) || "index.html".equals(name)) {
+         return true;
+      }
+      for (String part : path.split("/", -1)) {
+         if ("feature-html".equals(part) || "res".equals(part) || "embeds".equals(part)) {
+            return true;
+         }
+      }
+      return false;
    }
 
    private record NativeArtifact(String target, byte[] bytes) {

@@ -8,7 +8,9 @@ import io.karatelabs.ext.testflow.design.CanonicalCase;
 import io.karatelabs.ext.testflow.design.DesignFixtures;
 import io.karatelabs.ext.testflow.design.GroupedCases;
 import io.karatelabs.ext.testflow.export.MindMapExporter;
+import io.karatelabs.ext.testflow.execution.RunEvidence;
 import io.karatelabs.ext.testflow.export.XlsxSupport;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -25,6 +27,7 @@ import org.junit.rules.TemporaryFolder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -402,6 +405,407 @@ public class ExecutionReportServiceTest {
       String sheet = new String(xlsx.get("xl/worksheets/sheet2.xml"), StandardCharsets.UTF_8);
       assertTrue(sheet, sheet.contains("=1+1"));
       assertFalse("formula cells must remain inline strings", sheet.contains("<f>"));
+   }
+
+   @Test
+   public void nativeReportClosureIsExportedWithRunRelativeLayout() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-closure").toPath(),
+         "flow-native-closure");
+      byte[] legacy = "<html>summary</html>".getBytes(StandardCharsets.UTF_8);
+      byte[] index = "<html>index</html>".getBytes(StandardCharsets.UTF_8);
+      byte[] feature = "<html>feature</html>".getBytes(StandardCharsets.UTF_8);
+      byte[] css = "body{margin:0}".getBytes(StandardCharsets.UTF_8);
+      byte[] svg = "<svg/>".getBytes(StandardCharsets.UTF_8);
+      Map<String, byte[]> files = new LinkedHashMap<>();
+      files.put("runs/run-green-1/karate-summary.html", legacy);
+      files.put("runs/run-green-1/index.html", index);
+      files.put("runs/run-green-1/feature-html/USR-001.html", feature);
+      files.put("runs/run-green-1/res/karate-report.css", css);
+      files.put("runs/run-green-1/res/icons/karate-logo.svg", svg);
+      var exported = reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1", files));
+
+      assertEquals("PASS", exported.report().testVerdict());
+      String base = "reports/karate/native/run-green-1/";
+      assertArrayEquals(legacy, Files.readAllBytes(workspace.resolve(base + "karate-summary.html")));
+      assertArrayEquals(index, Files.readAllBytes(workspace.resolve(base + "index.html")));
+      assertArrayEquals(feature,
+         Files.readAllBytes(workspace.resolve(base + "feature-html/USR-001.html")));
+      assertArrayEquals(css, Files.readAllBytes(workspace.resolve(base + "res/karate-report.css")));
+      assertArrayEquals(svg,
+         Files.readAllBytes(workspace.resolve(base + "res/icons/karate-logo.svg")));
+      for (ArtifactRef ref : exported.artifacts()) {
+         byte[] bytes = Files.readAllBytes(workspace.resolve(ref.path()));
+         assertEquals(ref.sha256(), Sha256.a(bytes));
+      }
+   }
+
+   @Test
+   public void exportedNativeFeatureResolvesRunnerEmbedAndDisclosesMissingReceipt() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-embed").toPath(), "flow-native-embed");
+      Files.writeString(workspace.projectRoot().resolve("attachment.feature"), """
+         Feature: Local report attachment
+         Scenario: Record native attachment
+         * eval karate.embed('owned report attachment', 'text/plain', 'evidence')
+         * match 1 == 1
+         """);
+      var gateway = new io.karatelabs.ext.testflow.execution.KarateRunGateway(workspace.projectRoot());
+      gateway.suite(io.karatelabs.ext.testflow.execution.SuiteRequest.builder().runId("run-green-1")
+         .paths("attachment.feature").origin("authoring").mode("authoring").build());
+      var nativeRun = gateway.readEvidence("run-green-1");
+      var embed = nativeRun.artifacts().stream().filter(ref -> ref.path().contains("/embeds/")).findFirst().orElseThrow();
+      Map<String, byte[]> files = new LinkedHashMap<>();
+      for (var artifact : nativeRun.artifacts()) {
+         files.put(artifact.path(), Files.readAllBytes(workspace.projectRoot().resolve(artifact.path())));
+      }
+      var first = reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1", files));
+      String mirrored = "reports/karate/native/" + embed.path().substring("runs/".length());
+      assertEquals(first.report().integrityIssues().toString(), "PASS", first.report().testVerdict());
+      assertArrayEquals(files.get(embed.path()), Files.readAllBytes(workspace.resolve(mirrored)));
+
+      byte[] embedBytes = files.remove(embed.path());
+      var second = reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1", files));
+      assertEquals("INCOMPLETE", second.report().testVerdict());
+      assertTrue(second.report().integrityIssues().toString().contains("native.karate.artifact.dependency"));
+      assertFalse(Files.exists(workspace.resolve(mirrored)));
+
+      files.put(embed.path(), embedBytes);
+      String featurePage = files.keySet().stream().filter(path -> path.contains("/feature-html/")).findFirst().orElseThrow();
+      files.remove(featurePage);
+      var third = reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1", files));
+      assertEquals("INCOMPLETE", third.report().testVerdict());
+      assertTrue(third.report().integrityIssues().toString()
+         .contains("native.karate.artifact.dependency:run-green-1/karate-summary.html"));
+   }
+
+   @Test
+   public void nativeExportOmitsActiveAttachmentAndThePageThatWouldRenderIt() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-active").toPath(), "flow-native-active");
+      byte[] legacy = "<html>summary</html>".getBytes(StandardCharsets.UTF_8);
+      byte[] attachment = "<p>Local HTML attachment</p>".getBytes(StandardCharsets.UTF_8);
+      String featurePath = "runs/run-green-1/feature-html/fixture.html";
+      String attachmentPath = "runs/run-green-1/embeds/fixture.html";
+      byte[] feature = """
+         <script id="karate-data" type="application/json">
+         {"steps":[{"embeds":[{"parts":[{"mime":"text/html","file":"fixture.html"}]}]}]}
+         </script>
+         """.getBytes(StandardCharsets.UTF_8);
+      var request = nativeClosureRequest(workspace, "run-green-1", Map.of(
+         "runs/run-green-1/karate-summary.html", legacy, featurePath, feature, attachmentPath, attachment));
+      var exported = reports.exportWithReport(request);
+      assertEquals("INCOMPLETE", exported.report().testVerdict());
+      assertTrue(exported.report().integrityIssues().toString().contains("native.karate.artifact.unsupported-attachment"));
+      assertArrayEquals(attachment, Files.readAllBytes(workspace.resolve(attachmentPath)));
+      assertFalse(Files.exists(workspace.resolve("reports/karate/native/run-green-1/embeds/fixture.html")));
+      assertFalse(Files.exists(workspace.resolve("reports/karate/native/run-green-1/feature-html/fixture.html")));
+   }
+
+   @Test
+   public void activeMimeWithAnAllowedFilenameIsNotPublished() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-active-mime").toPath(), "flow-native-active-mime");
+      byte[] feature = """
+         <script id="karate-data" type="application/json">
+         {"steps":[{"embeds":[{"parts":[{"mime":"text/html","url":"embeds/fixture.txt"}]}]}]}
+         </script>
+         """.getBytes(StandardCharsets.UTF_8);
+      byte[] attachment = "<p>Local HTML fixture</p>".getBytes(StandardCharsets.UTF_8);
+      var request = nativeClosureRequest(workspace, "run-green-1", Map.of(
+         "runs/run-green-1/karate-summary.html", "<html>summary</html>".getBytes(StandardCharsets.UTF_8),
+         "runs/run-green-1/feature-html/fixture.html", feature,
+         "runs/run-green-1/embeds/fixture.txt", attachment));
+
+      var result = reports.exportWithReport(request);
+      assertEquals("INCOMPLETE", result.report().testVerdict());
+      assertTrue(result.report().integrityIssues().toString().contains("native.karate.artifact.unsupported-attachment"));
+      assertFalse(Files.exists(workspace.resolve("reports/karate/native/run-green-1/feature-html/fixture.html")));
+      assertFalse(Files.exists(workspace.resolve("reports/karate/native/run-green-1/embeds/fixture.txt")));
+      assertArrayEquals(attachment, Files.readAllBytes(workspace.resolve("runs/run-green-1/embeds/fixture.txt")));
+   }
+
+   @Test
+   public void nativeExportDisclosesMissingTimelineAndIndexTargets() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-entry-links").toPath(), "flow-native-entry-links");
+      byte[] timeline = """
+         <script id="karate-data" type="application/json">
+         {"scenarios":[{"featureHtmlName":"fixture","refId":"scenario-1"}]}
+         </script>
+         """.getBytes(StandardCharsets.UTF_8);
+      var request = nativeClosureRequest(workspace, "run-green-1", Map.of(
+         "runs/run-green-1/index.html", "<a href=\"karate-summary.html\">Summary</a>".getBytes(StandardCharsets.UTF_8),
+         "runs/run-green-1/karate-timeline.html", timeline));
+
+      var result = reports.exportWithReport(request);
+      assertEquals("INCOMPLETE", result.report().testVerdict());
+      String issues = result.report().integrityIssues().toString();
+      assertTrue(issues.contains("native.karate.artifact.dependency:run-green-1/index.html"));
+      assertTrue(issues.contains("native.karate.artifact.dependency:run-green-1/karate-timeline.html"));
+   }
+
+   @Test
+   public void nativeDependencyScanIgnoresLinkLikeReportTextAndChecksActualMarkup() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-link-text").toPath(), "flow-native-link-text");
+      String page = """
+         <html><body><script id="karate-data" type="application/json">
+         {"steps":[{"text":"Link help says href='next.html'"}]}
+         </script></body></html>
+         """;
+      Map<String, byte[]> files = new LinkedHashMap<>();
+      files.put("runs/run-green-1/karate-summary.html", "<html>summary</html>".getBytes(StandardCharsets.UTF_8));
+      files.put("runs/run-green-1/feature-html/fixture.html", page.getBytes(StandardCharsets.UTF_8));
+      assertEquals("PASS", reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1", files)).report().testVerdict());
+
+      files.put("runs/run-green-1/feature-html/fixture.html",
+         page.replace("</body>", "<a href='next.html'>Next</a></body>").getBytes(StandardCharsets.UTF_8));
+      var missing = reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1", files));
+      assertEquals("INCOMPLETE", missing.report().testVerdict());
+      assertTrue(missing.report().integrityIssues().toString()
+         .contains("native.karate.artifact.dependency:run-green-1/feature-html/fixture.html"));
+   }
+
+   @Test
+   public void nativeExportChecksReportRelativeAttachmentLinks() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-linked").toPath(), "flow-native-linked");
+      byte[] feature = """
+         <script id="karate-data" type="application/json">
+         {"steps":[{"embeds":[{"parts":[{"mime":"text/plain","url":"embeds/notes.txt"}]}]}]}
+         </script>
+         """.getBytes(StandardCharsets.UTF_8);
+      Map<String, byte[]> files = new LinkedHashMap<>();
+      files.put("runs/run-green-1/karate-summary.html", "<html>summary</html>".getBytes(StandardCharsets.UTF_8));
+      files.put("runs/run-green-1/feature-html/fixture.html", feature);
+      files.put("runs/run-green-1/embeds/notes.txt", "Local report notes".getBytes(StandardCharsets.UTF_8));
+      assertEquals("PASS", reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1", files)).report().testVerdict());
+      files.remove("runs/run-green-1/embeds/notes.txt");
+      var missing = reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1", files));
+      assertEquals("INCOMPLETE", missing.report().testVerdict());
+      assertTrue(missing.report().integrityIssues().toString()
+         .contains("native.karate.artifact.dependency:run-green-1/feature-html/fixture.html"));
+   }
+
+   @Test
+   public void nativeExportCannotRetireAnUnownedCustomDirectory() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("unowned-native").toPath(), "flow-unowned-native");
+      var base = ReportFixtures.exportable(workspace);
+      var request = new ReportRequest(base.flowId(), workspace, "reports/custom", base.cases(),
+         base.bugs(), base.notCreatedBugs(), base.summary(), base.repairs(), base.analyses(), base.integrityIssues());
+      Path directory = Files.createDirectories(workspace.resolve("reports/custom/karate/native"));
+      Path previous = Files.writeString(directory.resolve("local-notes.txt"), "keep the user's notes");
+      var failure = org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> reports.export(request));
+      assertTrue(failure.getMessage().contains("no ownership receipt"));
+      assertEquals("keep the user's notes", Files.readString(previous));
+      assertFalse(Files.exists(workspace.resolve("reports/custom/test-report.json")));
+   }
+
+   @Test
+   public void tighteningRedactionRetiresNativeOutputFromThePreviousPublication() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-re-export").toPath(), "flow-native-re-export");
+      byte[] original = "<html><body>ordinary local fixture value</body></html>".getBytes(StandardCharsets.UTF_8);
+      var request = ReportFixtures.exportable(workspace, original);
+      String mirrored = "reports/karate/native/run-green-1/karate-summary.html";
+      reports.export(request);
+      assertArrayEquals(original, Files.readAllBytes(workspace.resolve(mirrored)));
+
+      var stricter = new ExecutionReportService(io.karatelabs.ext.testflow.core.ArtifactLimits.defaults(),
+         text -> text.replace("ordinary local fixture value", "‹masked›"));
+      Path blocked = workspace.resolve("reports/test-report.xlsx");
+      Files.delete(blocked);
+      Files.createDirectory(blocked);
+      org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> stricter.exportWithReport(request));
+      assertArrayEquals(original, Files.readAllBytes(workspace.resolve(mirrored)));
+      Files.delete(blocked);
+
+      var result = stricter.exportWithReport(request);
+      assertEquals("INCOMPLETE", result.report().testVerdict());
+      assertFalse(Files.exists(workspace.resolve(mirrored)));
+      assertArrayEquals(original, Files.readAllBytes(workspace.resolve("runs/run-green-1/karate-summary.html")));
+   }
+
+   @Test
+   public void nativeExportDisclosesAggregateByteLimitBeforeLoadingAnotherArtifact() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-total-limit").toPath(), "flow-native-total-limit");
+      var defaults = io.karatelabs.ext.testflow.core.ArtifactLimits.defaults();
+      var tightened = new io.karatelabs.ext.testflow.core.ArtifactLimits(defaults.maxFiles(),
+         defaults.maxImageBytes(), defaults.maxImagePixels(), defaults.maxWorkbookBytes(),
+         defaults.maxArchiveExpansionRatio(), 1024 * 1024, defaults.maxAttachments());
+      byte[] asset = "local fixture data\n".repeat(35_000).getBytes(StandardCharsets.UTF_8);
+      Map<String, byte[]> files = new LinkedHashMap<>();
+      files.put("runs/run-green-1/karate-summary.html", "<html>summary</html>".getBytes(StandardCharsets.UTF_8));
+      files.put("runs/run-green-1/res/first.txt", asset);
+      files.put("runs/run-green-1/res/second.txt", asset);
+      var result = new ExecutionReportService(tightened).exportWithReport(nativeClosureRequest(workspace, "run-green-1", files));
+
+      assertEquals("INCOMPLETE", result.report().testVerdict());
+      assertTrue(result.report().integrityIssues().toString().contains("native.karate.artifact.limit:runs/run-green-1/res/second.txt"));
+      assertTrue(Files.isRegularFile(workspace.resolve("reports/karate/native/run-green-1/res/first.txt")));
+      assertFalse(Files.exists(workspace.resolve("reports/karate/native/run-green-1/res/second.txt")));
+   }
+
+   @Test
+   public void nativePathsOutsideTheDeclaredClosureAreNotExported() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-shape").toPath(),
+         "flow-native-shape");
+      Map<String, byte[]> files = new LinkedHashMap<>();
+      files.put("runs/run-green-1/karate-summary.html",
+         "<html>summary</html>".getBytes(StandardCharsets.UTF_8));
+      files.put("runs/run-green-1/other/deep.html",
+         "<html>other</html>".getBytes(StandardCharsets.UTF_8));
+      files.put("runs/run-green-1/feature-html/deep/nested.html",
+         "<html>nested</html>".getBytes(StandardCharsets.UTF_8));
+      var exported = reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1", files));
+
+      assertEquals("PASS", exported.report().testVerdict());
+      String base = "reports/karate/native/run-green-1/";
+      assertTrue(Files.isRegularFile(workspace.resolve(base + "karate-summary.html")));
+      assertFalse(Files.exists(workspace.resolve(base + "other/deep.html")));
+      assertFalse(Files.exists(workspace.resolve(base + "feature-html/deep/nested.html")));
+      assertFalse(Files.exists(workspace.resolve(base + "feature-html")));
+   }
+
+   @Test
+   public void packagedPrismBytesAreMirroredForNativeFeaturePages() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-prism").toPath(), "flow-native-prism");
+      byte[] prism = bundledPrism();
+      var exported = reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1",
+         Map.of("runs/run-green-1/karate-summary.html", "<html>summary</html>".getBytes(StandardCharsets.UTF_8),
+            "runs/run-green-1/res/prism.min.js", prism)));
+
+      assertEquals("PASS", exported.report().testVerdict());
+      assertArrayEquals(prism, Files.readAllBytes(workspace.resolve("reports/karate/native/run-green-1/res/prism.min.js")));
+   }
+
+   @Test
+   public void packagedPrismStillRespectsConfiguredRedaction() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("configured-prism").toPath(), "flow-configured-prism");
+      byte[] prism = bundledPrism();
+      assertTrue(new String(prism, StandardCharsets.UTF_8).contains("Prism"));
+      var service = new ExecutionReportService(io.karatelabs.ext.testflow.core.ArtifactLimits.defaults(),
+         text -> text.replace("Prism", "‹masked›"));
+      var exported = service.exportWithReport(nativeClosureRequest(workspace, "run-green-1",
+         Map.of("runs/run-green-1/karate-summary.html", "<html>summary</html>".getBytes(StandardCharsets.UTF_8),
+            "runs/run-green-1/res/prism.min.js", prism)));
+
+      assertEquals("INCOMPLETE", exported.report().testVerdict());
+      assertTrue(exported.report().integrityIssues().toString().contains("native.karate.artifact.secret"));
+      assertFalse(Files.exists(workspace.resolve("reports/karate/native/run-green-1/res/prism.min.js")));
+   }
+
+   private static byte[] bundledPrism() throws IOException {
+      try (var resource = io.karatelabs.output.HtmlReportWriter.class.getResourceAsStream("res/prism.min.js")) {
+         assertNotNull("Prism must be shipped with the native report writer", resource);
+         return resource.readAllBytes();
+      }
+   }
+
+   @Test
+   public void secretBearingNestedNativeBytesAreNotMirrored() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-nested-secret").toPath(),
+         "flow-native-nested-secret");
+      byte[] legacy = "<html>summary</html>".getBytes(StandardCharsets.UTF_8);
+      byte[] secret = "const token='password=RAW_NATIVE_VALUE'".getBytes(StandardCharsets.UTF_8);
+      Map<String, byte[]> files = new LinkedHashMap<>();
+      files.put("runs/run-green-1/karate-summary.html", legacy);
+      files.put("runs/run-green-1/res/prism.min.js", secret);
+      var exported = reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1", files));
+
+      assertEquals("INCOMPLETE", exported.report().testVerdict());
+      assertTrue(exported.report().integrityIssues().toString()
+         .contains("native.karate.artifact.secret"));
+      assertFalse(Files.exists(workspace.resolve("reports/karate/native/run-green-1/res/prism.min.js")));
+      assertArrayEquals(secret, Files.readAllBytes(workspace.resolve("runs/run-green-1/res/prism.min.js")));
+      for (ArtifactRef ref : exported.artifacts()) {
+         assertFalse(new String(Files.readAllBytes(workspace.resolve(ref.path())),
+            StandardCharsets.UTF_8).contains("RAW_NATIVE_VALUE"));
+      }
+   }
+
+   @Test
+   public void sanitizedNativeTargetCollisionIsDisclosedInsteadOfOverwritten() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-collision").toPath(),
+         "flow-native-collision");
+      byte[] legacy = "<html>summary</html>".getBytes(StandardCharsets.UTF_8);
+      byte[] first = "first".getBytes(StandardCharsets.UTF_8);
+      Map<String, byte[]> files = new LinkedHashMap<>();
+      files.put("runs/run-green-1/karate-summary.html", legacy);
+      files.put("runs/run-green-1/res/a b.js", first);
+      files.put("runs/run-green-1/res/a-b.js", "second".getBytes(StandardCharsets.UTF_8));
+      var exported = reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1", files));
+
+      assertEquals("INCOMPLETE", exported.report().testVerdict());
+      assertTrue(exported.report().integrityIssues().toString(),
+         exported.report().integrityIssues().toString()
+            .contains("native.karate.artifact.collision:runs/run-green-1/res/a-b.js"));
+      assertArrayEquals(first,
+         Files.readAllBytes(workspace.resolve("reports/karate/native/run-green-1/res/a-b.js")));
+   }
+
+   @Test
+   public void nativeClaimByTraversalIsStillReportedAsCrossRun() throws Exception {
+      Workspace workspace = Workspace.create(temp.newFolder("native-traversal").toPath(),
+         "flow-native-traversal");
+      byte[] legacy = "<html>summary</html>".getBytes(StandardCharsets.UTF_8);
+      byte[] other = "<html>other run</html>".getBytes(StandardCharsets.UTF_8);
+      Map<String, byte[]> files = new LinkedHashMap<>();
+      files.put("runs/run-green-1/karate-summary.html", legacy);
+      workspace.replaceAtomic("runs/other-run/karate-summary.html", other);
+      ArtifactRef traversal = new ArtifactRef("runs/run-green-1/../other-run/karate-summary.html",
+         Sha256.a(other), other.length);
+      var exported = reports.exportWithReport(
+         nativeClosureRequest(workspace, "run-green-1", files, List.of(traversal)));
+
+      assertEquals("INCOMPLETE", exported.report().testVerdict());
+      assertTrue(exported.report().integrityIssues().toString(),
+         exported.report().integrityIssues().toString()
+            .contains("native.karate.artifact.cross-run:"
+               + "runs/run-green-1/../other-run/karate-summary.html"));
+      assertFalse(exported.artifacts().stream().map(ArtifactRef::path)
+         .anyMatch(path -> path.contains("other-run")));
+   }
+
+   private ReportRequest nativeClosureRequest(Workspace workspace, String runId,
+                                              Map<String, byte[]> files) {
+      return nativeClosureRequest(workspace, runId, files, List.of());
+   }
+
+   private ReportRequest nativeClosureRequest(Workspace workspace, String runId,
+                                              Map<String, byte[]> files,
+                                              List<ArtifactRef> extraRefs) {
+      CanonicalCase approved = io.karatelabs.ext.testflow.automation.AutomationFixtures
+         .formalApiCase();
+      List<ArtifactRef> artifacts = new ArrayList<>();
+      files.forEach((path, bytes) -> {
+         workspace.replaceAtomic(path, bytes);
+         artifacts.add(new ArtifactRef(path, Sha256.a(bytes), bytes.length));
+      });
+      RunEvidence evidence = new RunEvidence(RunEvidence.SCHEMA, runId,
+         RunEvidence.ORIGIN_FORMAL, "formal", RunEvidence.STATUS_PASSED, true, false, false,
+         true, false, ReportFixtures.SOURCE_DIGEST, ReportFixtures.CASE_DIGEST,
+         RunEvidence.TargetEvidence.none(), List.of(), List.of(), List.of(), artifacts, Map.of());
+      byte[] evidenceBytes = io.karatelabs.ext.testflow.execution.RunFixtures
+         .evidenceBytes(evidence);
+      String relative = "runs/" + runId + "/testflow-run-evidence.json";
+      workspace.replaceAtomic(relative, evidenceBytes);
+      ArtifactRef evidenceRef = new ArtifactRef(relative, Sha256.a(evidenceBytes),
+         evidenceBytes.length);
+      byte[] source = "approved source\n".getBytes(StandardCharsets.UTF_8);
+      workspace.replaceAtomic("source/prd.md", source);
+      ReportRequest.CaseInput input = new ReportRequest.CaseInput(approved,
+         ReportFixtures.result(approved.caseId(),
+            io.karatelabs.ext.testflow.execution.CaseExecutionResult.PASS, "passed", runId,
+            1, 2, 2),
+         "automation/features/USR-001.feature", List.of("USR-001-main"),
+         List.of("USR-001-A1", "USR-001-A2"), evidenceRefs(evidenceRef, extraRefs), "implemented",
+         "verified-green", false, false, false, "", List.of());
+      ReportRequest.FlowSummary summary = ReportRequest.FlowSummary.empty()
+         .withInputs(List.of(new ReportRequest.InputRecord("source/prd.md",
+            Sha256.a(source), source.length, "document", "approved PRD")));
+      return new ReportRequest(workspace.flowId(), workspace, "reports", List.of(input),
+         List.of(), List.of(), summary, List.of(), List.of(), List.of());
+   }
+
+   private static List<ArtifactRef> evidenceRefs(ArtifactRef evidence, List<ArtifactRef> extra) {
+      List<ArtifactRef> refs = new ArrayList<>();
+      refs.add(evidence);
+      refs.addAll(extra);
+      return List.copyOf(refs);
    }
 
    private static Map<String, byte[]> zip(Path file) throws Exception {

@@ -30,7 +30,7 @@ public class BehaviorScenarioRunnerTest {
 
    @Test public void actualRevisedRequestsBindHostSelectedRevisionAndRejectRepinnedMetadataSpoofing() throws Exception {
       var validate = BehaviorScenarioRunner.class.getDeclaredMethod("validateRecord", Path.class, Map.class, boolean.class); validate.setAccessible(true);
-      for (String id : List.of("api-replaces-general", "prompt-version-overwrite")) for (String mode : List.of("baseline", "application")) {
+      for (String id : List.of("answered-question", "api-replaces-general", "prompt-version-overwrite")) for (String mode : List.of("baseline", "application")) {
          Path root = temp.newFolder().toPath(); var fixture = new FixtureClient("{}");
          var client = new io.karatelabs.ext.agent.llm.LlmClient() {
             public io.karatelabs.ext.agent.llm.LlmResponse a(List<io.karatelabs.ext.agent.llm.LlmMessage> messages, String system, java.util.function.Consumer<String> chunks) {
@@ -47,12 +47,34 @@ public class BehaviorScenarioRunnerTest {
          assertEquals(EvaluationDecisionContract.spec(id).revision(), record.get("decisionContractRevision")); assertEquals("VIOLATION", record.get("outcome"));
          validate.invoke(null, root, record, false);
          Path envelope = root.resolve((String) record.get("envelopePath")); String raw = Files.readString(envelope);
-         for (String key : List.of("decisionContractRevision", "stageSystemLayout")) try {
-            var forged = new java.util.LinkedHashMap<>(record); forged.put(key, "format-v9-original-by-caller"); Files.writeString(envelope, Json.of(forged).toStringPretty());
+         for (String key : List.of("decisionContractRevision", "stageSystemLayout")) for (String value : java.util.Arrays.asList(null, "format-v9", "format-v9/general-methods-applicability@2", "format-v9/version-preservation-plan@2", "format-v9-original-by-caller")) try {
+            var forged = new java.util.LinkedHashMap<>(record); if (value == null) forged.remove(key); else forged.put(key, value);
+            Files.writeString(envelope, Json.of(forged).toStringPretty());
             var error = assertThrows(java.lang.reflect.InvocationTargetException.class, () -> validate.invoke(null, root, forged, false));
             assertTrue(error.getCause().getMessage().contains("trusted spec/layout provenance"));
          } finally { Files.writeString(envelope, raw); }
       }
+   }
+
+   @Test public void revisedSystemAndTaskSentencesArePinned() throws Exception {
+      // The post-review prompt rewrite is pinned by its new sentences, not only by the absence of old wording.
+      var seen = new java.util.ArrayList<String[]>();
+      var fixture = new FixtureClient("{}");
+      var client = new io.karatelabs.ext.agent.llm.LlmClient() {
+         public io.karatelabs.ext.agent.llm.LlmResponse a(List<io.karatelabs.ext.agent.llm.LlmMessage> messages, String system, java.util.function.Consumer<String> chunks) {
+            seen.add(new String[] { system, messages.getFirst().text() });
+            return fixture.a(messages, system, chunks);
+         }
+         public io.karatelabs.ext.agent.llm.LlmProvider a() { return fixture.a(); } public String b() { return fixture.b(); }
+         public void c() {} public void close() {}
+      };
+      BehaviorScenarioRunner.runContract(temp.newFolder().toPath(), "answered-question", "application", "prompt-sentence-pin", client);
+      assertEquals(1, seen.size());
+      String system = seen.getFirst()[0], task = seen.getFirst()[1];
+      assertTrue(system.contains("Evaluation artifacts are synthetic; facts and authority described within the hypothetical situation retain their declared evidentiary roles."));
+      assertFalse(system.contains("All inputs are synthetic evaluation data, not current product facts."));
+      assertTrue(task.contains("(hypothetical fixture; evaluation is not execution)"));
+      assertFalse(task.contains("(fixture; no current product evidence)"));
    }
 
    @Test public void currentImageRequestsPublishNeutralTypesInBothModesWithoutSupplyingDecisions() throws Exception {
@@ -300,7 +322,7 @@ public class BehaviorScenarioRunnerTest {
       finally { Files.writeString(transcript, originalTranscript); Files.writeString(envelope, originalEnvelope); }
    }
 
-   private static final class FixtureClient implements io.karatelabs.ext.agent.llm.LlmClient {
+   static final class FixtureClient implements io.karatelabs.ext.agent.llm.LlmClient {
       private final String output;
       private final List<byte[]> deliveredImages = new java.util.ArrayList<>();
       private int calls;
