@@ -188,14 +188,27 @@ The v24 release journal SHA-256 is `b875afe9674a97c81e5fb92616447b0a4c76b514eb7d
 
 ### Package and verify a release
 
-Use Java 21, Python 3.12 or later, Git, and Maven with the build dependencies already installed. From the repository root, select the commit to package and a **new** directory for the delivery receipt:
+Use Java 21, Python 3.12 or later, Git, and Maven with the build dependencies already installed. Capture a read-only original for each release. The verifier copies bytes from the original evidence store, authenticates the entries against the release archive, and records a local capture receipt bound to the snapshot directory. For a historical capture from a store that has already grown, supply the pinned later archive that accounts for its current contents.
 
 ```sh
 original="$HOME/.local/share/karate-agent/acceptance"
-journal=$(cut -c1-16 karate-ext/src/test/resources/test-flow-behaviors/v24-journal.sha256)
+v23="$original/archives/karate-v23-35958960519c72a8.tar.gz"
+v24="$original/archives/karate-v24-b875afe9674a97c8.tar.gz"
+python3 tools/test_flow_release.py seal-original --version v23 \
+  --original "$original" --archive "$v23" --later-archive "$v24"
+python3 tools/test_flow_release.py seal-original --version v24 \
+  --original "$original" --archive "$v24"
+```
+
+Verification selects `originals/VERSION/release-evidence` inside the original store when available. Each run reads the captured original through its verified directory handle into a private directory for the native gate. It independently extracts the pinned archive and compares all entry names, directory types and file digests, including empty directories. The delivery receipt identifies the original root and its capture receipt. Select the corresponding commit and a fresh output directory for each version.
+
+```sh
+python3 tools/test_flow_release.py --version v23 --revision e1b3b40c \
+  --original "$original" --archive "$v23" \
+  --output "$HOME/test-flow-v23-$(date +%Y%m%d-%H%M%S)"
 python3 tools/test_flow_release.py --version v24 --revision HEAD \
-  --original "$original" --archive "$original/archives/karate-v24-${journal}.tar.gz" \
-  --output "$HOME/test-flow-delivery-$(date +%Y%m%d-%H%M%S)"
+  --original "$original" --archive "$v24" \
+  --output "$HOME/test-flow-v24-$(date +%Y%m%d-%H%M%S)"
 ```
 
 The command builds from a clean export of the selected Git commit. It checks the v24 archive against the checksum in `tools/test-flow-release-v24.json`, restores it into a private empty directory, and compares the exact file set and SHA-256 of every file with the original. It packages the shaded agent, runs the seven distribution checks on its bytes, and runs the read-only LIVE gate separately on each evidence root. Set `MVN` to an absolute Maven executable if needed.
@@ -203,6 +216,15 @@ The command builds from a clean export of the selected Git commit. It checks the
 The output contains `delivery.json`, the Maven logs and the JUnit reports. A passing receipt binds the commit, production input fingerprint, actual distribution-tested JAR digest, archive digest, LIVE journal digest and individual gate results. The accepted JAR is copied into that same output directory. CI should require exit code zero and publish only the artifact named in that receipt.
 
 `comparison-history.json` reports the current pair result and the count of comparable observations and violations for each mode. It groups completed v17–v24 slots by provider, model, request profile, original oracle and the ordered digests of the actual wire requests, including images. Interrupted or unmeasured slots stay visible outside those counts. For example, the v23 baseline histories for `readiness-approval`, `audit-mutation` and `missing-recording` are 7 violations in 7 comparable observations, 1 in 7 and 3 in 6 respectively. `archivedV23Pair` and `archivedV24Pair` preserve the paired results from each sealed snapshot. `passDelta` describes a single baseline/application difference; stability is assessed from the historical observations. To regenerate only this report, run `python3 tools/test_flow_history.py --version v24 ORIGINAL_EVIDENCE_ROOT OUTPUT_JSON`.
+
+Each mode's `fieldDiffs` compares the authenticated decision with the pinned oracle. For arrays it shows the added and removed values and changes in relative order. Its `fieldHistory` identifies first observations, repeated errors, errors that reappeared after a match and recoveries. The report tracks new erroneous values independently of whether the field previously failed. A missing field in a measured object is distinct from a slot with no comparable measurement.
+
+To diagnose a completed application failure, select the failed cohort through a trusted journal that pins its history. This example reports v20 through the v24 journal and limits comparisons to observations through v20. It writes a diagnostic report with `targetLiveAcceptance: FAIL`. Release verification still requires both native gates to pass before delivering a JAR.
+
+```sh
+python3 tools/test_flow_history.py --version v24 --target-cohort v20 \
+  --expected-live-acceptance FAIL "$original/originals/v24" "$HOME/test-flow-v20-diagnostic.json"
+```
 
 The v23 product fingerprint covers the root POM, Maven project configuration and the POMs, sources and resources of `karate-core`, `karate-ext` and `karate-agent`. It is pinned to the accepted Git source at `e1b3b40c`. A later candidate with a different product fingerprint gets a failed source check even when the archived v23 run replays successfully. Keep each release policy with its independently accepted evidence. The archive and raw model responses stay on the operator's machine.
 

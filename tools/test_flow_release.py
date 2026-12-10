@@ -7,6 +7,7 @@ commit ID), productInputsSha256 (product_digest of the accepted clean checkout)
 and archiveSha256 (SHA-256 of the sealed archive). Both digests are lowercase hex.
 """
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -21,9 +22,10 @@ from datetime import datetime, timezone
 from xml.etree import ElementTree
 
 if __package__:
-    from . import test_flow_history as history
+    from . import test_flow_history as history, test_flow_originals as originals
 else:
     import test_flow_history as history
+    import test_flow_originals as originals
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_VERSION = "v24"
@@ -39,13 +41,8 @@ REQUIRED_CASES = {
 }
 
 
-class VerificationError(Exception):
-    pass
-
-
-def require(condition, message):
-    if not condition:
-        raise VerificationError(message)
+VerificationError = originals.VerificationError
+require = originals.require
 
 
 def validate_policy(policy, version):
@@ -109,14 +106,84 @@ def extract(stream, destination, evidence=False):
             tar.extract(entry, destination, filter="data")
 
 
-def restore(original, archive, expected, destination):
-    with archive.open("rb") as source:
-        require(hashlib.file_digest(source, "sha256").hexdigest() == expected, "Archive SHA-256 mismatch")
-        source.seek(0)
-        extract(source, destination, evidence=True)
-    copied = manifest(destination / "release-evidence")
-    require(copied and copied == manifest(original / "release-evidence"), "Original and restored file sets or contents differ")
-    return len(copied)
+def archived_files(archive, expected, destination):
+    with tempfile.TemporaryFile() as verified, archive.open("rb") as source:
+        digest = hashlib.sha256()
+        while block := source.read(1024 * 1024):
+            digest.update(block)
+            verified.write(block)
+        require(digest.hexdigest() == expected, "Archive SHA-256 mismatch")
+        verified.seek(0)
+        extract(verified, destination, evidence=True)
+    return originals.inventory(destination / "release-evidence")[0]
+
+
+def restore(original, archive, expected, destination, *, sealed=False, capture_id=None, original_copy=None):
+    copied = archived_files(archive, expected, destination)
+    if original_copy:
+        original_copy.mkdir(mode=0o700, parents=True)
+    actual, source_id = originals.inventory(original / "release-evidence", readonly=sealed,
+                                            copy_to=original_copy, members=copied)
+    require(capture_id is None or source_id == capture_id, "Original evidence replaced after capture validation")
+    require(copied and copied == actual, "Original and restored file sets or contents differ")
+    if original_copy:
+        require(originals.inventory(original_copy)[0] == copied, "Private original copy differs")
+    return sum(value is not None for value in copied.values())
+
+
+def seal_original(owner, archive, version, later_archive=None):
+    """Copy original bytes into a versioned root. Its receipt stays outside the archived data."""
+    owner = owner.absolute()
+    expected_sha = load_policy(version)["archiveSha256"]
+    raw = owner / "release-evidence"
+    store = owner / "originals"
+    destination = store / version
+    require(raw.is_dir() and raw.resolve() == raw, "Missing or invalid original release-evidence directory")
+    require(store.resolve() == store and not store.is_relative_to(raw), "Invalid originals directory")
+    with tempfile.TemporaryDirectory() as tempdir:
+        temp = Path(tempdir)
+        expected = archived_files(archive, expected_sha, temp / "archive")
+        require(any(value is not None for value in expected.values()), "Empty release archive")
+        store.mkdir(mode=0o700, exist_ok=True)
+        with originals.directory(owner) as fd:
+            os.fsync(fd)
+        if not os.path.lexists(destination):
+            with tempfile.TemporaryDirectory(dir=store) as staging_dir:
+                stage = Path(staging_dir)
+                evidence = stage / "release-evidence"
+                evidence.mkdir()
+                actual, source_id = originals.inventory(raw, copy_to=evidence, members=expected)
+                later_sha = None
+                if actual != expected:
+                    require(later_archive is not None, "Original and restored file sets or contents differ")
+                    later_pins = {load_policy(v)["archiveSha256"] for v in history.VERSIONS
+                                  if int(v[1:]) > int(version[1:])}
+                    later_sha = sha(later_archive)
+                    require(later_sha in later_pins, "Unrecognized later archive SHA-256")
+                    require(actual == archived_files(later_archive, later_sha, temp / "later"),
+                            "Current originals differ from the sealed later archive")
+                top = {Path(n).parts[0] for n in expected}
+                require({n: h for n, h in actual.items() if Path(n).parts[0] in top} == expected,
+                        "Original release files differ within the historical snapshot")
+                copied, evidence_id = originals.inventory(evidence)
+                require(copied == expected, "Original bytes changed during capture")
+                with originals.directory(stage) as fd:
+                    proof = dict(schema="test-flow-original-v1", version=version, archiveSha256=expected_sha,
+                                 sourceRoot=str(raw), sourceIdentity=source_id, evidenceIdentity=evidence_id,
+                                 snapshotIdentity=originals.identity(fd), laterArchiveSha256=later_sha)
+                (stage / originals.CAPTURE).write_text(json.dumps(proof, indent=2) + "\n")
+                originals.seal_tree(stage)
+                try:
+                    stage.rename(destination)
+                except OSError as error:
+                    if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                        raise
+        originals.check_capture(destination, version, expected_sha)
+        require(originals.inventory(destination / "release-evidence", readonly=True)[0] == expected,
+                "Existing original snapshot differs")
+        with originals.directory(store) as fd:
+            os.fsync(fd)
+    return destination
 
 
 def checkout_revision(repo, revision, directory, temp):
@@ -127,6 +194,24 @@ def checkout_revision(repo, revision, directory, temp):
         stream.seek(0)
         extract(stream, directory)
     return commit
+
+
+def application_failure_report(xml, version):
+    """Recognize the native gate's complete application rejection, including its exact cohort."""
+    try:
+        suite = ElementTree.parse(xml).getroot()
+    except (OSError, ElementTree.ParseError):
+        return False
+    expected = f"{version} LIVE release gate rejected evidence: operation=full-independent-{version}, " \
+               "status=FAIL, liveAcceptance=FAIL, complete=true, reason=APPLICATION_VIOLATION"
+    cases = suite.findall("testcase")
+    if (suite.get("name") != LIVE or [suite.get(k) for k in ("tests", "failures", "errors", "skipped")] != ["1", "1", "0", "0"]
+            or len(cases) != 1 or cases[0].get("name") != LIVE_CASES[version] or cases[0].get("classname") != LIVE):
+        return False
+    failures = cases[0].findall("failure")
+    return (len(failures) == 1 and failures[0].get("type") == "java.lang.AssertionError"
+            and failures[0].get("message") == expected and cases[0].find("error") is None
+            and cases[0].find("skipped") is None)
 
 
 def maven(checkout, output, name, args, suite=None, jar_digest=None, *, version=DEFAULT_VERSION):
@@ -141,6 +226,9 @@ def maven(checkout, output, name, args, suite=None, jar_digest=None, *, version=
         except OSError as error:
             return {"status": "FAIL", "error": str(error), "log": log.name}
     result = {"status": "PASS" if rc == 0 else "FAIL", "exit": rc, "log": log.name, "logSha256": sha(log)}
+    if rc != 0 and suite == LIVE and application_failure_report(xml, version):
+        result.update(reason="APPLICATION_VIOLATION", junitSha256=sha(xml))
+        shutil.copyfile(xml, output / (name + ".xml"))
     if suite and rc == 0:
         try:
             tree = ElementTree.parse(xml).getroot()
@@ -169,11 +257,25 @@ def run(repo, revision, original, archive, output, policy=None, *, version=DEFAU
         policy = load_policy(version)
     else:
         validate_policy(policy, version)
-    require(not output.resolve().is_relative_to(original.resolve() / "release-evidence"), "Receipt directory overlaps sealed evidence")
+    original = original.absolute()
+    require(original.resolve(strict=True) == original and original.name != "release-evidence",
+            "Invalid original root; select the directory containing release-evidence")
+    owner = original.parent.parent if original.parent.name == "originals" else original
+    protected = (owner / "release-evidence", owner / "originals")
+    require(all(not output.resolve().is_relative_to(p.resolve()) and p.resolve() == p for p in protected),
+            "Receipt directory overlaps sealed evidence or invalid evidence root")
+    snapshot = owner / "originals" / version
+    sealed = os.path.lexists(snapshot) or original.parent.name == "originals"
+    capture_id = capture_sha = None
+    if sealed:
+        require(original in (owner, snapshot), "Original snapshot belongs to a different release")
+        capture_id, capture_sha = originals.check_capture(snapshot, version, policy["archiveSha256"])
+        original = snapshot
+    require((original / "release-evidence").is_dir(), "Missing release-evidence in original root")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     checks = {k: {"status": "NOT_RUN"} for k in ("source", "restore", "package", "distribution", "original", "restored", "history")}
     receipt = {"status": "FAIL", "checks": checks, "operation": policy["operation"],
-               "verifierSha256": sha(Path(__file__)), "releasePolicy": policy}
+               "verifierSha256": sha(Path(__file__)), "releasePolicy": policy, "originalRoot": str(original)}
     try:
         with tempfile.TemporaryDirectory(prefix="test-flow-release-") as tempdir:
             temp = Path(tempdir)
@@ -190,15 +292,21 @@ def run(repo, revision, original, archive, output, policy=None, *, version=DEFAU
                 if diff.returncode == 0:
                     checks["source"]["changedPaths"] = [os.fsdecode(p) for p in diff.stdout.split(b"\0") if p]
             checks["restore"] = {"status": "FAIL"}
-            receipt["archiveSha256"] = sha(archive)
-            count = restore(original, archive, policy["archiveSha256"], restored)
+            # Native readers resolve paths by name. Hand them only the bytes read through the
+            # captured directory descriptor, isolated from renames in the operator's store.
+            gate_original = temp / "original" if sealed else original
+            count = restore(original, archive, policy["archiveSha256"], restored, sealed=sealed, capture_id=capture_id,
+                            original_copy=gate_original / "release-evidence" if sealed else None)
+            receipt["archiveSha256"] = policy["archiveSha256"]
             cohort = Path("release-evidence") / policy["operation"]
             pin = (checkout / history.journal_pin_path(version)).read_text().strip()
             journal = sha(restored / cohort / "journal.jsonl")
-            require(pin == journal == sha(original / cohort / "journal.jsonl"),
+            require(pin == journal == sha(gate_original / cohort / "journal.jsonl"),
                     "Stored LIVE journal differs from the selected commit's release pin")
             receipt["liveJournalSha256"] = journal
             checks["restore"] = {"status": "PASS", "verifiedFiles": count}
+            if sealed:
+                checks["restore"]["originalCaptureSha256"] = capture_sha
             checks["package"] = maven(checkout, output, "package", ["-pl", "karate-agent", "-am", "-DskipTests", "package"])
             options = ["-pl", "karate-ext", "-am", "-Dsurefire.failIfNoSpecifiedTests=false"]
             if checks["package"]["status"] == "PASS":
@@ -209,18 +317,25 @@ def run(repo, revision, original, archive, output, policy=None, *, version=DEFAU
                 receipt["artifact"] = {"name": jar.name, "bytes": jar.stat().st_size, "sha256": jar_hash}
                 checks["distribution"] = maven(checkout, output, "distribution", [*options, "-Dtest=DistributionContractTest", "test"],
                     DISTRIBUTION, jar_hash)
-            for name, evidence in (("original", original), ("restored", restored)):
+            for name, evidence in (("original", gate_original), ("restored", restored)):
                 checks[name] = maven(checkout, output, name, [*options, "-Ptest-flow-release", "-Dtest=LiveReleaseGateTest",
                     "-Dtest.flow.skill.evidenceRoot=" + str(evidence.resolve()), "verify"],
                     LIVE, version=version)
-            if all(checks[name]["status"] == "PASS" for name in ("original", "restored")):
+            gates = (checks["original"], checks["restored"])
+            complete_failure = all(gate["status"] == "FAIL" and gate.get("reason") == "APPLICATION_VIOLATION" for gate in gates)
+            if all(gate["status"] == "PASS" for gate in gates) or complete_failure:
                 sidecar = output / "comparison-history.json"
                 checks["history"] = {"status": "FAIL"}
-                history.write_history(original, sidecar, version=version, journal_sha256=pin)
+                history.write_history(gate_original, sidecar, version=version, journal_sha256=pin,
+                                      oracle_path=checkout / history.ORACLE_PATH,
+                                      expected_live_acceptance="FAIL" if complete_failure else "PASS")
                 receipt["comparisonHistory"] = {"path": sidecar.name, "sha256": sha(sidecar)}
                 checks["history"] = {"status": "PASS", **receipt["comparisonHistory"]}
             require(all(v["status"] == "PASS" for v in checks.values()), "Release checks failed: " +
                     ", ".join(k for k, v in checks.items() if v["status"] != "PASS"))
+            if sealed:
+                require(originals.check_capture(original, version, policy["archiveSha256"]) == (capture_id, capture_sha),
+                        "Original capture changed during verification")
             with tempfile.NamedTemporaryFile(dir=output, delete=False) as staged:
                 target = Path(staged.name)
             try:
@@ -243,14 +358,23 @@ def run(repo, revision, original, archive, output, policy=None, *, version=DEFAU
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", nargs="?", choices=("verify", "seal-original"), default="verify")
     parser.add_argument("--version", choices=history.VERSIONS, default=DEFAULT_VERSION, help="Release policy (default: v24)")
     parser.add_argument("--original", type=Path, required=True, help="Root containing the original release-evidence directory")
     parser.add_argument("--archive", type=Path, required=True, help="Sealed local archive")
-    parser.add_argument("--output", type=Path, required=True, help="New private directory for receipt, logs and accepted JAR")
+    parser.add_argument("--output", type=Path, help="New private directory for receipt, logs and accepted JAR")
+    parser.add_argument("--later-archive", type=Path, help="Pinned later archive documenting store growth during historical capture")
     parser.add_argument("--revision", default="HEAD", help="Git revision to build in a fresh directory")
     args = parser.parse_args()
     try:
-        receipt = run(ROOT, args.revision, args.original.resolve(), args.archive.resolve(), args.output.resolve(), version=args.version)
+        if args.action == "seal-original":
+            if args.output is not None:
+                parser.error("seal-original uses ORIGINAL/originals/VERSION")
+            print(seal_original(args.original.absolute(), args.archive, args.version, args.later_archive))
+            return 0
+        if args.output is None or args.later_archive is not None:
+            parser.error("verify requires --output; --later-archive applies only to seal-original")
+        receipt = run(ROOT, args.revision, args.original.absolute(), args.archive.resolve(), args.output.resolve(), version=args.version)
     except (OSError, ValueError, VerificationError) as err:
         parser.exit(1, str(err) + "\n")
     print(receipt["status"], args.output / "delivery.json", receipt.get("error", ""))

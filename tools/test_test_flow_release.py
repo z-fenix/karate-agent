@@ -1,6 +1,10 @@
 import io
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -53,6 +57,150 @@ class ReleaseTest(unittest.TestCase):
             with self.assertRaises(release.VerificationError):
                 release.extract(buf, self.root / str(duplicate), evidence=True)
 
+    def test_capture_from_a_growing_original_store_requires_the_exact_sealed_successor(self):
+        evidence = self.original / "release-evidence"
+        (evidence / "full-independent-v24").mkdir()
+        (evidence / "full-independent-v24/journal").write_text("next run")
+        later = self.root / "later.tar.gz"
+        with tarfile.open(later, "w:gz") as tar:
+            tar.add(evidence, arcname="release-evidence")
+        policies = {v: {"archiveSha256": release.sha(a)} for v, a in (("v23", self.archive), ("v24", later))}
+        with patch.object(release, "load_policy", side_effect=policies.__getitem__):
+            with self.assertRaisesRegex(release.VerificationError, "contents differ"):
+                release.seal_original(self.original, self.archive, "v23")
+            with self.assertRaisesRegex(release.VerificationError, "Unrecognized"):
+                release.seal_original(self.original, self.archive, "v23", self.archive)
+            (evidence / "extra").write_text("unsealed")
+            with self.assertRaisesRegex(release.VerificationError, "differ"):
+                release.seal_original(self.original, self.archive, "v23", later)
+            (evidence / "extra").unlink()
+            (evidence / "journal").write_text("changed")
+            with self.assertRaisesRegex(release.VerificationError, "differ"):
+                release.seal_original(self.original, self.archive, "v23", later)
+            self.assertFalse((self.original / "originals/v23").exists())
+            (evidence / "journal").write_bytes(b"sealed")
+            snapshot = release.seal_original(self.original, self.archive, "v23", later)
+            copied = snapshot / "release-evidence/journal"
+            self.assertFalse(copied.samefile(evidence / "journal"))
+            self.assertEqual(b"sealed", copied.read_bytes())
+            self.assertEqual(0, copied.stat().st_mode & 0o222)
+            self.assertEqual(0, copied.parent.stat().st_mode & 0o222)
+            self.assertFalse((snapshot / "release-evidence/full-independent-v24").exists())
+            self.assertEqual(snapshot, release.seal_original(self.original, self.archive, "v23"))
+            copied.chmod(0o600)
+            copied.write_text("damaged snapshot")
+            with self.assertRaisesRegex(release.VerificationError, "writable snapshot file"):
+                release.seal_original(self.original, self.archive, "v23", later)
+
+    def test_later_archive_cannot_expand_a_preexisting_cohort_directory(self):
+        cohort = self.original / "release-evidence/old"
+        cohort.mkdir()
+        (cohort / "case").write_bytes(b"old")
+        with tarfile.open(self.archive, "w:gz") as tar:
+            tar.add(cohort.parent, arcname="release-evidence")
+        (cohort / "unknown").write_bytes(b"unexpected")
+        later = self.root / "later.tgz"
+        with tarfile.open(later, "w:gz") as tar:
+            tar.add(cohort.parent, arcname="release-evidence")
+        policies = {v: {"archiveSha256": release.sha(a)} for v, a in (("v23", self.archive), ("v24", later))}
+        with patch.object(release, "load_policy", side_effect=policies.__getitem__):
+            with self.assertRaisesRegex(release.VerificationError, "historical snapshot"):
+                release.seal_original(self.original, self.archive, "v23", later)
+
+    def test_extracted_archive_and_copied_seal_are_not_original_capture_roots(self):
+        snapshot = self.original / "originals/v23"
+        snapshot.parent.mkdir()
+        expected = release.sha(self.archive)
+        release.archived_files(self.archive, expected, snapshot)
+        with patch.object(release, "load_policy", return_value={"archiveSha256": expected}):
+            with self.assertRaisesRegex(release.VerificationError, "capture receipt"):
+                release.seal_original(self.original, self.archive, "v23")
+        policy = dict(operation="full-independent-v23", archiveSha256=expected,
+                      referenceCommit="a" * 40, productInputsSha256="b" * 64)
+        with self.assertRaisesRegex(release.VerificationError, "capture receipt"):
+            release.run(self.root, "HEAD", self.original, self.archive, self.root / "receipt", policy, version="v23")
+        snapshot.rename(self.root / "unsealed")
+        with patch.object(release, "load_policy", return_value=policy):
+            release.seal_original(self.original, self.archive, "v23")
+            file = snapshot / "release-evidence/journal"
+            os.link(file, self.root / "external-link")
+            with self.assertRaisesRegex(release.VerificationError, "Linked or writable"):
+                release.seal_original(self.original, self.archive, "v23")
+            (self.root / "external-link").unlink()
+            # Even a mode-preserving copy of a receipt belongs to a different directory inode.
+            archived = snapshot.with_name("other")
+            snapshot.rename(archived)
+            shutil.copytree(archived, snapshot)
+            with self.assertRaisesRegex(release.VerificationError, "does not belong"):
+                release.seal_original(self.original, self.archive, "v23")
+
+    def test_empty_directories_belong_to_the_versioned_evidence_inventory(self):
+        evidence = self.original / "release-evidence"
+        (evidence / "approvals").mkdir()
+        with tarfile.open(self.archive, "w:gz") as tar:
+            tar.add(evidence, arcname="release-evidence")
+        expected = release.sha(self.archive)
+        (evidence / "approvals").rmdir()
+        with self.assertRaisesRegex(release.VerificationError, "contents differ"):
+            release.restore(self.original, self.archive, expected, self.root / "missing-empty")
+        (evidence / "approvals").mkdir()
+        with patch.object(release, "load_policy", return_value={"archiveSha256": expected}):
+            snapshot = release.seal_original(self.original, self.archive, "v23")
+        self.assertTrue((snapshot / "release-evidence/approvals").is_dir())
+        (evidence / "extra-empty").mkdir()
+        with self.assertRaisesRegex(release.VerificationError, "contents differ"):
+            release.restore(self.original, self.archive, expected, self.root / "extra-empty")
+
+    def test_invalid_original_does_not_write_inside_the_evidence(self):
+        raw = self.original / "release-evidence"
+        with self.assertRaisesRegex(release.VerificationError, "invalid original"):
+            release.seal_original(raw, self.archive, "v23")
+        self.assertFalse((raw / "originals").exists())
+        with self.assertRaisesRegex(release.VerificationError, "Invalid original root"):
+            release.run(self.root, "HEAD", raw, self.archive, raw / "wrong-output")
+        self.assertFalse((raw / "wrong-output").exists())
+        actual = self.root / "actual"
+        raw.rename(actual)
+        raw.symlink_to(actual, target_is_directory=True)
+        with self.assertRaisesRegex(release.VerificationError, "overlaps"):
+            release.run(self.root, "HEAD", self.original, self.archive, actual / "output")
+        self.assertFalse((actual / "output").exists())
+
+    def test_cli_refuses_a_snapshot_symlink_to_an_extracted_archive(self):
+        restored = self.root / "restored"
+        release.archived_files(self.archive, release.sha(self.archive), restored)
+        snapshot = self.original / "originals/v23"
+        snapshot.parent.mkdir()
+        snapshot.symlink_to(restored, target_is_directory=True)
+        out = self.root / "receipt"
+        result = subprocess.run([sys.executable, "-B", release.__file__, "--version", "v23",
+                                 "--original", str(snapshot), "--archive", str(self.archive), "--output", str(out)],
+                                capture_output=True, text=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Invalid original root", result.stderr)
+        self.assertFalse(out.exists())
+
+    def test_substituted_evidence_is_rejected_even_with_the_same_bytes(self):
+        expected = release.sha(self.archive)
+        with patch.object(release, "load_policy", return_value={"archiveSha256": expected}):
+            snapshot = release.seal_original(self.original, self.archive, "v23")
+        identity, _ = release.originals.check_capture(snapshot, "v23", expected)
+        other = self.root / "substituted"
+        shutil.copytree(snapshot, other)
+        with self.assertRaisesRegex(release.VerificationError, "replaced after capture"):
+            release.restore(other, self.archive, expected, self.root / "restored", sealed=True, capture_id=identity,
+                            original_copy=self.root / "private/release-evidence")
+
+    def test_archive_is_extracted_from_the_verified_private_bytes(self):
+        original_extract = release.extract
+        expected = release.sha(self.archive)
+        def replace_external_archive(stream, destination, evidence):
+            self.archive.write_bytes(b"changed after verification")
+            return original_extract(stream, destination, evidence)
+        with patch.object(release, "extract", side_effect=replace_external_archive):
+            self.assertEqual({"journal": release.sha(self.original / "release-evidence/journal")},
+                             release.archived_files(self.archive, expected, self.root / "private-copy"))
+
     def test_source_digest_changes_for_product_and_pom_drift(self):
         for mod in ("karate-core", "karate-ext", "karate-agent"):
             (self.root / mod).mkdir()
@@ -102,6 +250,20 @@ class ReleaseTest(unittest.TestCase):
                     run.side_effect = junit
                     result = release.maven(self.root, self.root, selected + reported, [], release.LIVE, version=selected)
                     self.assertEqual("PASS" if selected == reported else "FAIL", result["status"])
+
+    def test_only_a_complete_native_application_failure_is_diagnostic(self):
+        xml = self.root / "gate.xml"
+        message = ("v24 LIVE release gate rejected evidence: operation=full-independent-v24, "
+                   "status=FAIL, liveAcceptance=FAIL, complete=true, reason=APPLICATION_VIOLATION")
+        def write(message):
+            xml.write_text(f'<testsuite name="{release.LIVE}" tests="1" failures="1" errors="0" skipped="0">'
+                           f'<testcase name="sealedV24EvidencePassesRelease" classname="{release.LIVE}">'
+                           f'<failure type="java.lang.AssertionError" message="{message}"/></testcase></testsuite>')
+        write(message)
+        self.assertTrue(release.application_failure_report(xml, "v24"))
+        self.assertFalse(release.application_failure_report(xml, "v23"))
+        write(message.replace("complete=true", "complete=false"))
+        self.assertFalse(release.application_failure_report(xml, "v24"))
 
     def test_default_policy_never_falls_back_to_a_sealed_v23(self):
         legacy = release.load_policy("v23")
@@ -188,18 +350,43 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("v24-journal.sha256", receipt["error"])
         maven.assert_not_called()
 
+    def test_complete_failure_diagnostic_never_publishes_the_jar(self):
+        _, policy, checkout = self.release_fixture("v24")
+        out = self.root / "rejected"
+        def maven(repo, output, name, *args, **kwargs):
+            if name in ("original", "restored"):
+                return {"status": "FAIL", "reason": "APPLICATION_VIOLATION"}
+            return {"status": "PASS"}
+        def diagnostic(root, destination, **options):
+            self.assertEqual("FAIL", options["expected_live_acceptance"])
+            destination.write_text('{"targetLiveAcceptance":"FAIL"}')
+        with patch.object(release, "checkout_revision", side_effect=checkout), \
+             patch.object(release, "product_digest", return_value=policy["productInputsSha256"]), \
+             patch.object(release, "maven", side_effect=maven), \
+             patch.object(release.history, "write_history", side_effect=diagnostic):
+            receipt = release.run(self.root, "HEAD", self.original, self.archive, out, policy)
+        self.assertEqual("FAIL", receipt["status"])
+        self.assertEqual(release.sha(out / "comparison-history.json"), receipt["comparisonHistory"]["sha256"])
+        self.assertFalse((out / receipt["artifact"]["name"]).exists())
+
     def test_each_release_uses_its_checkout_pin_and_original_for_history(self):
         for version in ("v23", "v24"):
             out = self.root / version
             journal, policy, checkout = self.release_fixture(version)
             def write_history(original, destination, **selection):
-                self.assertEqual(self.original, original)
-                self.assertEqual({"version": version, "journal_sha256": release.sha(journal)}, selection)
+                self.assertEqual(maven.call_args.args[0].parent / "original", original)
+                self.assertEqual(release.sha(journal), release.sha(original / journal.relative_to(self.original)))
+                self.assertEqual(version, selection["version"])
+                self.assertEqual(release.sha(journal), selection["journal_sha256"])
+                self.assertEqual("PASS", selection["expected_live_acceptance"])
+                self.assertEqual(maven.call_args.args[0] / release.history.ORACLE_PATH, selection["oracle_path"])
                 destination.write_text("{}")
             with self.subTest(version=version), patch.object(release, "checkout_revision", side_effect=checkout), \
+                 patch.object(release, "load_policy", return_value=policy), \
                  patch.object(release, "product_digest", return_value=policy["productInputsSha256"]), \
                  patch.object(release, "maven", return_value={"status": "PASS"}) as maven, \
                  patch.object(release.history, "write_history", side_effect=write_history) as history:
+                release.seal_original(self.original, self.archive, version)
                 selection = {"version": "v23"} if version == "v23" else {}
                 receipt = release.run(self.root, "HEAD", self.original, self.archive, out, policy, **selection)
             self.assertEqual("PASS", receipt["status"], receipt.get("error"))
