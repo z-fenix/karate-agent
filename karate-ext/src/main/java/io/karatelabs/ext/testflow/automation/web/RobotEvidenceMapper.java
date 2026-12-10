@@ -106,7 +106,7 @@ public final class RobotEvidenceMapper {
       Set<String> executedIds = new LinkedHashSet<>(evidence.executedAssertionIds());
 
       for (WebBrowserChannel.Assertion assertion : approved) {
-         if (!executable || executedOutcome(evidence, assertion, facts.scenarioStableId()) == null) {
+         if (!executable || !hasExecutedOutcome(evidence, assertion, facts.scenarioStableId())) {
             missing.add(assertion.assertionId());
             continue;
          }
@@ -204,36 +204,28 @@ public final class RobotEvidenceMapper {
       return true;
    }
 
-   private static RunEvidence.AssertionOutcome executedOutcome(RunEvidence evidence,
-                                                               WebBrowserChannel.Assertion assertion,
-                                                               String scenarioStableId) {
+   private static boolean hasExecutedOutcome(RunEvidence evidence, WebBrowserChannel.Assertion assertion,
+                                             String scenarioStableId) {
       String assertionId = assertion.assertionId();
       if (!coveredByExecutedUnit(evidence, assertionId)) {
-         return null;
+         return false;
       }
+      String status = null;
       for (RunEvidence.AssertionOutcome outcome : evidence.assertions()) {
-         if (!outcome.actualAssertion() || !outcome.assertionId().equals(assertionId)) {
+         if (!outcome.actualAssertion() || !outcome.assertionId().equals(assertionId)
+            || !outcome.caseId().equals(assertionCaseId(evidence))
+            || !outcome.scenarioStableId().equals(scenarioStableId)) {
             continue;
          }
-         if (!outcome.caseId().equals(assertionCaseId(evidence))) {
-            continue;
+         if (outcome.actual().isEmpty() || !assertion.expected().equals(outcome.expected())
+            || !consistentOutcome(outcome)
+            || (RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus()) && !RunEvidence.STATUS_PASSED.equals(outcome.status()))
+            || (status != null && !status.equals(outcome.status()))) {
+            return false;
          }
-         if (!outcome.scenarioStableId().equals(scenarioStableId)) {
-            continue;
-         }
-         if (outcome.actual().isEmpty() || !assertion.expected().equals(outcome.expected())) {
-            continue;
-         }
-         if (!consistentOutcome(outcome)) {
-            continue;
-         }
-         if (RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus())
-            && !RunEvidence.STATUS_PASSED.equals(outcome.status())) {
-            continue;
-         }
-         return outcome;
+         status = outcome.status();
       }
-      return null;
+      return status != null;
    }
 
    /**

@@ -401,6 +401,27 @@ public class RobotEvidenceMapperTest {
          .complete());
    }
 
+   @Test
+   public void contradictoryExecutedOutcomesCannotCompleteEvidenceInEitherOrder() {
+      RunEvidence base = WebFixtures.executedGreenRun();
+      var failure = new RunEvidence.AssertionOutcome(WebFixtures.ASSERTION_1, WebFixtures.CASE_ID,
+         WebFixtures.SCENARIO_ID, RunEvidence.KIND_ASSERTION, RunEvidence.STATUS_FAILED, true,
+         WebFixtures.EXPECTED_1, "Refunded", "", "");
+      var outcomes = new java.util.ArrayList<>(base.assertions());
+      outcomes.add(failure);
+      for (var ordered : List.of(outcomes, outcomes.reversed())) {
+         for (String terminal : List.of(RunEvidence.STATUS_PASSED, RunEvidence.STATUS_FAILED)) {
+            var evidence = new RunEvidence(base.schema(), base.runId(), base.origin(), base.mode(),
+               terminal, base.settled(), base.dryRun(), base.modelInvoked(), base.cleanReset(),
+               base.simulated(), base.sourceDigest(), base.approvedCaseDigest(), base.target(),
+               base.selectedUnits(), base.executedUnits(), ordered, base.artifacts(), base.attributes());
+            var mapping = mapper.map(WebFixtures.approvedCase(), WebFixtures.realCheck(), evidence);
+            assertFalse(mapping.complete());
+            assertEquals(List.of(WebFixtures.ASSERTION_1), mapping.missingAssertionIds());
+         }
+      }
+   }
+
    private static RunEvidence copyWithUnits(RunEvidence base,
                                             List<RunEvidence.Unit> selected,
                                             List<RunEvidence.Unit> executed) {
