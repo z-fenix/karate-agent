@@ -1,6 +1,6 @@
 # Built-in TestFlow user guide
 
-The v23 LIVE run passed all 46 application cases on 2026-12-10. Both the original evidence and the independently restored archive passed the offline release gate. The archive checksum, restoration commands and release verification procedure are in the [evaluation guide](test-flow-skill-evaluation.md#independent-v23-scope).
+The v24 LIVE run passed all 46 application cases on 2026-12-10. Both the original evidence and the independently restored archive passed the offline release gate. The archive checksum, restoration commands and release verification procedure are in the [evaluation guide](test-flow-skill-evaluation.md#independent-v24-scope).
 
 TestFlow turns **explicit Markdown product requirements and local prototype images** into clarification, audited test designs, authorized REST/API and desktop-Web automation, saved execution evidence, local Bug drafts and offline reports. It is a Java control plane, not an instruction to let a model approve or execute its own plan.
 

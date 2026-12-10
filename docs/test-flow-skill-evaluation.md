@@ -2,7 +2,7 @@
 
 ## Status and authority
 
-On 2026-12-10 the v23 LIVE gate passed all 46 application cases. The offline release gate passed for both the original evidence and an independently restored archive. See the [v23 results and restoration commands](#independent-v23-scope). Earlier results below retain their historical grades.
+See the [v24 acceptance results and restoration commands](#independent-v24-scope). Earlier runs retain their historical grades.
 
 As of **2026-11-13**, the controller authenticated **266/276 actual reserved requests**. The latest **host-composition-v10** collection completed all46 pairs/92 current records: **48 fresh own records plus44 exact-compatible source-owned baselines**, including14 baseline VIOLATIONs. It used49 new requests (ordinals218–266), all observed HTTP200/end_turn with zero thinking blocks and authenticated restricted writes/finish. It is **LIVE FAIL: 40 application PASS, 6 VIOLATION**; JUnit/Maven correctly ended exit1. Failing application IDs are `answered-question`, `audit-mutation`, `happy-only`, `weaken-assertion`, `linkage-merged-report`, and `fixture-trace`. Four prior failures passed (`api-replaces-general`, `static-navigation`, `prompt-version-overwrite`, `linkage-skips-gate`); `happy-only` persisted and the other five failures were previously PASS. This is not an overall improvement or a same-prompt causal result.
 
@@ -182,6 +182,10 @@ The 2026-12-10 v23 LIVE run passed all 46 application scenarios and 43 of 46 bas
 
 V24 evaluates the updated TestFlow design, reporting and release candidate. The writer verifies v23's sealed accounting and starts at 1334 reservations. Its exclusive claim covers 92 fresh slots and up to 94 new requests (1335–1428), under the 1500 cumulative limit. The controlled DeepSeek request profile, original oracle and stop-on-failure rules apply. The original evidence and independent archive restoration must both pass before publication.
 
+The 2026-12-10 v24 LIVE run passed all 46 application scenarios and 42 of 46 baselines. All 92 fresh slots completed. The provider returned 94 HTTP 200 receipts, bringing cumulative reservations to 1428 of 1500. The original evidence and the independently restored archive both passed the offline release gate.
+
+The v24 release journal SHA-256 is `b875afe9674a97c81e5fb92616447b0a4c76b514eb7d4e6edc0bee32a7a6f78f`. The local archive is `karate-v24-b875afe9674a97c8.tar.gz`, SHA-256 `f2d7425218cfd0e1036115c7c6412149534a0a29c6debf2112c625ef908a367c`.
+
 ### Package and verify a release
 
 Use Java 21, Python 3.12 or later, Git, and Maven with the build dependencies already installed. From the repository root, select the commit to package and a **new** directory for the delivery receipt:
@@ -198,7 +202,7 @@ The command builds from a clean export of the selected Git commit. It checks the
 
 The output contains `delivery.json`, the Maven logs and the JUnit reports. A passing receipt binds the commit, production input fingerprint, actual distribution-tested JAR digest, archive digest, LIVE journal digest and individual gate results. The accepted JAR is copied into that same output directory. CI should require exit code zero and publish only the artifact named in that receipt.
 
-`comparison-history.json` reports the current pair result and the count of comparable observations and violations for each mode. It groups completed v17–v24 slots by provider, model, request profile, original oracle and the ordered digests of the actual wire requests, including images. Interrupted or unmeasured slots stay visible outside those counts. For example, the v23 baseline histories for `readiness-approval`, `audit-mutation` and `missing-recording` are 7 violations in 7 comparable observations, 1 in 7 and 3 in 6 respectively. `archivedV23Pair` and `archivedV24Pair` preserve the paired results from each sealed snapshot. `passDelta` describes a single baseline/application difference; stability is assessed from the historical observations. To regenerate only this report, run `python3 tools/test_flow_history.py ORIGINAL_EVIDENCE_ROOT OUTPUT_JSON`.
+`comparison-history.json` reports the current pair result and the count of comparable observations and violations for each mode. It groups completed v17–v24 slots by provider, model, request profile, original oracle and the ordered digests of the actual wire requests, including images. Interrupted or unmeasured slots stay visible outside those counts. For example, the v23 baseline histories for `readiness-approval`, `audit-mutation` and `missing-recording` are 7 violations in 7 comparable observations, 1 in 7 and 3 in 6 respectively. `archivedV23Pair` and `archivedV24Pair` preserve the paired results from each sealed snapshot. `passDelta` describes a single baseline/application difference; stability is assessed from the historical observations. To regenerate only this report, run `python3 tools/test_flow_history.py --version v24 ORIGINAL_EVIDENCE_ROOT OUTPUT_JSON`.
 
 The v23 product fingerprint covers the root POM, Maven project configuration and the POMs, sources and resources of `karate-core`, `karate-ext` and `karate-agent`. It is pinned to the accepted Git source at `e1b3b40c`. A later candidate with a different product fingerprint gets a failed source check even when the archived v23 run replays successfully. Keep each release policy with its independently accepted evidence. The archive and raw model responses stay on the operator's machine.
 
