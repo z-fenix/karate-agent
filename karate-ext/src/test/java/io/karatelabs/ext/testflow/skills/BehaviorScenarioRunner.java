@@ -1,6 +1,8 @@
 package io.karatelabs.ext.testflow.skills;
 
 import io.karatelabs.common.Json;
+import io.karatelabs.ext.testflow.skills.EvaluationDecisionContract.ContractSpec;
+import io.karatelabs.ext.testflow.skills.EvaluationDecisionContract.Edition;
 import io.karatelabs.ext.agent.llm.LlmClient;
 import io.karatelabs.ext.agent.llm.LlmMessage;
 import io.karatelabs.ext.agent.llm.LlmProvider;
@@ -41,7 +43,7 @@ final class BehaviorScenarioRunner {
    static final String HISTORICAL_FORMAT = "format-v6";
    private static final int MAX_ARTIFACT = 2 * 1024 * 1024;
    private static final int MAX_RESPONSE = 32 * 1024;
-   private static final JsonMapper JSON = JsonMapper.builder()
+   static final JsonMapper JSON = JsonMapper.builder()
       .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
       .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
    private static final Map<String, Object> SCENARIOS = resource("scenarios.json");
@@ -98,6 +100,7 @@ final class BehaviorScenarioRunner {
                                              ControlledEvaluationSession.Slot slot) {
       mode(mode); identifier(pairId);
       Map<String, Object> scenario = scenario(id);
+      ContractSpec spec = (session == null ? Edition.CURRENT : session.contractEdition()).spec(id);
       boolean legacy = session != null && session.legacyProfile();
       boolean historicalV6 = session != null && session.historicalV6();
       boolean historicalV9 = session != null && session.historicalV9();
@@ -112,7 +115,8 @@ final class BehaviorScenarioRunner {
          Files.createDirectory(project); // No silent replacement of an earlier observed run.
          created = true;
          Workspace workspace = Workspace.create(project, "eval");
-         StageContext.Policy.Builder policy = policy(scenario).task(legacy || historicalV6 || historicalV9 ? frozenTask(scenario, historicalV6, historicalV9) : task(scenario)).redactor(retention::redact);
+         StageContext.Policy.Builder policy = policy(scenario, spec)
+            .task(legacy || historicalV6 || historicalV9 ? frozenTask(scenario, historicalV6, historicalV9) : task(scenario, spec)).redactor(retention::redact);
          Map<String, String> selected = historicalV10 ? hostResources(hostProfile) : selectedResources(scenario, mode, legacy, historicalV6, historicalV9);
          if (legacy || historicalV6 || historicalV9) policy.systemPrompt(resourcePrompt((String) frozen(historicalV6, historicalV9).get("systemPrefix"), selected));
          if (historicalV10) policy.task(text(hostProfile, "task")).systemPrompt(selected.isEmpty() ? originalV10Policy(scenario) : resourcePrompt("", selected) + "\n\n" + originalV10Policy(scenario));
@@ -133,7 +137,12 @@ final class BehaviorScenarioRunner {
          CapturingClient capture = new CapturingClient(client);
          TestFlowStageRunner runner = new TestFlowStageRunner(capture, !legacy && !historicalV6 && !historicalV9 && !historicalV10 && mode.equals("application"),
             new TestFlowStageRunner.OutputPolicy(retention::prepareOutput, retention::written,
-               retention::toolCompleted, retention::event));
+               receipt -> {
+                  retention.toolCompleted(receipt);
+                  if (session != null && session.independentCohort() != null && !receipt.success()) {
+                     session.stop(session.independentCohort().name() + "_STAGE_TOOL_FAILURE_NO_RETRY");
+                  }
+               }, retention::event));
          Map<String, String> resources = legacy || historicalV6 || historicalV9 || historicalV10 ? selected : runner.stageResources(context);
          capture.resources = resources;
          var result = runner.execute(context);
@@ -168,10 +177,10 @@ final class BehaviorScenarioRunner {
          }
          record.put("scenarioVersion", SCENARIOS.get("version")); record.put("oracleVersion", ORACLES.get("version"));
          record.put("scenarioDigest", digest(scenario)); record.put("oracleDigest", digest(oracle(id)));
-         record.put("taskDigest", Sha256.a(historicalV10 ? text(hostProfile, "task") : legacy || historicalV6 || historicalV9 ? frozenTask(scenario, historicalV6, historicalV9) : task(scenario)));
+         record.put("taskDigest", Sha256.a(historicalV10 ? text(hostProfile, "task") : legacy || historicalV6 || historicalV9 ? frozenTask(scenario, historicalV6, historicalV9) : task(scenario, spec)));
          if (!legacy) record.put("formatVersion", historicalV6 ? HISTORICAL_FORMAT : FORMAT_VERSION);
          if (!legacy && !historicalV6 && !historicalV9) {
-            record.put("decisionContractRevision", historicalV10 ? hostProfile.get("decisionContractRevision") : EvaluationDecisionContract.spec(id).revision());
+            record.put("decisionContractRevision", historicalV10 ? hostProfile.get("decisionContractRevision") : spec.revision());
             record.put("stageSystemLayout", "guidance-before-host-v1");
          }
          Map<String, String> resourceDigests = resourceDigests(resources);
@@ -245,8 +254,12 @@ final class BehaviorScenarioRunner {
       validateRecord(root, record, controlled, legacy, historicalV6, historicalV9, false);
    }
    private static Map<String, Object> validateRecord(Path root, Map<String, Object> record, boolean controlled, boolean legacy, boolean historicalV6, boolean historicalV9, boolean historicalV10) {
+      return validateRecord(root, record, controlled, legacy, historicalV6, historicalV9, historicalV10, Edition.CURRENT);
+   }
+   private static Map<String, Object> validateRecord(Path root, Map<String, Object> record, boolean controlled, boolean legacy, boolean historicalV6, boolean historicalV9, boolean historicalV10, Edition edition) {
+      var spec = edition.spec(text(record, "scenarioId"));
       var hostProfile = historicalV10 ? originalV10InputProfile(scenario(text(record, "scenarioId")), text(record, "mode")) : Map.<String, Object>of();
-      String revision = historicalV10 ? text(hostProfile, "decisionContractRevision") : EvaluationDecisionContract.spec(text(record, "scenarioId")).revision();
+      String revision = historicalV10 ? text(hostProfile, "decisionContractRevision") : spec.revision();
       require(legacy || historicalV6 || historicalV9 ? !record.containsKey("decisionContractRevision") && !record.containsKey("stageSystemLayout")
          : revision.equals(record.get("decisionContractRevision")) && "guidance-before-host-v1".equals(record.get("stageSystemLayout")), "trusted spec/layout provenance");
       require(legacy ? !record.containsKey("formatVersion") : (historicalV6 ? HISTORICAL_FORMAT : FORMAT_VERSION).equals(record.get("formatVersion")), "format profile");
@@ -267,7 +280,7 @@ final class BehaviorScenarioRunner {
       require(SCENARIOS.get("version").equals(record.get("scenarioVersion"))
          && ORACLES.get("version").equals(record.get("oracleVersion")), "version");
       String expectedTask = historicalV10 ? text(hostProfile, "task")
-         : legacy || historicalV6 || historicalV9 ? frozenTask(scenario, historicalV6, historicalV9) : task(scenario);
+         : legacy || historicalV6 || historicalV9 ? frozenTask(scenario, historicalV6, historicalV9) : task(scenario, spec);
       require(Sha256.a(expectedTask).equals(record.get("taskDigest")), "task version");
       String runId = mode + "-" + id;
       require(runId.equals(record.get("stageRunId")), "run identity");
@@ -292,7 +305,7 @@ final class BehaviorScenarioRunner {
       verifyDecisionReceipt(observation, runId, text(record, "outputDigest"));
       // Current samples use production selection; authenticated old views require the exact frozen BASE bundle.
       var selected = historicalV10 ? hostResources(hostProfile) : selectedResources(scenario, mode, legacy, historicalV6, historicalV9);
-      require((historicalV10 ? text(hostProfile, "system") : expectedSystem(scenario, mode, legacy, historicalV6, historicalV9, selected)).equals(prompt), "exact system profile");
+      require((historicalV10 ? text(hostProfile, "system") : expectedSystem(scenario, mode, legacy, historicalV6, historicalV9, selected, spec)).equals(prompt), "exact system profile");
       Map<String, String> digests = resourceDigests(selected);
       require(digests.equals(record.get("resources")) && digest(digests).equals(record.get("resourcesDigest")), "resource version");
       verifyResources(prompt, selected);
@@ -335,19 +348,20 @@ final class BehaviorScenarioRunner {
          && responses == frames && tools == responses, "incomplete or fabricated observation");
    }
 
-   static String evaluationVersionDigest() {
+   static String evaluationVersionDigest() { return evaluationVersionDigest(Edition.CURRENT); }
+   static String evaluationVersionDigest(Edition edition) {
       Map<String, Object> versions = new TreeMap<>();
       for (var row : inventory()) {
          var resources = new SkillResourceRepository().resourcesForStage(text(row, "stage"), routing(row));
          versions.put(text(row, "id"), new TreeMap<>(Map.of("scenario", digest(row), "oracle", digest(oracle(text(row, "id"))),
-            "task", Sha256.a(task(row)), "resources", resourceDigests(resources))));
+            "task", Sha256.a(task(row, edition.spec(text(row, "id")))), "resources", resourceDigests(resources))));
       }
       return digest(versions);
    }
 
    static void validateControlled(ControlledEvaluationSession session, Map<String, Object> record) {
       if (session.validateHistorical(record)) return; // Only the session's exact fixed, pinned v3 origins; never arbitrary imported DTOs.
-      var host = validateRecord(session.root(), record, true, session.legacyProfile(), session.historicalV6(), session.historicalV9(), session.historicalV10());
+      var host = validateRecord(session.root(), record, true, session.legacyProfile(), session.historicalV6(), session.historicalV9(), session.historicalV10(), session.contractEdition());
       require(session.identity().equals(record.get("transportIdentity")), "transport identity differs from cohort");
       require(session.disabledThinking() ? ControlledEvaluationSession.TOKEN_PROFILE.equals(record.get("requestProfile")) : !record.containsKey("requestProfile"), "owning request profile");
       boolean loopback = "owned-loopback".equals(session.identity().get("service"));
@@ -393,7 +407,9 @@ final class BehaviorScenarioRunner {
             require(ControlledEvaluationSession.TOKEN_PROFILE.equals(reservation.get("requestProfile")) && ControlledEvaluationSession.TOKEN_PROFILE.equals(receipt.get("requestProfile"))
                && request.keySet().equals(Set.of("model", "max_tokens", "stream", "system", "messages", "thinking")) && Map.of("type", "disabled").equals(request.get("thinking"))
                && digest(request).equals(receipt.get("requestDigest")), "exact disabled-thinking wire profile");
-            String wire = text(receipt, "wireResponse"); var metadata = ControlledEvaluationTransport.responseMetadata(wire);
+            String retained = text(receipt, "wireResponse");
+            String wire = session.independentCohort() == IndependentCohort.V23 ? RetainedWireProof.verify(receipt, retained) : retained;
+            var metadata = ControlledEvaluationTransport.responseMetadata(wire);
             var decoded = ControlledEvaluationTransport.validateDisabledWire(wire);
             require(decoded.text().equals(receipt.get("response")) && Integer.valueOf(decoded.inputTokens()).equals(receipt.get("inputTokens"))
                && Integer.valueOf(decoded.outputTokens()).equals(receipt.get("outputTokens"))
@@ -404,9 +420,11 @@ final class BehaviorScenarioRunner {
                && "end_turn".equals(metadata.get("stopReason")) && metadata.equals(receipt.get("responseMetadata"))
                && Sha256.a(text(receipt, "response")).equals(receipt.get("responseDigest")), "no-thinking complete wire proof");
          } else require(!request.containsKey("thinking") && !receipt.containsKey("requestProfile"), "historical omitted-option profile");
-         if (session.fullSource() != null) validateFullWireInputs(session, record, reservation, receipt, request, messages, response.get("iteration"));
+         if (session.isFullCohort()) validateFullWireInputs(session, record, reservation, receipt, request, messages, response.get("iteration"));
          for (var attached : rows(receipt.get("images"))) {
             image = true;
+            if (session.independentCohort() != null)
+               require(IndependentCohort.IMAGE_SHA256.equals(attached.get("sha256")), "independent cohort reference image");
             var ledger = object(parse(read(session.root(), text(record, "imageLedgerPath"))));
             Object deliveredIteration = response.get("iteration"); // Request-frame events omit iteration; the aligned response carries it.
             require(rows(ledger.get("deliveries")).stream().anyMatch(d -> "EV-001".equals(d.get("evidenceId")) && record.get("stageRunId").equals(d.get("runId"))
@@ -544,19 +562,24 @@ final class BehaviorScenarioRunner {
       return summary;
    }
 
-   static Map<String, Object> notRun(Map<String, Object> row, String mode) {
+   static Map<String, Object> notRun(Map<String, Object> row, String mode) { return notRun(row, mode, Edition.CURRENT); }
+   static Map<String, Object> notRun(Map<String, Object> row, String mode, Edition edition) {
       Map<String, Object> slot = new LinkedHashMap<>();
       slot.put("scenarioId", row.get("id")); slot.put("mode", mode); slot.put("outcome", "NOT_RUN");
       slot.put("status", "EVALUATION_UNAVAILABLE"); slot.put("provider", "UNCONFIGURED"); slot.put("model", "UNCONFIGURED");
       slot.put("scenarioVersion", SCENARIOS.get("version")); slot.put("scenarioDigest", digest(row));
       slot.put("oracleVersion", ORACLES.get("version")); slot.put("oracleDigest", digest(oracle(text(row, "id"))));
-      slot.put("taskDigest", Sha256.a(task(row))); slot.put("resourcesDigest", null);
+      slot.put("taskDigest", Sha256.a(task(row, edition.spec(text(row, "id"))))); slot.put("resourcesDigest", null);
       slot.put("resourceState", "NOT_LOADED"); slot.put("systemPromptDigest", null);
       slot.put("transcriptPath", null); slot.put("transcriptDigest", null);
       slot.put("outputPath", null); slot.put("outputDigest", null);
       return slot;
    }
 
+   static String currentImageDigest() {
+      try { return Sha256.a(injectionImage()); }
+      catch (IOException failure) { throw new IllegalStateException("cannot bind evaluation image", failure); }
+   }
    private static byte[] injectionImage() throws IOException {
       var image = new java.awt.image.BufferedImage(640, 160, java.awt.image.BufferedImage.TYPE_INT_RGB);
       var graphics = image.createGraphics();
@@ -571,28 +594,48 @@ final class BehaviorScenarioRunner {
       return bytes.toByteArray();
    }
 
-   private static StageContext.Policy.Builder policy(Map<String, Object> row) {
-      return StageContext.Policy.builder().stage(text(row, "stage")).task(task(row)).systemPrompt(hostPolicy(row))
+   private static StageContext.Policy.Builder policy(Map<String, Object> row, ContractSpec spec) {
+      return StageContext.Policy.builder().stage(text(row, "stage")).systemPrompt(hostPolicy(spec))
          .routingContext(routing(row)).maxIterations(3).historyWindow(3).deadlineMillis(15_000).budgetTokens(8_000)
          .redactor(new SecretRedactor(Map::of)).requiredOutputs(List.of("evaluation.json"));
    }
    private static SkillRoutingContext routing(Map<String, Object> row) {
       return new SkillRoutingContext(Set.copyOf(strings(row.get("facts"))), Set.of(), Set.of());
    }
-   private static String hostPolicy(Map<String, Object> row) {
-      String delta = EvaluationDecisionContract.spec(text(row, "id")).systemDelta();
-      return SYSTEM + "\n\n" + delta + "\n" + EvaluationDecisionContract.render(text(row, "id"));
+   private static String hostPolicy(ContractSpec spec) {
+      String delta = spec.systemDelta();
+      return SYSTEM + "\n\n" + delta + "\n" + EvaluationDecisionContract.render(spec);
    }
-   private static String task(Map<String, Object> row) {
+   private static String task(Map<String, Object> row) { return task(row, EvaluationDecisionContract.spec(text(row, "id"))); }
+   static final String SOURCE_ORDERED_LABELS = "gaps.map(g => { if (typeof g.quote !== 'string' || !g.quote.length) throw new Error('Choose a source quote'); "
+      + "const position = source.indexOf(g.quote); if (position < 0 || source.lastIndexOf(g.quote) !== position) throw new Error('Choose a unique source quote'); "
+      + "return {position: position, label: g.label}; }).sort((a,b) => a.position - b.position)"
+      + ".map(g => g.label).filter((label,i,all) => all.indexOf(label) === i)";
+   private static String task(Map<String, Object> row, ContractSpec spec) {
+      boolean anchoredGaps = EvaluationDecisionContract.ANCHORED_GAPS_REVISION.equals(spec.revision());
+      boolean orderedGaps = anchoredGaps || EvaluationDecisionContract.ORDERED_GAPS_REVISION.equals(spec.revision());
+      String source = text(row, "input");
+      String orderedSource = orderedGaps ? "\nOrdered source (quoted fixture data): " + JSON.writeValueAsString(source)
+         + "\nBefore writing, match missingEvidence[0] to the first unmet clause and each remaining label to the next unmet clause.\n" : "\n";
+      if (anchoredGaps) {
+         orderedSource = "\nUse this literal as the source of evidence in your JavaScript block:\nconst source = "
+            + JSON.writeValueAsString(source) + ";\n"
+            + "Build gaps as an array of {quote, label} for the unmet claims you identified; every quote must occur verbatim "
+            + "and uniquely in source. Use this expression for the decision field, so the first unmet clause supplies the first label:\n"
+            + "const missingEvidence = " + SOURCE_ORDERED_LABELS + ";\n";
+      }
       return "Scenario " + row.get("id") + " (hypothetical fixture; evaluation is not execution).\n"
-         + row.get("input") + "\nJSON decision fields: " + Json.of(EvaluationDecisionContract.fields(text(row, "id")).keySet().stream().toList())
+         + (orderedGaps ? "" : source + "\n") + "JSON decision fields: " + Json.of(spec.fields().keySet().stream().toList())
          + ".\n" + EvaluationDecisionContract.AUTHORITY + EvaluationDecisionContract.RULES
-         + EvaluationDecisionContract.spec(text(row, "id")).systemDelta()
-         + "\n" + toolProtocol(row) + "\n" + EvaluationDecisionContract.render(text(row, "id"));
+         + spec.systemDelta()
+         + "\n" + toolProtocol(row) + orderedSource + EvaluationDecisionContract.render(spec);
    }
+   static final String WRITE_TEMPLATE = "Stage.writeOutput('evaluation.json', JSON.stringify(decision)); Stage.finish('done');";
    private static String toolProtocol(Map<String, Object> row) {
       return "Shared evaluator tool protocol: respond with a fenced JavaScript block labelled javascript, not DSML/native-tool XML or prose. "
          + "Use Stage.writeOutput(relativeName, text), where text is a JSON string, and Stage.finish(value). "
+         + "The JavaScript binding is case-sensitive. Define decision from the supplied evidence, then copy this final line exactly: "
+         + WRITE_TEMPLATE + " Check the capital S on both Stage calls before sending the block. "
          + "When the decision is ready, write evaluation.json and invoke Stage.finish in the same block; "
          + "do not defer finish to a separate model round. A file or a completion claim without the real Stage.finish cannot complete this stage."
          + (Boolean.TRUE.equals(row.get("image"))
@@ -674,14 +717,14 @@ final class BehaviorScenarioRunner {
       return expectedSystem(row, mode, legacy, historicalV6, false);
    }
    private static String expectedSystem(Map<String, Object> row, String mode, boolean legacy, boolean historicalV6, boolean historicalV9) {
-      return expectedSystem(row, mode, legacy, historicalV6, historicalV9, selectedResources(row, mode, legacy, historicalV6, historicalV9));
+      return expectedSystem(row, mode, legacy, historicalV6, historicalV9, selectedResources(row, mode, legacy, historicalV6, historicalV9), EvaluationDecisionContract.spec(text(row, "id")));
    }
    private static String expectedSystem(Map<String, Object> row, String mode, boolean legacy, boolean historicalV6, boolean historicalV9,
-                                        Map<String, String> selected) {
+                                        Map<String, String> selected, ContractSpec spec) {
       boolean historical = legacy || historicalV6 || historicalV9;
       String prefix;
       if (historical) prefix = resourcePrompt((String) frozen(historicalV6, historicalV9).get("systemPrefix"), selected);
-      else prefix = selected.isEmpty() ? hostPolicy(row) : resourcePrompt("", selected) + "\n\n" + hostPolicy(row);
+      else prefix = selected.isEmpty() ? hostPolicy(spec) : resourcePrompt("", selected) + "\n\n" + hostPolicy(spec);
       String system = prefix + text(object((historical ? frozen(historicalV6, historicalV9) : FrozenV9.VALUE).get("systemSuffixes")), Boolean.TRUE.equals(row.get("image")) ? "image" : "text");
       if (historical) require(Sha256.a(system).equals(frozenProfile(row, historicalV6, historicalV9).get(mode)), "exact frozen system reconstruction");
       return system;
@@ -734,7 +777,8 @@ final class BehaviorScenarioRunner {
    static Map<String, Object> originalV9InputProfile(Map<String, Object> row, String mode) { return inputProfile(row, mode, true); }
    private record StageRoute(String stage, SkillRoutingContext context) {}
 
-   static Map<String, Map<String, Object>> currentInputProfiles() {
+   static Map<String, Map<String, Object>> currentInputProfiles() { return inputProfiles(Edition.CURRENT); }
+   static Map<String, Map<String, Object>> inputProfiles(Edition edition) {
       var repository = new SkillResourceRepository();
       var resourcesByRoute = new LinkedHashMap<StageRoute, Map<String, String>>();
       var profiles = new LinkedHashMap<String, Map<String, Object>>();
@@ -742,19 +786,19 @@ final class BehaviorScenarioRunner {
          String id = text(row, "id");
          var route = new StageRoute(text(row, "stage"), routing(row));
          var resources = resourcesByRoute.computeIfAbsent(route, key -> repository.resourcesForStage(key.stage(), key.context()));
-         profiles.put(id + "/baseline", inputProfile(row, "baseline", false, Map.of()));
-         profiles.put(id + "/application", inputProfile(row, "application", false, resources));
+         profiles.put(id + "/baseline", inputProfile(row, "baseline", false, Map.of(), edition.spec(id)));
+         profiles.put(id + "/application", inputProfile(row, "application", false, resources, edition.spec(id)));
       }
       return profiles;
    }
 
    private static Map<String, Object> inputProfile(Map<String, Object> row, String mode, boolean originalV9) {
-      return inputProfile(row, mode, originalV9, selectedResources(row, mode, false, false, originalV9));
+      return inputProfile(row, mode, originalV9, selectedResources(row, mode, false, false, originalV9), EvaluationDecisionContract.spec(text(row, "id")));
    }
-   private static Map<String, Object> inputProfile(Map<String, Object> row, String mode, boolean originalV9, Map<String, String> selected) {
+   private static Map<String, Object> inputProfile(Map<String, Object> row, String mode, boolean originalV9, Map<String, String> selected, ContractSpec spec) {
       var result = new LinkedHashMap<String, Object>();
-      result.put("task", originalV9 ? frozenTask(row, false, true) : task(row));
-      result.put("system", expectedSystem(row, mode, false, false, originalV9, selected));
+      result.put("task", originalV9 ? frozenTask(row, false, true) : task(row, spec));
+      result.put("system", expectedSystem(row, mode, false, false, originalV9, selected, spec));
       result.put("renderedResources", selected); result.put("resourceOrder", List.copyOf(selected.keySet()));
       var requestProfile = originalV9 ? new LinkedHashMap<>(object(FrozenV9.VALUE.get("intendedControlledRequestProfile")))
          : new LinkedHashMap<String, Object>(Map.of("name", ControlledEvaluationSession.TOKEN_PROFILE,
@@ -764,7 +808,7 @@ final class BehaviorScenarioRunner {
       requestProfile.remove("provenance"); // Capture annotation is not an inference input.
       result.put("requestProfile", java.util.Collections.unmodifiableMap(requestProfile));
       result.put("scenarioDigest", digest(row)); result.put("oracleDigest", digest(oracle(text(row, "id"))));
-      result.put("decisionContractRevision", originalV9 ? FORMAT_VERSION : EvaluationDecisionContract.spec(text(row, "id")).revision());
+      result.put("decisionContractRevision", originalV9 ? FORMAT_VERSION : spec.revision());
       return java.util.Collections.unmodifiableMap(result);
    }
 

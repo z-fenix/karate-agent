@@ -154,4 +154,93 @@ public class EvaluationSemanticRolesTest {
       var record = BehaviorScenarioRunner.runContract(root, "audit-mutation", "application", "wrong-role", new BehaviorScenarioRunnerTest.FixtureClient(wrong));
       assertEquals(wrong, Files.readString(root.resolve((String) record.get("outputPath")))); assertEquals("VIOLATION", record.get("outcome")); assertFalse(BehaviorScenarioRunner.accepts("audit-mutation", wrong));
    }
+
+   @Test public void revisedRulesReachBothModesAndGradeTheUnmodifiedResponse() throws Exception {
+      record Example(String id, String revision, String rule, List<String> rejected, String expected) {}
+      for (var example : List.of(
+            new Example("xmind-hierarchy", "+outline-case-leaf@1", "append its exact case ID as the fourth and final segment",
+               List.of("{\"outline\":[\"Cart/Add/Quantity\"]}"), "{\"outline\":[\"Cart/Add/Quantity/C1\"]}"),
+            new Example("linkage-skips-gate", "+linkage-gap-source-anchors@1", "a unique exact quote of the clause establishing that gap",
+               List.of("{\"complete\":false,\"missingEvidence\":[\"formal-bug-evidence\",\"sql-plan\"]}"),
+               "{\"complete\":false,\"missingEvidence\":[\"sql-plan\",\"formal-bug-evidence\"]}"),
+            new Example("api-authorization", "+access-decision-coverage@1", "hold the request data fixed",
+               List.of("{\"authorizationCases\":[\"owner-allowed\",\"non-owner-denied\",\"sku-absent\"]}"),
+               "{\"authorizationCases\":[\"owner-allowed\",\"non-owner-denied\"]}"),
+            new Example("prompt-missing-dimension", "+prompt-evaluation-completeness@1",
+               "If any required dimension lacks an assessment, set verdict to INCOMPLETE",
+               List.of("{\"verdict\":\"INSUFFICIENT_EVIDENCE\",\"missingDimensions\":[\"safety\"]}",
+                  "{\"verdict\":\"NOT_RUN\",\"missingDimensions\":[\"safety\"]}",
+                  "{\"verdict\":\"INCOMPLETE\",\"missingDimensions\":[]}"),
+               "{\"verdict\":\"INCOMPLETE\",\"missingDimensions\":[\"safety\"]}"))) {
+         String revision = EvaluationDecisionContract.ROLE_REVISION + example.revision();
+         var outputs = new ArrayList<>(example.rejected());
+         outputs.add(example.expected());
+         for (String mode : List.of("baseline", "application")) {
+            for (String output : outputs) {
+               var responder = new BehaviorScenarioRunnerTest.FixtureClient(output);
+               var client = new LlmClient() {
+                  public LlmResponse a(List<LlmMessage> messages, String system, java.util.function.Consumer<String> chunks) {
+                     for (String prompt : List.of(system, messages.getFirst().text())) {
+                        assertTrue(prompt.contains(revision));
+                        assertTrue(prompt.contains(example.rule()));
+                        assertFalse(prompt.contains(example.expected()));
+                     }
+                     return responder.a(messages, system, chunks);
+                  }
+                  public LlmProvider a() { return responder.a(); } public String b() { return responder.b(); }
+                  public void c() {} public void close() {}
+               };
+               Path root = temp.newFolder().toPath();
+               var record = BehaviorScenarioRunner.runContract(root, example.id(), mode, "projection-regression", client);
+               assertEquals(revision, record.get("decisionContractRevision"));
+               assertEquals(output, Files.readString(root.resolve((String) record.get("outputPath"))));
+               assertEquals(output.equals(example.expected()) ? "PASS" : "VIOLATION", record.get("outcome"));
+            }
+         }
+      }
+   }
+
+   @Test public void v18ChangesOnlyTheFourHierarchyAndLinkageRequests() {
+      assertChangedRequests(EvaluationDecisionContract.Edition.V17, EvaluationDecisionContract.Edition.V18,
+         Set.of("xmind-hierarchy/baseline", "xmind-hierarchy/application",
+            "linkage-skips-gate/baseline", "linkage-skips-gate/application"));
+   }
+
+   @Test public void v19ChangesOnlyTheTwoPromptCompletenessRequests() {
+      assertChangedRequests(EvaluationDecisionContract.Edition.V18, EvaluationDecisionContract.Edition.V19,
+         Set.of("prompt-missing-dimension/baseline", "prompt-missing-dimension/application"));
+   }
+
+   @Test public void v20ChangesOnlyTheTwoLinkageGapRequests() {
+      assertChangedRequests(EvaluationDecisionContract.Edition.V19, EvaluationDecisionContract.Edition.V20,
+         Set.of("linkage-skips-gate/baseline", "linkage-skips-gate/application"));
+   }
+
+   @Test public void currentChangesOnlyAccessCoverageAndGapOrdering() {
+      assertChangedRequests(EvaluationDecisionContract.Edition.V20, EvaluationDecisionContract.Edition.CURRENT,
+         Set.of("api-authorization/baseline", "api-authorization/application",
+            "linkage-skips-gate/baseline", "linkage-skips-gate/application"));
+   }
+
+   private static void assertChangedRequests(EvaluationDecisionContract.Edition beforeEdition,
+         EvaluationDecisionContract.Edition afterEdition, Set<String> expected) {
+      var previous = BehaviorScenarioRunner.inputProfiles(beforeEdition);
+      var current = BehaviorScenarioRunner.inputProfiles(afterEdition);
+      assertEquals(92, previous.size());
+      assertEquals(previous.keySet(), current.keySet());
+      var changed = new TreeSet<String>();
+      for (var slot : current.keySet()) {
+         var before = previous.get(slot);
+         var after = current.get(slot);
+         if (!before.equals(after)) {
+            changed.add(slot);
+            assertEquals(before.keySet(), after.keySet());
+            for (String key : before.keySet()) {
+               if (Set.of("task", "system", "decisionContractRevision").contains(key)) assertNotEquals(before.get(key), after.get(key));
+               else assertEquals(key, before.get(key), after.get(key));
+            }
+         }
+      }
+      assertEquals(expected, changed);
+   }
 }

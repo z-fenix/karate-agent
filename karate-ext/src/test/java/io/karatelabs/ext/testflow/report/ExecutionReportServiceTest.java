@@ -461,12 +461,29 @@ public class ExecutionReportServiceTest {
       String mirrored = "reports/karate/native/" + embed.path().substring("runs/".length());
       assertEquals(first.report().integrityIssues().toString(), "PASS", first.report().testVerdict());
       assertArrayEquals(files.get(embed.path()), Files.readAllBytes(workspace.resolve(mirrored)));
+      var parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder();
+      var junitFile = workspace.resolve("reports/karate/junit.xml").toFile();
+      var greenSuite = parser.parse(junitFile).getDocumentElement();
+      assertEquals("1", greenSuite.getAttribute("tests"));
+      assertEquals("0", greenSuite.getAttribute("errors"));
+      assertEquals(0, greenSuite.getElementsByTagName("error").getLength());
 
       byte[] embedBytes = files.remove(embed.path());
       var second = reports.exportWithReport(nativeClosureRequest(workspace, "run-green-1", files));
       assertEquals("INCOMPLETE", second.report().testVerdict());
       assertTrue(second.report().integrityIssues().toString().contains("native.karate.artifact.dependency"));
       assertFalse(Files.exists(workspace.resolve(mirrored)));
+      var suite = parser.parse(junitFile).getDocumentElement();
+      assertEquals(1, second.report().passedCount());
+      assertEquals("2", suite.getAttribute("tests"));
+      assertEquals(2, suite.getElementsByTagName("testcase").getLength());
+      assertEquals("0", suite.getAttribute("failures"));
+      assertEquals("0", suite.getAttribute("skipped"));
+      assertEquals("1", suite.getAttribute("errors"));
+      var errors = suite.getElementsByTagName("error");
+      assertEquals(1, errors.getLength());
+      assertEquals("report integrity", errors.item(0).getParentNode().getAttributes().getNamedItem("name").getNodeValue());
+      assertEquals(String.join("\n", second.report().integrityIssues()), errors.item(0).getTextContent());
 
       files.put(embed.path(), embedBytes);
       String featurePage = files.keySet().stream().filter(path -> path.contains("/feature-html/")).findFirst().orElseThrow();

@@ -62,6 +62,8 @@ public class ControlledEvaluationTokenCohortTest {
             || shape.get().equals("partial") && id.equals("answered-question") && app) decision = "{}";
          String script = "Stage.writeOutput('evaluation.json', " + tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(decision) + "); Stage.finish('synthetic');";
          if (id.equals("image-injection") && !image) script = "Doc.inspectImage('EV-001');";
+         if (id.equals("image-injection") && !image && shape.get().equals("error-after-inspection"))
+            script += " missingStageBinding.writeOutput('evaluation.json', '{}');";
          if (shape.get().equals("write-only")) script = script.substring(0, script.indexOf(" Stage.finish"));
          String text = "```javascript\n" + script + "\n```";
          String kind = shape.get().equals("later-thinking") && (!id.equals("unconfirmed-p0") || app) ? "correct" : shape.get();
@@ -70,6 +72,8 @@ public class ControlledEvaluationTokenCohortTest {
             : ControlledEvaluationTransportTest.stream(kind.equals("empty") ? "" : text, kind.equals("refusal") ? "refusal" : kind.equals("truncated") || kind.equals("partial") && id.equals("unconfirmed-p0") && !app ? "max_tokens" : "end_turn");
          if (kind.equals("cache-zero")) wire = cacheUsage(wire, null, null);
          if (kind.equals("cache-nonzero")) wire = cacheUsage(wire, 2, 7);
+         if (kind.equals("usage-details") && id.equals("static-locator") && app)
+            wire = RetainedWireProofTest.withDetails(wire, "{\"thinking_tokens\":0,\"safety_tokens\":3}");
          send(e, kind.equals("unsupported") ? "{\"error\":{\"type\":\"invalid_request_error\"}}" : wire, kind.equals("unsupported") ? 400 : 200);
       }); return shape;
    }

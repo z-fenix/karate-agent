@@ -90,6 +90,8 @@ public final class ExecutionReportService {
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
    private static final ArtifactLimits LIMITS = ArtifactLimits.defaults();
    private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
+   private static final Pattern INVALID_XML_CHARACTER =
+      Pattern.compile("[^\\x09\\x0A\\x0D\\x20-\\x{D7FF}\\x{E000}-\\x{FFFD}\\x{10000}-\\x{10FFFF}]");
 
    private final ArtifactLimits limits;
    private final io.karatelabs.ext.testflow.export.ExportRedactor redaction;
@@ -3165,11 +3167,18 @@ public final class ExecutionReportService {
 
    private String junit(TestReport report) {
       int skipped = report.pendingCount() + report.notRunCount();
+      int errors = report.integrityIssues().isEmpty() ? 0 : 1;
       StringBuilder xml = new StringBuilder();
       xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-      xml.append("<testsuite name=\"karate-test-flow\" tests=\"").append(report.totalCount())
+      xml.append("<testsuite name=\"karate-test-flow\" tests=\"").append(report.totalCount() + errors)
          .append("\" failures=\"").append(report.failedCount())
-         .append("\" errors=\"0\" skipped=\"").append(skipped).append("\">\n");
+         .append("\" errors=\"").append(errors).append("\" skipped=\"").append(skipped).append("\">\n");
+      if (errors > 0) {
+         xml.append("  <testcase classname=\"karate.testflow.report\" name=\"report integrity\">\n")
+            .append("    <error type=\"ReportIntegrityError\" message=\"Report evidence failed integrity checks\">")
+            .append(xmlText(String.join("\n", report.integrityIssues())))
+            .append("</error>\n  </testcase>\n");
+      }
       for (TestReport.CaseReport value : report.cases()) {
          xml.append("  <testcase classname=\"").append(xmlAttr(value.module()))
             .append("\" name=\"").append(xmlAttr(value.caseId())).append("\"");
@@ -3388,7 +3397,8 @@ public final class ExecutionReportService {
    }
 
    private static String xmlText(String value) {
-      return (value == null ? "" : value).replace("&", "&amp;").replace("<", "&lt;")
+      return INVALID_XML_CHARACTER.matcher(value == null ? "" : value).replaceAll("\uFFFD")
+         .replace("&", "&amp;").replace("<", "&lt;")
          .replace(">", "&gt;");
    }
 

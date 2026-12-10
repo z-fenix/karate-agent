@@ -101,6 +101,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
       if (session.disabledThinking()) receipt.put("requestProfile", ControlledEvaluationSession.TOKEN_PROFILE);
       String status = "TRANSPORT_FAILURE";
       LlmResponse response = null;
+      String retainedWire = null;
       try {
          var requestBuilder = SimpleRequestBuilder.post(config.endpoint()).setBody(request.getBytes(java.nio.charset.StandardCharsets.UTF_8), ContentType.APPLICATION_JSON)
             .addHeader("x-api-key", config.secret()).addHeader("anthropic-version", "2023-06-01").addHeader("Accept", "text/event-stream");
@@ -120,7 +121,12 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          if (wire.code != 200) { status = "HTTP_ERROR"; throw new IllegalStateException(); }
          status = "INVALID_RESPONSE";
          if (!wire.sse) throw new IllegalStateException();
-         response = decode(wire.validText(), session.disabledThinking());
+         String raw = wire.validText();
+         response = decode(raw, session.disabledThinking());
+         if (session.independentCohort() == IndependentCohort.V23) {
+            retainedWire = config.redactor().apply(raw);
+            receipt.put("maskedUsageCounters", RetainedWireProof.capture(raw, retainedWire));
+         }
          receipt.put("responseDigest", Sha256.a(response.text()));
          receipt.put("inputTokens", response.inputTokens()); receipt.put("outputTokens", response.outputTokens());
          receipt.put("cacheReadTokens", response.cacheReadTokens()); receipt.put("cacheCreationTokens", response.cacheCreationTokens());
@@ -160,7 +166,10 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          String raw = wire.text();
          if (session.disabledThinking()) receipt.put("responseMetadata", responseMetadata(raw));
          receipt.put("wireResponseDigest", Sha256.a(raw));
-         receipt.put("wireResponse", config.redactor().apply(raw));
+         if (retainedWire == null) retainedWire = config.redactor().apply(raw);
+         receipt.put("wireResponse", retainedWire);
+         if (session.independentCohort() == IndependentCohort.V23)
+            receipt.put("retainedWireResponseDigest", Sha256.a(retainedWire));
          session.settle(slot, ordinal, receipt);
       }
       if (!"OBSERVED".equals(status)) throw new IllegalStateException("controlled transport failed: " + status

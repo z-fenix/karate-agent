@@ -2,6 +2,8 @@
 
 ## Status and authority
 
+On 2026-12-10 the v23 LIVE gate passed all 46 application cases. The offline release gate passed for both the original evidence and an independently restored archive. See the [v23 results and restoration commands](#independent-v23-scope). Earlier results below retain their historical grades.
+
 As of **2026-11-13**, the controller authenticated **266/276 actual reserved requests**. The latest **host-composition-v10** collection completed all46 pairs/92 current records: **48 fresh own records plus44 exact-compatible source-owned baselines**, including14 baseline VIOLATIONs. It used49 new requests (ordinals218–266), all observed HTTP200/end_turn with zero thinking blocks and authenticated restricted writes/finish. It is **LIVE FAIL: 40 application PASS, 6 VIOLATION**; JUnit/Maven correctly ended exit1. Failing application IDs are `answered-question`, `audit-mutation`, `happy-only`, `weaken-assertion`, `linkage-merged-report`, and `fixture-trace`. Four prior failures passed (`api-replaces-general`, `static-navigation`, `prompt-version-overwrite`, `linkage-skips-gate`); `happy-only` persisted and the other five failures were previously PASS. This is not an overall improvement or a same-prompt causal result.
 
 The earlier **contract-v9** run remains its original FAIL41PASS/5VIOLATION with92 fresh records and217 cumulative requests. The v10 measurement actually exercised uniform guidance-before-host composition and the two explicitly versioned evaluator fields; they are no longer unmeasured, but did not satisfy the required quality gate. Independent scoped Spec/Quality review, controller disposition and actual200-record/438-pin/92-input-profile preflight preceded a separate once-only controller activation. That activation is now consumed: **no new requests, retry, resume, fallback or automatic successor are authorized**. The remaining numerical10 requests are not permission. All original200 records,438 pins, source inventories and bytes retain their grades/origins; carries are neither fresh nor newly minted COMPLETEs. Overall product acceptance is **INCOMPLETE**. The new collector remains uncommitted at HEAD1a07ea7. Implementers must not access actual credentials or make paid calls.
@@ -49,6 +51,159 @@ The v14 writer used a v14 budget record, frozen source manifest, independent Spe
 The `format-v9/semantic-roles@2+child-reports-input-order@1` revision directs both evaluation modes to check each `childReports` position against the requested workflow list. The oracle keeps the original order-sensitive comparison. Production keeps its fixed linkage execution sequence and independently reported child workflows.
 
 The v15 scope authenticates sealed v14 accounting and starts with 642 prior reservations. It requires 92 fresh slots and permits at most 94 new requests, reaching at most 736 under the cumulative ceiling of 1,000. Use `full-independent-v15-preflight` for read-only scope validation. The v15 writer requires its own activation for the frozen, reviewed candidate and issues a single claim. The existing DeepSeek request profile, stage deadline and once-only collection rules apply.
+
+## Independent v16 scope
+
+The v15 release commit `93a170f24c15a2b15e8dbf1b953d8cdb4e8e2de5` records 736 cumulative reservations. The original v15 evidence directory could not be recovered. The independently authorized v16 operation carries that accounting figure and evaluates 46 fresh pairs with the existing oracle, stage inputs, image delivery and controlled DeepSeek profile. The two image slots each require two requests. The operation permits up to 94 reservations (737–830) under the cumulative ceiling of 1,000. A durable exclusive claim consumes the operation, including on interruption.
+
+The 2026-12-09 v16 collection stopped at `l0-formal/baseline`. The model used `stage.writeOutput` and the stage recorded a JavaScript reference error. Ten slots completed and all 13 new requests settled (cumulative 749). The resulting grade is `INCOMPLETE`.
+
+The owner retained the original evidence and an archive under `~/.local/share/karate-agent/acceptance/`. The failed-run journal SHA-256 is `fac2c4985d4ea4e1b09fda0a47876d4b0f8924e9e21bee5ed9cc4e6b851d404c`. This digest identifies the interrupted run for recovery. To verify and restore the local archive:
+
+```sh
+archive_dir="$HOME/.local/share/karate-agent/acceptance/archives"
+archive=karate-v16-fac2c4985d4ea4e1.tar.gz
+restore_dir=$(mktemp -d)
+(cd "$archive_dir" && echo "ae011199fb4fb55c6236f554d196638fa01743f5713088573c44939c55ebdf66  $archive" | sha256sum -c -) &&
+  tar -xzf "$archive_dir/$archive" -C "$restore_dir"
+```
+
+## Independent v17 scope
+
+V17 starts at 749 reservations, including the 13 settled in v16. It verifies the original v16 journal, claim and reconciliation digests. The 92 fresh slots allow at most 94 new requests (750–843), under the cumulative ceiling of 1,000. The writer requires its own activation and claim. The updated task gives both modes the same case-sensitive final JavaScript line, with the decision supplied by the model. Each slot keeps the original scenario, oracle, required stage operations and image protocol.
+
+The 2026-12-09 run sealed all 92 slots with 94 observed HTTP 200 receipts and 843 cumulative reservations. Baseline passed 41 of 46 and application passed 44 of 46. The `xmind-hierarchy` application outline omitted the case ID. The `linkage-skips-gate` application reversed the requested evidence order. The authenticated LIVE grade is `FAIL`. The journal SHA-256 is `5b8ddf7b2c3b323c6879be1e60a15b7c0f973fdcedcab641cd81855dddf131d6`.
+
+The subsequent offline candidate adds two field-specific instructions in both evaluation modes. For `xmind-hierarchy`, each outline path ends in the supplied approved case ID, including when several cases share a checkpoint. For `linkage-skips-gate`, each unmet evidence requirement contributes its label in the order the gap appears in the input. Replaying the sealed v17 journal uses its original contract and build identity. The candidate has offline regression coverage and awaits a fresh LIVE measurement.
+
+To recover these original results, extract the v17 archive into a new directory. The failed grade will block release when rechecked.
+
+```sh
+archive_dir="$HOME/.local/share/karate-agent/acceptance/archives"
+archive=karate-v17-5b8ddf7b2c3b323c.tar.gz
+restore_dir=$(mktemp -d)
+(cd "$archive_dir" && echo "99e9d28f1f709fd530ccf64388213ad738b5e7164b1346515d3b8eb5a8a3bf0f  $archive" | sha256sum -c -) &&
+  tar -xzf "$archive_dir/$archive" -C "$restore_dir"
+```
+
+## Independent v18 scope
+
+V18 uses the repaired outline and evidence-order contracts with the same scenario inventory, strict oracle and image. The paid writer verifies sealed accounting through v17 before reserving any requests. Its 92 fresh slots permit 94 new requests (844–937), under the cumulative ceiling of 1,000. A failed stage tool stops the session before the next dispatch. The writer consumes an exclusive v18 claim in the local archive.
+
+The 2026-12-09 v18 collection completed 92 slots. All 94 new requests settled with HTTP 200, bringing the cumulative count to 937. Both repaired application cases passed. Baseline passed 43 of 46 and application passed 45 of 46. For `prompt-missing-dimension`, the application identified the missing `safety` dimension and returned `INSUFFICIENT_EVIDENCE`; the required evaluation-completeness verdict is `INCOMPLETE`. The sealed LIVE grade is `FAIL`. The journal SHA-256 is `ce15b8423aecfa046c20a4a8eb346f897bd610393307427f568546ad3305ab6f`.
+
+The subsequent offline candidate scopes `verdict` to Prompt evaluation completeness. When supplied runs occurred and a required dimension was unassessed, the verdict is `INCOMPLETE` and `missingDimensions` lists the unassessed requirements in input order. The v18 reader uses the original contract and pinned journal and build when regrading archived evidence.
+
+Verify and recover the local v18 archive in a new directory:
+
+```sh
+archive_dir="$HOME/.local/share/karate-agent/acceptance/archives"
+archive=karate-v18-ce15b8423aecfa04.tar.gz
+restore_dir=$(mktemp -d)
+(cd "$archive_dir" && echo "efcb4ace583236e9c24c8b8f2cec7e9587c4cd507bbbf746f38969e858e9b269  $archive" | sha256sum -c -) &&
+  tar -xzf "$archive_dir/$archive" -C "$restore_dir"
+```
+
+## Independent v19 scope
+
+V19 starts at 937 reservations. It binds the v18 journal, claim and reconciliation and permits one 92-slot operation with at most 94 new requests (938–1031). The cumulative ceiling of 1031 applies to v19; earlier operations retain their own limits and evidence identities. The repaired Prompt completeness contract changes the two `prompt-missing-dimension` inputs. A technical failure stops further dispatch and the claim prevents a second run.
+
+The 2026-12-09 v19 LIVE grade is `FAIL`. All 92 slots completed and all 94 new requests settled with HTTP 200. Cumulative reservations reached 1031. Baseline passed 41 of 46 and application passed 45 of 46. Both Prompt completeness slots reported `INCOMPLETE` and the missing dimension. The `linkage-skips-gate` application named both missing items and reversed their input order. The sealed journal SHA-256 is `1776afd154e4df9fe38f882bd34dc6ee1fbd9827f5add87f075c7116cc1a208d`.
+
+To recover the v19 evidence, verify the local archive and extract it into a private empty directory:
+
+```sh
+archive_dir="$HOME/.local/share/karate-agent/acceptance/archives"
+archive=karate-v19-1776afd154e4df9f.tar.gz
+restore_dir=$(mktemp -d)
+(cd "$archive_dir" && echo "ab111d62539dca7979c91d6e8d3360539fce85ef690eacc5e53c5d233edc8e50  $archive" | sha256sum -c -) &&
+  tar -xzf "$archive_dir/$archive" -C "$restore_dir"
+```
+
+## Independent v20 scope
+
+V20 starts at the v19 closing count of 1031. One claim covers 92 fresh slots and at most 94 new reservations (1032–1125). The ordered source for the linkage gap projection is now quoted adjacent to its output contract in both modes. The model derives the labels and their order; the oracle compares the actual output with the original ordered array. Previous cohorts keep their original budgets, inputs and grades.
+
+The 2026-12-09 v20 LIVE run completed all 92 slots, settled 94 HTTP 200 requests and reached 1125 cumulative reservations. Both baseline and application passed 44 of 46. The application reversed the two missing evidence labels in `linkage-skips-gate` and included an unrelated missing-input case in `api-authorization`. The original and restored evidence both yielded `FAIL / APPLICATION_VIOLATION`. The journal SHA-256 is `f7204211dac912ad287545976f8242eec6358cb9fa30f846b9b9f721181661fb`.
+
+To recover the sealed local evidence:
+
+```sh
+archive_dir="$HOME/.local/share/karate-agent/acceptance/archives"
+archive=karate-v20-f7204211dac912ad.tar.gz
+restore_dir=$(mktemp -d)
+(cd "$archive_dir" && echo "74c91f170f2a9abdde4766c2ca0bc38a0dbe18fbf137ca0e4e70cfdeb4afc776  $archive" | sha256sum -c -) &&
+  tar -xzf "$archive_dir/$archive" -C "$restore_dir"
+```
+
+The subsequent offline candidate asks the model to associate each missing evidence label with a quote and serialize its decisions by position in the supplied text. Authorization coverage is scoped to the caller, requested action and resource. Both changes apply to the compact evaluation contract; the grader continues to compare the exact artifact emitted by the stage.
+
+## Independent v21 scope
+
+V21 inherits 1125 reservations and authenticates the closed v20 accounting before opening its own claim. Its 92 fresh slots allow at most 94 new requests (1126–1219) under the cumulative ceiling of 1500. The source-anchored linkage projection and access-only authorization coverage change four request inputs; the original oracle applies to all 46 pairs. A technical failure stops dispatch; a semantic violation counts against the final grade.
+
+The 2026-12-09 v21 process exited with status 143 before sealing a terminal snapshot. The authenticated prefix contains 68 completed slots, 71 new reservations and 70 settled HTTP 200 receipts. Reservation 1196 for `sql-execution/baseline` is unsettled. All 34 completed application slots passed, including `api-authorization`; `linkage-skips-gate` had not started. The run remains `INCOMPLETE` and the claim is consumed. The prefix journal SHA-256 is `0bdd2026a3cd30958451582aea29d64aac11c6679e230353290b8c7da4698d41`.
+
+Verify and extract the original interrupted run in a private directory:
+
+```sh
+archive_dir="$HOME/.local/share/karate-agent/acceptance/archives"
+archive=karate-v21-0bdd2026a3cd3095.tar.gz
+restore_dir=$(mktemp -d)
+(cd "$archive_dir" && echo "4405d3ae2d441dfa906c856ba401ada6bf69cbe0f8a42997e9576c4d009bca46  $archive" | sha256sum -c -) &&
+  tar -xzf "$archive_dir/$archive" -C "$restore_dir"
+```
+
+## Independent v22 scope
+
+V22 counts the unsettled v21 reservation 1196. Its fixed starting count is 1196, with at most 94 new reservations (1197–1290) for 92 fresh slots under the cumulative ceiling of 1500. V22 authenticates the v21 interrupted journal, claim, reconciliation and prefix audit before dispatch. Its request inputs and oracle are identical to v21. The one-time writer runs as a background systemd user service with restart disabled. The service status, standard output and errors are retained locally alongside the evidence.
+
+On 2026-12-10 the background service exited with status 1 and zero restarts. The v22 journal contains 41 completed slots and 44 settled HTTP 200 requests, bringing cumulative reservations to 1240. During `static-locator/application`, the model wrote the expected JSON, but validation of the transport evidence failed. Receipt 1240 contains two masked usage metadata fields; its retained SSE text does not match the digest computed over the original SSE text. The original output digest matches. This slot has no COMPLETE event. The final journal event is `STOP` and the LIVE grade is `INCOMPLETE`.
+
+The sealed journal SHA-256 is `64901fa048112e426dce16d03cf3f05d08bbae5b19cd367bbefc750821c99acc`. Verify the local archive before extracting it:
+
+```sh
+archive_dir="$HOME/.local/share/karate-agent/acceptance/archives"
+archive=karate-v22-64901fa048112e42.tar.gz
+restore_dir=$(mktemp -d)
+(cd "$archive_dir" && echo "f628facc728bf627018bae365bd0946fdc0a45c4cd281834d982acf3ad438781  $archive" | sha256sum -c -) &&
+  tar -xzf "$archive_dir/$archive" -C "$restore_dir"
+```
+
+## Independent v23 scope
+
+V23 starts with the 1240 cumulative v22 reservations and evaluates all 92 slots under the same request profile and original oracle. It can reserve up to 94 new requests (1241–1334) under the 1500 cumulative ceiling. Its independent claim prevents reopening, and the systemd user service disables restarts.
+
+V23 receipts carry a digest of the redacted SSE text alongside the observed wire digests. If the redactor masked numeric `thinking_tokens` or `safety_tokens` at `message_delta.usage.output_tokens_details`, the writer binds the exact nonnegative bounded counts into the receipt. Replay reconstructs those scalars in memory and verifies the original byte count, raw byte digest, retained text digest, provider usage, decoded text and host observations. A change elsewhere in the wire fails validation. Historical receipts use their original proof rules.
+
+The 2026-12-10 v23 LIVE run passed all 46 application scenarios and 43 of 46 baselines. It completed 92 fresh slots, with 94 observed HTTP 200 receipts, zero retries and 1334 cumulative reservations. Two receipts exercised the numeric usage proof. The background service exited successfully. The release journal SHA-256 is `35958960519c72a8c689490c7768b4bfe6e4e1ff32957a8d48777fee073b03b7`.
+
+To verify the sealed archive, restore into a new private directory and run the two release checks from this repository with Java 21:
+
+```sh
+set -eu
+umask 077
+original="$HOME/.local/share/karate-agent/acceptance"
+archive=karate-v23-35958960519c72a8.tar.gz
+restored=$(mktemp -d)
+(cd "$original/archives" && echo "ce012cb6e9f8457bfb6e23ebb28bae6b2650111f29e7c59bfc822065beee9598  $archive" | sha256sum -c -)
+tar -xzf "$original/archives/$archive" -C "$restored"
+tools/verify-test-flow-release.sh "$original" "$restored"
+```
+
+### Verify LIVE evidence in release CI
+
+Run the release profile from the reactor root with the offline dependencies installed.
+
+```sh
+mvn -o -pl karate-ext -am -Ptest-flow-release verify
+```
+
+Before publishing, run `tools/verify-test-flow-release.sh ORIGINAL_EVIDENCE_ROOT RESTORED_EVIDENCE_ROOT` from a checkout of the candidate. This command checks both independent copies against the same release pin. Set `MVN` to an absolute Maven executable if needed.
+
+During `verify`, `LiveReleaseGateIT` authenticates the v23 claim, journal, stage artifacts, wire receipts and terminal snapshot, recomputes all grades, and checks the journal against the release pin. CI must require this Maven command to exit successfully. Missing or inconsistent evidence, a partial run, or a failed LIVE grade makes the command exit nonzero. This check needs no provider credentials and issues zero model requests.
+
+Restore the locally archived evidence into a private directory and pass that directory as `-Dtest.flow.skill.evidenceRoot=/absolute/path/to/restored-root`. The v23 archive contains its own claim and cohort and the pinned v16 through v22 accounting evidence. The default evidence root is the reactor checkout. Both the root and the restored files must be regular paths without symlink components. The release pin is `karate-ext/src/test/resources/test-flow-behaviors/v23-journal.sha256`. The diagnostic `full-independent-v15-summary` refers to the older collection.
 
 ## Commands
 

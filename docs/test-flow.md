@@ -1,5 +1,7 @@
 # Built-in TestFlow user guide
 
+The v23 LIVE run passed all 46 application cases on 2026-12-10. Both the original evidence and the independently restored archive passed the offline release gate. The archive checksum, restoration commands and release verification procedure are in the [evaluation guide](test-flow-skill-evaluation.md#independent-v23-scope).
+
 TestFlow turns **explicit Markdown product requirements and local prototype images** into clarification, audited test designs, authorized REST/API and desktop-Web automation, saved execution evidence, local Bug drafts and offline reports. It is a Java control plane, not an instruction to let a model approve or execute its own plan.
 
 **Historical pre-v11 verification status (2026-11-13):** the then-current candidate passed the normal seven-module offline package (1519 tests, 0 failures/errors, 1 existing opt-in skip), actual shaded-JAR distribution contract (7 tests), and explicit current-code local API/desktop-Web/failure/repair E2E selection (32 tests, no skips). Native REST reports, Web CDP/DOM/PNG, exact saved-source/approval receipts and independent formal runs were authenticated. These mechanical checks do not establish model quality. The latest **host-composition-v10** LIVE evaluation completed **46 pairs / 92 current records: 48 fresh own records + 44 source-owned baseline carries**, but is **FAIL: 40 application PASS, 6 VIOLATION**. It measured guidance-before-host composition and the two versioned evaluator fields; four prior failures passed but five prior PASS applications regressed. The once-only operation ended; **266/276** requests are reserved and the remaining numerical 10 confer no retry or successor authority. Overall product acceptance remains **INCOMPLETE**. The JAR is a runnable candidate, not an accepted release. See [the evaluation status and boundaries](test-flow-skill-evaluation.md). This is a post-observation status-only documentation amendment; the tested/reviewed source freeze remains a historical identity, not the hash of these updated guide bytes.
@@ -273,6 +275,8 @@ Export exit codes are `0` PASS, `1` FAIL, `3` INCOMPLETE. In general the CLI use
 - No native mobile execution, unapproved load/performance engine, PDF/DOCX ingestion, direct Pencil `.pen` parser, default remote-image fetch, arbitrary shell, DB/query/EXPLAIN execution, external tracker writes, automatic rules updates or automatic release decisions. Supplied SQL, logs, documents, images and model outputs are inert untrusted data, not authority to do any of those things.
 
 ## Reproduce the distribution checks offline
+
+Release CI also runs the [read-only LIVE evidence gate](test-flow-skill-evaluation.md#verify-live-evidence-in-release-ci). In the exported `karate/junit.xml`, report-level integrity issues create one additional test case named `report integrity` with a JUnit error. The business cases keep their individual outcomes. Require zero errors as well as zero failures when consuming this XML.
 
 From the trusted reactor root, with dependencies already present in the local Maven repository:
 

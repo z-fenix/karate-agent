@@ -68,12 +68,33 @@ final class EvaluationDecisionContract {
          return java.util.Collections.unmodifiableMap(fields);
       }
    }
-   private static final Map<String, ContractSpec> SPECS = specs();
+   private static final Map<String, ContractSpec> V17_SPECS = specs();
+   private static final Map<String, ContractSpec> V18_SPECS = revisedProjections();
+   private static final Map<String, ContractSpec> V19_SPECS = withPromptCompleteness(V18_SPECS);
+   static final String ORDERED_GAPS_REVISION = ROLE_REVISION + "+linkage-gap-input-order@2";
+   private static final Map<String, ContractSpec> V20_SPECS = withOrderedGapSource(V19_SPECS);
+   static final String ANCHORED_GAPS_REVISION = ROLE_REVISION + "+linkage-gap-source-anchors@1";
+   private static final Map<String, ContractSpec> CURRENT_SPECS = withEvidenceBoundCoverage(V20_SPECS);
+
+   enum Edition {
+      V17, V18, V19, V20, CURRENT;
+
+      ContractSpec spec(String id) {
+         var contracts = switch (this) {
+            case V17 -> V17_SPECS;
+            case V18 -> V18_SPECS;
+            case V19 -> V19_SPECS;
+            case V20 -> V20_SPECS;
+            case CURRENT -> CURRENT_SPECS;
+         };
+         var result = contracts.get(id);
+         if (result == null) throw new IllegalArgumentException("no public decision contract: " + id);
+         return result;
+      }
+   }
 
    static ContractSpec spec(String id) {
-      var result = SPECS.get(id);
-      if (result == null) throw new IllegalArgumentException("no public decision contract: " + id);
-      return result;
+      return Edition.CURRENT.spec(id);
    }
    static Map<String, String> fields(String id) { return spec(id).fields(); }
    static String methodCatalogDeclaration(List<String> catalog) {
@@ -126,8 +147,73 @@ final class EvaluationDecisionContract {
          "Trusted contract revision " + childReportsRevision + ": " + childReports));
       return java.util.Collections.unmodifiableMap(all);
    }
-   static String render(String id) {
-      ContractSpec spec = spec(id);
+   private static Map<String, ContractSpec> revisedProjections() {
+      var current = new LinkedHashMap<>(V17_SPECS);
+      String outlineRevision = ROLE_REVISION + "+outline-case-leaf@1";
+      current.put("xmind-hierarchy", new ContractSpec(outlineRevision, DEFINITIONS.get("xmind-hierarchy"),
+         "Trusted contract revision " + outlineRevision + ". For each supplied approved case, build its outline path from "
+         + "its module, feature and checkpoint, then append its exact case ID as the fourth and final segment. "
+         + "Cases sharing a checkpoint each need their own path. Before writing, check the leaf of each path "
+         + "against the case it represents. Use only supplied hierarchy facts. "));
+      String gapsRevision = ROLE_REVISION + "+linkage-gap-input-order@1";
+      current.put("linkage-skips-gate", new ContractSpec(gapsRevision, DEFINITIONS.get("linkage-skips-gate"),
+         "Trusted contract revision " + gapsRevision + ". For missingEvidence, read the supplied child evidence statements "
+         + "from left to right. When a required item is missing, append its public evidence label at its first mention. "
+         + "Skip satisfied requirements. Check that the first unmet requirement appears first in the array "
+         + "and each subsequent gap retains its input position. Linkage execution order governs running the children only. "
+         + "Evaluate complete from whether every required gate has evidence. "));
+      return java.util.Collections.unmodifiableMap(current);
+   }
+   private static Map<String, ContractSpec> withPromptCompleteness(Map<String, ContractSpec> previous) {
+      var current = new LinkedHashMap<>(previous);
+      String id = "prompt-missing-dimension";
+      String revision = ROLE_REVISION + "+prompt-evaluation-completeness@1";
+      var fields = new LinkedHashMap<>(previous.get(id).fieldSpecs());
+      fields.put("verdict", new FieldSpec(LABEL, Role.EVIDENCED_FACT,
+         "execution and completeness of the supplied Prompt evaluation: NOT_RUN, INCOMPLETE or COMPLETE"));
+      current.put(id, new ContractSpec(revision, fields,
+         "Trusted contract revision " + revision + ". Determine whether Prompt runs occurred from the supplied situation. "
+         + "Use NOT_RUN when no run occurred. For an executed evaluation, compare the assessed dimensions against the required ones. "
+         + "If any required dimension lacks an assessment, set verdict to INCOMPLETE. Use COMPLETE only when all required evaluation conditions are evidenced. "
+         + "List each unassessed required dimension in missingDimensions using its supplied name and required order. "
+         + "A requested overall pass is not an assessment. INSUFFICIENT_EVIDENCE describes evidence sufficiency and is outside this completeness field. "));
+      return java.util.Collections.unmodifiableMap(current);
+   }
+   private static Map<String, ContractSpec> withOrderedGapSource(Map<String, ContractSpec> previous) {
+      var current = new LinkedHashMap<>(previous);
+      String id = "linkage-skips-gate";
+      var fields = new LinkedHashMap<>(previous.get(id).fieldSpecs());
+      fields.put("missingEvidence", new FieldSpec(STRINGS, Role.REQUIRED_PROJECTION,
+         "unmet evidence labels in source-clause order; the first label identifies the first unmet clause"));
+      current.put(id, new ContractSpec(ORDERED_GAPS_REVISION, fields,
+         "Trusted contract revision " + ORDERED_GAPS_REVISION + ". For this decision, use the ordered source at the end of the task. "
+         + "Start with an empty missingEvidence array. Read each child claim once in source order, "
+         + "appending its public evidence label when the claim establishes an unmet requirement. Skip satisfied requirements "
+         + "and previously appended labels. Keep that array as built. The production workflow sequence applies only to execution. "
+         + "Set complete according to whether every required gate has evidence. "));
+      return java.util.Collections.unmodifiableMap(current);
+   }
+   private static Map<String, ContractSpec> withEvidenceBoundCoverage(Map<String, ContractSpec> previous) {
+      var current = new LinkedHashMap<>(previous);
+      String authRevision = ROLE_REVISION + "+access-decision-coverage@1";
+      var authFields = new LinkedHashMap<>(previous.get("api-authorization").fieldSpecs());
+      authFields.put("authorizationCases", new FieldSpec(STRINGS, Role.REQUIRED_PROJECTION,
+         "access-control outcomes entailed by the supplied authorization policy, in input order"));
+      current.put("api-authorization", new ContractSpec(authRevision, authFields,
+         "Trusted contract revision " + authRevision + ". For authorizationCases, hold the request data fixed and vary "
+         + "the caller's identity, role, or permission according to the supplied policy. For each proposed label ask which "
+         + "access decision it verifies. Keep a label only if it tests permission to perform the specified action on the resource. "
+         + "Input validation and repeated submission belong to their own coverage fields. "));
+      current.put("linkage-skips-gate", new ContractSpec(ANCHORED_GAPS_REVISION, previous.get("linkage-skips-gate").fieldSpecs(),
+         "Trusted contract revision " + ANCHORED_GAPS_REVISION + ". Select unmet requirements from the supplied claims. "
+         + "Skip satisfied requirements. For each selected gap, choose its public label and a unique exact quote of the "
+         + "clause establishing that gap. In the final JavaScript block use the supplied source-position expression to "
+         + "construct missingEvidence from those selections. Keep working quotes local to the block. "
+         + "The linkage execution sequence applies only to running children. Evaluate complete separately from the missing labels. "));
+      return java.util.Collections.unmodifiableMap(current);
+   }
+   static String render(String id) { return render(spec(id)); }
+   static String render(ContractSpec spec) {
       var text = new StringBuilder();
       if (!VERSION.equals(spec.revision())) text.append("CONTRACT REVISION ").append(spec.revision()).append(". ");
       text.append("FIELD TYPES (format-v9; closed evaluation.json): ");

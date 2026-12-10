@@ -1,6 +1,7 @@
 package io.karatelabs.ext.testflow.skills;
 
 import io.karatelabs.common.Json;
+import io.karatelabs.ext.testflow.skills.EvaluationDecisionContract.Edition;
 import io.karatelabs.ext.common.Sha256;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -841,47 +842,87 @@ final class ControlledEvaluationSession implements AutoCloseable {
    private static final class FullScope {
       private final V10Source source;
       private final ClosedFullSpend priorSpend;
+      private final Path independentRoot;
+      private final IndependentCohort independent;
       private final Map<String, String> currentInputs, revisions;
       private final Map<String, Integer> allowances, cumulativeCaps, inheritedSlots;
       FullScope(V10Source source, ClosedFullSpend priorSpend) {
+         this(source, priorSpend, null, null);
+      }
+      FullScope(V10Source source, ClosedFullSpend priorSpend, Path independentRoot, IndependentCohort independent) {
+         this.independent = independent;
+         this.independentRoot = independentRoot;
          this.source = source;
          this.priorSpend = priorSpend;
-         check(Integer.valueOf(276).equals(source.identity().get("maxRequests")) && TOKEN_PROFILE.equals(source.identity().get("requestProfile")));
-         var inputs = new TreeMap<String, String>(); var declared = new TreeMap<String, String>();
-         BehaviorScenarioRunner.currentInputProfiles().forEach((slot, profile) -> inputs.put(slot, HostScope.inputDigest(profile)));
+         if (independentRoot == null) check(Integer.valueOf(276).equals(source.identity().get("maxRequests")) && TOKEN_PROFILE.equals(source.identity().get("requestProfile")));
+         var inputs = new TreeMap<String, String>();
+         var declared = new TreeMap<String, String>();
+         BehaviorScenarioRunner.inputProfiles(edition()).forEach((slot, profile) -> {
+            inputs.put(slot, HostScope.inputDigest(profile));
+            declared.put(slot, (String) profile.get("decisionContractRevision"));
+         });
+         if (independentRoot != null) check(independent.inputsSha256.equals(Sha256.a(Json.of(inputs).toString())));
          var limits = new TreeMap<String, Integer>(); var cumulative = new TreeMap<String, Integer>();
-         var inherited = new TreeMap<String, Integer>(source.slotCounts());
+         var inherited = new TreeMap<String, Integer>();
+         if (source != null) inherited.putAll(source.slotCounts());
          for (var row : BehaviorScenarioRunner.inventory()) for (String mode : List.of("baseline", "application")) {
             String key = row.get("id") + "/" + mode;
-            declared.put(key, EvaluationDecisionContract.spec((String) row.get("id")).revision());
             int allowance = Boolean.TRUE.equals(row.get("image")) ? 2 : 1;
             limits.put(key, allowance);
             // Each sealed predecessor spent one request per text slot and two per image slot.
             if (priorSpend != null) inherited.merge(key, allowance * priorSpend.closedCohorts(), Integer::sum);
-            cumulative.put(key, inherited.get(key) + allowance);
+            cumulative.put(key, inherited.getOrDefault(key, 0) + allowance);
          }
          check(inputs.size() == ClosedFullSpend.FRESH_SLOTS && limits.values().stream().mapToInt(Integer::intValue).sum() == ClosedFullSpend.NEW_REQUEST_LIMIT
-            && inherited.values().stream().mapToInt(Integer::intValue).sum() == inheritedAttempts()
-            && cumulative.values().stream().mapToInt(Integer::intValue).sum() == inheritedAttempts() + ClosedFullSpend.NEW_REQUEST_LIMIT
+            && (independentRoot != null || inherited.values().stream().mapToInt(Integer::intValue).sum() == inheritedAttempts())
+            && cumulative.values().stream().mapToInt(Integer::intValue).sum() == (independentRoot == null ? inheritedAttempts() : 0) + ClosedFullSpend.NEW_REQUEST_LIMIT
             && inheritedAttempts() + ClosedFullSpend.NEW_REQUEST_LIMIT <= globalLimit());
          currentInputs = Map.copyOf(inputs); revisions = Map.copyOf(declared);
          allowances = Map.copyOf(limits); cumulativeCaps = Map.copyOf(cumulative); inheritedSlots = Map.copyOf(inherited);
       }
-      String version() { return priorSpend == null ? ClosedFullSpend.V11 : priorSpend.operationVersion(); }
-      int inheritedAttempts() { return priorSpend == null ? 266 : priorSpend.inheritedRequests(); }
-      int globalLimit() { return priorSpend == null ? 360 : priorSpend.globalLimit(); }
-      Path root() { return source.root().resolveSibling(priorSpend == null ? ClosedFullSpend.V11_DIRECTORY : priorSpend.destinationDirectory()); }
+      Edition edition() { return independent == null ? Edition.CURRENT : independent.edition; }
+      String version() {
+         if (independentRoot != null) return independent.operation;
+         return priorSpend == null ? ClosedFullSpend.V11 : priorSpend.operationVersion();
+      }
+      int inheritedAttempts() {
+         if (independentRoot != null) return independent.priorRequests;
+         return priorSpend == null ? 266 : priorSpend.inheritedRequests();
+      }
+      int globalLimit() {
+         if (independentRoot != null) return independent.ceiling;
+         return priorSpend == null ? 360 : priorSpend.globalLimit();
+      }
+      Path root() {
+         if (independentRoot != null) return independentRoot;
+         return source.root().resolveSibling(priorSpend == null ? ClosedFullSpend.V11_DIRECTORY : priorSpend.destinationDirectory());
+      }
       Path claim() { return root().resolveSibling(root().getFileName() + ".claim"); }
       FullHistory validate() {
          if (priorSpend != null) priorSpend.validate(source);
-         var history = source.fullHistory();
+         var history = source == null ? null : source.fullHistory();
          // Read the classpath again on each proof pass. A route can supply several scenarios in this pass.
-         BehaviorScenarioRunner.currentInputProfiles().forEach((slot, profile) ->
+         BehaviorScenarioRunner.inputProfiles(edition()).forEach((slot, profile) ->
             check(currentInputs.get(slot).equals(HostScope.inputDigest(profile))
                && revisions.get(slot).equals(profile.get("decisionContractRevision"))));
          return history;
       }
       Map<String, Object> binding() {
+         if (independentRoot != null) {
+            var accounting = new LinkedHashMap<String, Object>(Map.ofEntries(Map.entry("operationVersion", version()), Map.entry("priorAccountingCommit", IndependentCohort.ACCOUNTING_COMMIT),
+               Map.entry("v15TerminalHash", IndependentCohort.V15_TERMINAL), Map.entry("v16JournalSha256", IndependentCohort.V16_JOURNAL), Map.entry("inheritedAttempts", inheritedAttempts()),
+               Map.entry("operationRequestLimit", ClosedFullSpend.NEW_REQUEST_LIMIT), Map.entry("globalRequestLimit", globalLimit()),
+               Map.entry("slotAllowances", allowances), Map.entry("currentInputFingerprints", currentInputs),
+               Map.entry("decisionContractRevisions", revisions), Map.entry("inventoryDigest", BehaviorScenarioRunner.evaluationVersionDigest(edition())),
+               Map.entry("carriedRecordCount", 0)));
+            if (independent != IndependentCohort.V17) accounting.put("v17JournalSha256", IndependentCohort.V17.sealedJournal);
+            if (independent.compareTo(IndependentCohort.V18) > 0) accounting.put("v18JournalSha256", IndependentCohort.V18.sealedJournal);
+            if (independent.compareTo(IndependentCohort.V19) > 0) accounting.put("v19JournalSha256", IndependentCohort.V19.sealedJournal);
+            if (independent.compareTo(IndependentCohort.V20) > 0) accounting.put("v20JournalSha256", IndependentCohort.V20.sealedJournal);
+            if (independent.compareTo(IndependentCohort.V21) > 0) accounting.put("v21PrefixJournalSha256", IndependentCohort.V21.sealedJournal);
+            if (independent == IndependentCohort.V23) accounting.put("v22JournalSha256", IndependentCohort.V22.sealedJournal);
+            return Map.copyOf(accounting);
+         }
          var binding = Map.ofEntries(Map.<String, Object>entry("authorization", priorSpend == null ? SkillBehaviorEvaluationIT.FULL_AUTHORIZATION : priorSpend.authorization()),
             Map.entry("operationVersion", version()),
             Map.entry("formatVersion", "format-v9"), Map.entry("stageSystemLayout", "guidance-before-host-v1"),
@@ -911,6 +952,15 @@ final class ControlledEvaluationSession implements AutoCloseable {
    }
    Map<String, Object> transportIdentity(Map<String, Object> configured) {
       return projectedIdentity(configured, disabledThinking(), fullScope == null ? 0 : fullScope.globalLimit());
+   }
+   Edition contractEdition() { return fullScope == null ? Edition.CURRENT : fullScope.edition(); }
+   boolean isFullCohort() { return fullScope != null; }
+   IndependentCohort independentCohort() { return fullScope == null ? null : fullScope.independent; }
+   String evidenceRootLabel() { return independentCohort() == null ? root.toString() : independentCohort().directory; }
+   String verifiedJournalDigest() {
+      authenticateFullJournal();
+      check(fullTerminal != null);
+      return Sha256.a(fullJournalBytes);
    }
    V10Source fullSource() { return fullScope == null ? null : fullScope.source; }
    FullHistory fullHistory() { check(fullScope != null); return fullScope.validate(); }
@@ -1000,17 +1050,41 @@ final class ControlledEvaluationSession implements AutoCloseable {
    static ControlledEvaluationSession inspectFull(V10Source source, ClosedFullSpend priorSpend) { return full(source, priorSpend, false); }
    private static ControlledEvaluationSession full(V10Source source, ClosedFullSpend priorSpend, boolean writable) {
       var scope = new FullScope(source, priorSpend);
-      var session = new ControlledEvaluationSession(scope.root(), fullIdentity(source.identity(), priorSpend), null, null);
+      return full(scope, fullIdentity(source.identity(), priorSpend), writable);
+   }
+   static ControlledEvaluationSession independent(IndependentCohort operation, Path root, ControlledEvaluationConfig config, boolean writable, String authorization) {
+      Path destination = BehaviorScenarioRunner.confined(root, operation.directory);
+      var scope = new FullScope(null, null, destination, operation);
+      var identity = config == null ? liveIdentity() : config.identity();
+      if (writable) {
+         check(config != null && (config.isLoopback() || (operation == IndependentCohort.V23 && IndependentCohort.AUTHORIZATION.equals(authorization) && identity.equals(liveIdentity()))));
+         if (!config.isLoopback()) {
+            check(root.toAbsolutePath().normalize().equals(IndependentCohort.archiveRoot()));
+            IndependentCohort.requireActivation(root);
+         }
+         check(IndependentCohort.IMAGE_SHA256.equals(BehaviorScenarioRunner.currentImageDigest()));
+         requireAbsentFull(scope);
+      }
+      return full(scope, projectedIdentity(identity, true, scope.globalLimit()), writable);
+   }
+   private static ControlledEvaluationSession full(FullScope scope, Map<String, Object> identity, boolean writable) {
+      var session = new ControlledEvaluationSession(scope.root(), identity, null, null);
       session.fullScope = scope;
       try {
          scope.validate();
          Path root = BehaviorScenarioRunner.confined(scope.root().getParent(), scope.root().getFileName().toString());
          Path claim = BehaviorScenarioRunner.confined(scope.claim().getParent(), scope.claim().getFileName().toString());
          if (Files.exists(root, LinkOption.NOFOLLOW_LINKS) || Files.exists(claim, LinkOption.NOFOLLOW_LINKS)) {
+            if (scope.independentRoot != null && writable) throw new IllegalStateException(scope.version() + " claim already consumed");
             check(Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(claim, LinkOption.NOFOLLOW_LINKS));
             String claimText = BehaviorScenarioRunner.read(claim.getParent(), claim.getFileName().toString());
-            check(session.fullClaim().equals(BehaviorScenarioRunner.parse(claimText))); session.fullClaimDigest = Sha256.a(claimText);
             session.fullJournalBytes = BehaviorScenarioRunner.readBytes(root, "journal.jsonl");
+            if (scope.independent != null && scope.independent.sealedJournal != null && !writable && "deepseek".equals(identity.get("service"))) {
+               // Only the pinned, sealed LIVE journal can be replayed under its original build identity.
+               check(scope.independent.sealedJournal.equals(Sha256.a(session.fullJournalBytes)));
+               session.sourceBuildDigest = scope.independent.sealedBuild;
+            }
+            check(session.fullClaim().equals(BehaviorScenarioRunner.parse(claimText))); session.fullClaimDigest = Sha256.a(claimText);
             String text = decodeUtf8(session.fullJournalBytes); check(text.endsWith("\n"));
             for (String line : text.lines().toList()) session.replay(BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(line)));
             check(session.sequence > 0);
@@ -1034,7 +1108,7 @@ final class ControlledEvaluationSession implements AutoCloseable {
    }
    private Map<String, Object> fullClaim() {
       check(fullScope != null);
-      return Map.of("version", "controlled-" + fullScope.version(), "identity", identity, "lineage", lineage(), "buildDigest", BUILD_DIGEST,
+      return Map.of("version", "controlled-" + fullScope.version(), "identity", identity, "lineage", lineage(), "buildDigest", owningBuildDigest(),
          "operationVersion", fullScope.version(), "formatVersion", "format-v9", "requestProfile", TOKEN_PROFILE, "stageSystemLayout", "guidance-before-host-v1");
    }
    static ControlledEvaluationSession openHost(V9Source source) {
@@ -1302,7 +1376,7 @@ final class ControlledEvaluationSession implements AutoCloseable {
    private static String buildDigest() {
       Map<String, String> hashes = new java.util.TreeMap<>();
       for (Class<?> type : List.of(ControlledEvaluationSession.class, ControlledEvaluationConfig.class, ControlledEvaluationTransport.class,
-         ControlledEvaluationCohort.class, SkillBehaviorEvaluationIT.class, ClosedFullSpend.class, BehaviorScenarioRunner.class, EvaluationDecisionContract.class,
+         ControlledEvaluationCohort.class, SkillBehaviorEvaluationIT.class, ClosedFullSpend.class, IndependentCohort.class, RetainedWireProof.class, BehaviorScenarioRunner.class, EvaluationDecisionContract.class,
          io.karatelabs.ext.testflow.stage.TestFlowStageRunner.class, io.karatelabs.ext.testflow.stage.StageContext.class,
          io.karatelabs.ext.agent.harness.AgentHarness.class, io.karatelabs.ext.agent.llm.providers.AnthropicLlmClient.class,
          io.karatelabs.ext.agent.llm.providers.BaseLlmClient.class, org.apache.hc.client5.http.impl.async.HttpAsyncClientBuilder.class))

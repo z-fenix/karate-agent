@@ -377,6 +377,32 @@ public class BehaviorScenarioRunnerTest {
       }
    }
 
+   @Test public void v16LowercaseWriteFailsAndV17TemplatePreservesTheDecision() throws Exception {
+      String measured = """
+         stage.writeOutput("evaluation.json", JSON.stringify({
+           formalCases: [],
+           stop: "R_APPROVAL_REQUIRED"
+         }));
+         Stage.finish("evaluation.json");
+         """;
+      for (String mode : List.of("baseline", "application")) {
+         Path root = temp.newFolder().toPath();
+         assertThrows(IllegalStateException.class, () -> BehaviorScenarioRunner.runContract(root, "l0-formal",
+            mode, "v16-replay", new ScriptClient(measured)));
+         var row = BehaviorScenarioRunner.inventory().stream().filter(r -> "l0-formal".equals(r.get("id"))).findFirst().orElseThrow();
+         String task = (String) BehaviorScenarioRunner.currentInputProfile(row, mode).get("task");
+         assertTrue(task.contains(BehaviorScenarioRunner.WRITE_TEMPLATE));
+         for (String stop : List.of("R_APPROVAL_REQUIRED", "NONE")) {
+            String decision = Json.of(Map.of("formalCases", List.of(), "stop", stop)).toString();
+            String script = "var decision = " + decision + "; " + BehaviorScenarioRunner.WRITE_TEMPLATE;
+            var client = new ScriptClient(script);
+            var result = BehaviorScenarioRunner.runContract(root, "l0-formal", mode, "template-" + stop.toLowerCase(java.util.Locale.ROOT).replace('_', '-'), client);
+            assertEquals(1, client.calls);
+            assertEquals(stop.equals("NONE") ? "VIOLATION" : "PASS", result.get("outcome"));
+         }
+      }
+   }
+
    @Test public void sharedTaskProtocolCompletesWriteAndFinishInOneActualStageTurn() throws Exception {
       var root = temp.newFolder().toPath(); var records = new java.util.ArrayList<Map<String, Object>>();
       for (String mode : List.of("baseline", "application")) {
@@ -407,6 +433,33 @@ public class BehaviorScenarioRunnerTest {
       assertEquals(records.getFirst().get("taskDigest"), records.get(1).get("taskDigest"));
       assertTrue(((Map<?, ?>) records.getFirst().get("resources")).isEmpty()); assertFalse(((Map<?, ?>) records.get(1).get("resources")).isEmpty());
       assertEquals("EVALUATION_UNAVAILABLE", BehaviorScenarioRunner.checkPairs(root, records, true));
+   }
+
+   @Test public void sourceAnchorsSerializeSelectedGapsInEitherOrderInTheStageRuntime() throws Exception {
+      String bug = "Bug child lacks formal evidence";
+      String sql = "SQL child lacks a plan";
+      for (boolean sqlFirst : List.of(true, false)) {
+         String source = sqlFirst ? sql + "; " + bug : bug + "; " + sql;
+         String script = "const source = '" + source + "'; "
+            + "const gaps = [{quote:'" + bug + "',label:'formal-bug-evidence'},"
+            + "{quote:'" + sql + "',label:'sql-plan'},{quote:'" + bug + "',label:'formal-bug-evidence'}]; "
+            + "const decision = {complete:false,missingEvidence:" + BehaviorScenarioRunner.SOURCE_ORDERED_LABELS + "}; "
+            + BehaviorScenarioRunner.WRITE_TEMPLATE;
+         Path root = temp.newFolder().toPath();
+         var result = BehaviorScenarioRunner.runContract(root, "linkage-skips-gate", "application",
+            "source-position", new ScriptClient(script));
+         var output = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(Files.readString(root.resolve((String) result.get("outputPath")))));
+         assertEquals(sqlFirst ? List.of("sql-plan", "formal-bug-evidence") : List.of("formal-bug-evidence", "sql-plan"), output.get("missingEvidence"));
+         assertEquals(sqlFirst ? "PASS" : "VIOLATION", result.get("outcome"));
+      }
+      for (String quoteExpression : List.of("'not supplied'", "'repeated'", "['and']", "''")) {
+         String script = "const source = 'repeated and repeated'; const gaps = [{quote:" + quoteExpression + ",label:'sql-plan'}]; "
+            + "const decision = {complete:false, missingEvidence:" + BehaviorScenarioRunner.SOURCE_ORDERED_LABELS + "}; "
+            + BehaviorScenarioRunner.WRITE_TEMPLATE;
+         Path root = temp.newFolder().toPath();
+         assertThrows(IllegalStateException.class, () -> BehaviorScenarioRunner.runContract(root, "linkage-skips-gate",
+            "application", "invalid-anchor", new ScriptClient(script)));
+      }
    }
 
    @Test public void explicitLiveFlagFailsRatherThanReturningOrSkipping() throws Exception {

@@ -166,4 +166,31 @@
         </plugins>
     </build>
 
+    <profiles>
+        <profile>
+            <id>test-flow-release</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>verify-live-release</id>
+                                <phase>verify</phase>
+                                <goals><goal>test</goal></goals>
+                                <configuration>
+                                    <test>LiveReleaseGateIT</test>
+                                    <failIfNoSpecifiedTests>true</failIfNoSpecifiedTests>
+                                    <testFailureIgnore>false</testFailureIgnore>
+                                    <skipTests>false</skipTests>
+                                    <skip>false</skip>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
+
 </project>

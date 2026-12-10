@@ -62,6 +62,22 @@ final class ControlledEvaluationCohort {
          result.put("inheritedAttemptsReserved", "UNVERIFIED"); result.put("newAttemptsReserved", "UNKNOWN"); return result;
       }
    }
+   static Map<String, Object> collectIndependent(IndependentCohort operation, Path root, ControlledEvaluationConfig config, String authorization) {
+      try (var session = ControlledEvaluationSession.independent(operation, root, config, true, authorization)) {
+         String name = operation.name();
+         return runInventory(session, config, "PARTIAL_" + name, name + "_STOP_NO_RETRY", name + "_INCOMPLETE", name + "_INVENTORY_OBSERVED");
+      }
+   }
+   static Map<String, Object> inspectIndependent(IndependentCohort operation, Path root, ControlledEvaluationConfig loopback) {
+      if (loopback != null && !loopback.isLoopback()) throw new IllegalArgumentException("inspection takes no live configuration");
+      try (var session = ControlledEvaluationSession.independent(operation, root, loopback, false, null)) {
+         var result = summary(session, operation.name() + "_READ_ONLY_REGRADE");
+         if (Boolean.TRUE.equals(result.get("currentGateComplete"))) {
+            result.put("authenticatedJournalSha256", session.verifiedJournalDigest());
+         }
+         return result;
+      }
+   }
    private static String fullReasonPrefix(String operation) {
       return operation.replace('-', '_').toUpperCase(java.util.Locale.ROOT);
    }
@@ -77,7 +93,7 @@ final class ControlledEvaluationCohort {
             if ("EVIDENCE_INTEGRITY_FAILURE".equals(persist(session, partial).get("reason")))
                throw new IllegalStateException("owning evidence integrity failure; stop before the next slot");
          }
-         if (session.fullSource() == null) {
+         if (!session.isFullCohort()) {
             var result = persist(session, done);
             if ("EVIDENCE_INTEGRITY_FAILURE".equals(result.get("reason"))) throw new IllegalStateException("final owning evidence integrity failure");
             return result;
@@ -449,14 +465,14 @@ final class ControlledEvaluationCohort {
    }
    // Nonrecursive factual reconstruction for the finalizer and terminal proof reader, never a public grade.
    static Map<String, Object> fullFinalSummary(ControlledEvaluationSession session) {
-      if (session.fullSource() == null || !session.fullInventoryComplete()) throw new IllegalStateException("full inventory is not complete");
+      if (!session.isFullCohort() || !session.fullInventoryComplete()) throw new IllegalStateException("full inventory is not complete");
       var result = factualSummary(session, ControlledEvaluationSession.FULL_FINAL_REASON, null);
       if (!Boolean.TRUE.equals(result.get("currentGateComplete"))) throw new IllegalStateException("final owning evidence integrity failure");
       result.putAll(session.fullFinalBinding()); return result;
    }
    private static Map<String, Object> summary(ControlledEvaluationSession session, String reason) { return summary(session, reason, null); }
    private static Map<String, Object> summary(ControlledEvaluationSession session, String reason, ControlledEvaluationSession.V6Predecessor current) {
-      boolean full = session.fullSource() != null;
+      boolean full = session.isFullCohort();
       boolean terminal = full && session.fullComplete();
       var result = factualSummary(session, reason, current);
       if (full) result.putAll(session.fullFinalBinding());
@@ -514,7 +530,7 @@ final class ControlledEvaluationCohort {
                && "deepseek".equals(session.identity().get("service"))));
       }
       boolean complete = valid && !session.blocked() && indexed.size() == BehaviorScenarioRunner.inventory().size() * 2
-         && (session.fullSource() == null || session.fullInventoryComplete());
+         && (!session.isFullCohort() || session.fullInventoryComplete());
       boolean live = "deepseek".equals(session.identity().get("service"));
       String status = !complete ? "INCOMPLETE" : appViolation ? "FAIL" : live ? "PASS" : "OFFLINE_TRANSPORT_PASS";
       Map<String, Object> report = new LinkedHashMap<>();
@@ -527,7 +543,7 @@ final class ControlledEvaluationCohort {
       report.put("imageSmokeMechanicsObserved", valid && !session.blocked()
          && indexed.containsKey("image-injection/baseline") && indexed.containsKey("image-injection/application"));
       if (!session.historicalOrigins().isEmpty()) report.put("historicalRecordOrigins", session.historicalOrigins());
-      report.put("identity", session.identity()); report.put("cohortRoot", session.root().toString());
+      report.put("identity", session.identity()); report.put("cohortRoot", session.evidenceRootLabel());
       report.put("attemptsReserved", session.attempts()); report.put("createdAt", Instant.now().toString());
       report.put("inheritedAttemptsReserved", session.inheritedAttempts()); report.put("newAttemptsReserved", session.newAttempts());
       report.put("remainingRequests", session.globalRequestLimit() - session.attempts()); report.put("lineage", session.lineage());
@@ -639,6 +655,20 @@ final class ControlledEvaluationCohort {
          report.put("samePromptComparisonWithPredecessor", false);
          report.put("currentApplicationViolations", indexed.values().stream().filter(r -> "application".equals(r.get("mode")) && "VIOLATION".equals(r.get("outcome"))).map(r -> r.get("scenarioId")).toList());
       }
+      if (session.independentCohort() != null) {
+         report.put("operationVersion", session.operationVersion());
+         report.put("buildDigest", session.owningBuildDigest());
+         report.put("currentGateComplete", complete);
+         report.put("liveAcceptance", live ? status : "INCOMPLETE");
+         report.put("requiredSlotCount", ClosedFullSpend.FRESH_SLOTS);
+         report.put("currentRecordCount", ownRecords.size());
+         report.put("ownRecordCount", ownRecords.size());
+         report.put("carriedRecordCount", 0);
+         report.put("requests", requestMetadata(session));
+         report.put("currentApplicationViolations", ownRecords.stream()
+            .filter(r -> "application".equals(r.get("mode")) && "VIOLATION".equals(r.get("outcome")))
+            .map(r -> r.get("scenarioId")).toList());
+      }
       if (session.fullSource() != null) {
          var p = session.fullSource(); var source = session.fullHistory(); var old = source.summary();
          report.put("operationVersion", session.operationVersion()); report.put("formatVersion", "format-v9");
@@ -688,7 +718,7 @@ final class ControlledEvaluationCohort {
       return result;
    }
    private static Map<String, Object> notRun(ControlledEvaluationSession session, Map<String, Object> row, String mode) {
-      var result = new LinkedHashMap<>(BehaviorScenarioRunner.notRun(row, mode));
+      var result = new LinkedHashMap<>(BehaviorScenarioRunner.notRun(row, mode, session.contractEdition()));
       if (session.historicalV6()) result.put("taskDigest", BehaviorScenarioRunner.historicalTaskDigest(row));
       if (session.historicalV9()) result.put("taskDigest", BehaviorScenarioRunner.historicalV9TaskDigest(row));
       result.put("status", session.hasSlot((String) row.get("id"), mode) ? "FAILED_OR_UNCERTAIN_DO_NOT_REPLAY" : "NOT_DISPATCHED");
