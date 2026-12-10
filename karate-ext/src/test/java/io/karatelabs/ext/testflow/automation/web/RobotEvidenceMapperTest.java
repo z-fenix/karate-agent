@@ -1,9 +1,19 @@
 package io.karatelabs.ext.testflow.automation.web;
 
+import io.karatelabs.ext.common.Sha256;
+import io.karatelabs.ext.testflow.automation.AssertionMapping;
+import io.karatelabs.ext.testflow.automation.AutomationManifest;
+import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.design.TraceLink;
 import io.karatelabs.ext.testflow.execution.RunEvidence;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -46,6 +56,73 @@ public class RobotEvidenceMapperTest {
       assertEquals(WebFixtures.ASSERTION_2, mapping.assertionMappings().get(1).assertionId());
       assertEquals(WebFixtures.CRITERION_2,
          mapping.assertionMappings().get(1).requirementCriterion());
+   }
+
+   @Test
+   public void explicitLinksFollowTheExecutedPlanEntryAcrossReorderedLists() throws IOException {
+      CanonicalCase base = WebFixtures.approvedCase();
+      List<String> plan = base.metadataStrings("assertionPlan");
+      List<String> points = base.metadataStrings("testPointIds");
+      String first = WebFixtures.CRITERION_1, second = WebFixtures.CRITERION_2;
+      // Criterion-only plan entries are annotations, even when present in a trace link.
+      var links = List.of(new TraceLink(first, points.get(0), List.of(first, plan.get(1))).toMap(),
+         new TraceLink(second, points.get(1), List.of(plan.get(0), second)).toMap());
+      Path check = WebFixtures.realCheck();
+      for (boolean reverse : List.of(false, true)) {
+         CanonicalCase linked = WebFixtures.withMetadata(base, Map.of(
+            "assertionPlan", reverse ? plan.reversed() : plan,
+            "requirementCriteria", reverse ? List.of(second, first) : List.of(first, second),
+            "traceLinks", reverse ? links.reversed() : links));
+         var complete = mapper.map(linked, check, boundRun(WebFixtures.executedGreenRun(), linked, check));
+         assertTrue(complete.complete());
+         assertEquals(Set.of(mapping(WebFixtures.ASSERTION_1, second), mapping(WebFixtures.ASSERTION_2, first)),
+            Set.copyOf(complete.assertionMappings()));
+
+         var partial = mapper.map(linked, check, boundRun(WebFixtures.productRedRun(), linked, check));
+         assertEquals(List.of(mapping(WebFixtures.ASSERTION_1, second)), partial.assertionMappings());
+         assertEquals(List.of(WebFixtures.ASSERTION_2), partial.missingAssertionIds());
+         assertEquals(List.of(first), partial.missingCriteria());
+         assertFalse(partial.complete());
+      }
+   }
+
+   @Test
+   public void explicitLinksCanShareCriteriaAndAssertionsAcrossSeveralPoints() throws IOException {
+      CanonicalCase base = WebFixtures.approvedCase();
+      List<String> plan = base.metadataStrings("assertionPlan");
+      List<String> points = base.metadataStrings("testPointIds");
+      String first = WebFixtures.CRITERION_1, second = WebFixtures.CRITERION_2, third = "REQ-002/criterion-3";
+      CanonicalCase linked = WebFixtures.withMetadata(base, Map.of(
+         "assertionPlan", List.of(plan.get(0), plan.get(1)), "requirementCriteria", List.of(first, second, third),
+         "traceLinks", List.of(
+            new TraceLink(third, points.get(1), List.of(plan.get(0))).toMap(),
+            new TraceLink(second, points.get(0), List.of(plan.get(1), plan.get(0))).toMap(),
+            new TraceLink(second, points.get(1), List.of(plan.get(0))).toMap(),
+            new TraceLink(first, points.get(0), List.of(plan.get(1))).toMap())));
+      Path check = WebFixtures.realCheck();
+      RunEvidence green = WebFixtures.executedGreenRun();
+      // The otherwise valid run cannot cover the new criterion without its tag in the saved check.
+      assertFalse(mapper.map(linked, check, boundRun(green, linked, check)).sourceBound());
+      Files.writeString(check, Files.readString(check).replace("// @req: ", "// @req: " + third + ", "));
+      var result = mapper.map(linked, check, boundRun(green, linked, check));
+      assertTrue(result.complete());
+      assertEquals(4, result.assertionMappings().size());
+      assertEquals(Set.of(mapping(WebFixtures.ASSERTION_1, second), mapping(WebFixtures.ASSERTION_1, third),
+         mapping(WebFixtures.ASSERTION_2, first), mapping(WebFixtures.ASSERTION_2, second)),
+         Set.copyOf(result.assertionMappings()));
+      var legacy = WebFixtures.withMetadata(base, Map.of("requirementCriteria", List.of(third, first, second)));
+      assertFalse(mapper.map(legacy, check, boundRun(green, legacy, check)).sourceBound());
+   }
+
+   private static AssertionMapping mapping(String id, String criterion) {
+      return new AssertionMapping(id, WebFixtures.SCENARIO_ID, criterion);
+   }
+
+   private static RunEvidence boundRun(RunEvidence base, CanonicalCase approved, Path source) throws IOException {
+      return new RunEvidence(base.schema(), base.runId(), base.origin(), base.mode(), base.terminalStatus(),
+         base.settled(), base.dryRun(), base.modelInvoked(), base.cleanReset(), base.simulated(),
+         Sha256.a(Files.readAllBytes(source)), AutomationManifest.caseDigest(approved), base.target(),
+         base.selectedUnits(), base.executedUnits(), base.assertions(), base.artifacts(), base.attributes());
    }
 
    @Test

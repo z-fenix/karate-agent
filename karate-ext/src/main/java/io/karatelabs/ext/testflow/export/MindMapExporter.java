@@ -163,11 +163,12 @@ public final class MindMapExporter {
 
    private byte[] xmind(XmindOutlineExporter.Outline outline, List<ExportManifest.SourceSnapshot> attachments) {
       String sheetId = stableId("sheet", outline.rootTitle());
+      Map<String, Object> root = rootTopic(outline);
       Map<String, Object> sheet = new LinkedHashMap<>();
       sheet.put("id", sheetId);
       sheet.put("class", "sheet");
       sheet.put("title", outline.rootTitle());
-      sheet.put("rootTopic", rootTopic(outline));
+      sheet.put("rootTopic", root);
       sheet.put("topicPositioning", "fixed");
 
       String content = json(List.of(sheet));
@@ -192,7 +193,7 @@ public final class MindMapExporter {
       entries.put("content.xml", utf8("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
          + "<xmap-content xmlns=\"urn:xmind:xmap:xmlns:content:2.0\" version=\"2.0\"><sheet id=\""
          + sheetId + "\"><title>" + XmindOutlineExporter.xml(outline.rootTitle()) + "</title>"
-         + xmlTopic(rootTopic(outline)) + "</sheet></xmap-content>"));
+         + xmlTopic(root) + "</sheet></xmap-content>"));
       fileEntries.put("content.xml", Map.of());
       long attachmentBytes = 0;
       List<Map<String,Object>> receipts = new ArrayList<>();
@@ -240,6 +241,7 @@ public final class MindMapExporter {
    }
 
    private static Map<String, Object> rootTopic(XmindOutlineExporter.Outline outline) {
+      Map<String, Integer> hierarchyOccurrences = new LinkedHashMap<>();
       Map<String, Integer> caseOccurrences = new LinkedHashMap<>();
       List<Map<String, Object>> modules = new ArrayList<>();
       for (XmindOutlineExporter.ModuleNode module : outline.modules()) {
@@ -257,15 +259,22 @@ public final class MindMapExporter {
                }
                cases.add(topic(value.heading(), casePath, details));
             }
-            groups.add(topic(group.title(),
-               "group:" + module.title() + "/" + group.title(), cases));
+            String groupPath = "group:" + module.title() + "/" + group.title();
+            groups.add(topic(group.title(), distinctPath(groupPath, hierarchyOccurrences), cases));
          }
-         modules.add(topic(module.title(), "module:" + module.title(), groups));
+         String modulePath = "module:" + module.title();
+         modules.add(topic(module.title(), distinctPath(modulePath, hierarchyOccurrences), groups));
       }
       Map<String, Object> root = topic(outline.rootTitle(),
          "root:" + outline.rootTitle(), modules);
       root.put("structureClass", "org.xmind.ui.map.unbalanced");
       return root;
+   }
+
+   private static String distinctPath(String path, Map<String, Integer> occurrences) {
+      int occurrence = occurrences.merge(path, 1, Integer::sum);
+      // Preserve existing IDs and give repeated redacted paths their own namespace.
+      return occurrence == 1 ? path : "repeat:" + occurrence + ":" + path;
    }
 
    private static Map<String, Object> topic(String title, String path) {

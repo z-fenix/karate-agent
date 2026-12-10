@@ -4,16 +4,20 @@ import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.automation.AssertionMapping;
 import io.karatelabs.ext.testflow.automation.AutomationManifest;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.design.TraceLink;
 import io.karatelabs.ext.testflow.execution.RunEvidence;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Maps approved canonical assertions to actual executed Web run evidence.
@@ -88,28 +92,27 @@ public final class RobotEvidenceMapper {
          facts = new WebBrowserChannel.SourceFacts("", List.of(), List.of());
       }
 
-      boolean provenance = provenanceValid(testCase, evidence, criteria, approved);
-      boolean factsMatch = facts.assertionIds().equals(WebBrowserChannel.assertionIds(approved))
-         && facts.requirementCriteria().equals(criteria);
+      List<TraceLink> links = testCase.metadata().containsKey("traceLinks") ? TraceLink.forCase(testCase) : List.of();
+      Map<String, Set<String>> criteriaByPlan = criteriaByPlanEntry(links, approved, criteria);
+      boolean provenance = !criteriaByPlan.isEmpty() && provenanceValid(testCase, evidence, approved);
+      boolean factsMatch = tagsMatch(facts.assertionIds(), WebBrowserChannel.assertionIds(approved), !links.isEmpty())
+         && tagsMatch(facts.requirementCriteria(), criteria, !links.isEmpty());
       boolean sourceBound = bytes != null && evidence.sourceBoundTo(Sha256.a(bytes))
          && provenance && factsMatch
          && facts.scenarioStableId().equals(WebBrowserChannel.scenarioId(testCase));
-      boolean executable = sourceBound && !evidence.dryRun();      List<AssertionMapping> mappings = new ArrayList<>();
+      boolean executable = sourceBound && !evidence.dryRun();
+      List<AssertionMapping> mappings = new ArrayList<>();
       List<String> missing = new ArrayList<>();
       Set<String> executedIds = new LinkedHashSet<>(evidence.executedAssertionIds());
 
-      boolean cardinality = criteria.size() == 1 || criteria.size() == approved.size();
-      for (int index = 0; index < approved.size(); index++) {
-         WebBrowserChannel.Assertion assertion = approved.get(index);
-         RunEvidence.AssertionOutcome outcome = executable && cardinality
-            ? executedOutcome(evidence, assertion, facts.scenarioStableId()) : null;
-         if (outcome == null) {
+      for (WebBrowserChannel.Assertion assertion : approved) {
+         if (!executable || executedOutcome(evidence, assertion, facts.scenarioStableId()) == null) {
             missing.add(assertion.assertionId());
             continue;
          }
-         String criterion = criteria.size() == 1 ? criteria.get(0) : criteria.get(index);
-         mappings.add(new AssertionMapping(assertion.assertionId(), facts.scenarioStableId(),
-            criterion));
+         for (String criterion : criteriaByPlan.get(assertion.planEntry())) {
+            mappings.add(new AssertionMapping(assertion.assertionId(), facts.scenarioStableId(), criterion));
+         }
       }
       Set<String> covered = new LinkedHashSet<>();
       for (AssertionMapping mapping : mappings) {
@@ -127,12 +130,33 @@ public final class RobotEvidenceMapper {
          missingCriteria, new ArrayList<>(executedIds));
    }
 
+   private static Map<String, Set<String>> criteriaByPlanEntry(List<TraceLink> links,
+         List<WebBrowserChannel.Assertion> approved, List<String> criteria) {
+      Map<String, Set<String>> result = new HashMap<>();
+      if (!links.isEmpty()) {
+         for (TraceLink link : links) {
+            for (String entry : link.plannedAssertions()) {
+               result.computeIfAbsent(entry, key -> new TreeSet<>()).add(link.requirementCriterion());
+            }
+         }
+      } else if (criteria.size() == 1 || criteria.size() == approved.size()) {
+         for (int i = 0; i < approved.size(); i++) {
+            String criterion = criteria.size() == 1 ? criteria.getFirst() : criteria.get(i);
+            result.put(approved.get(i).planEntry(), Set.of(criterion));
+         }
+      }
+      return result;
+   }
+
+   private static boolean tagsMatch(List<String> saved, List<String> approved, boolean explicit) {
+      return explicit ? Set.copyOf(saved).equals(Set.copyOf(approved)) : saved.equals(approved);
+   }
+
    /**
     * Approved-case digest, exact target/provider, real settled clean-reset terminal state and
     * selected/executed unit coverage. A captured or simulated evaluation is not execution proof.
     */
    private static boolean provenanceValid(CanonicalCase testCase, RunEvidence evidence,
-                                          List<String> criteria,
                                           List<WebBrowserChannel.Assertion> approved) {
       if (!AutomationManifest.caseDigest(testCase).equals(evidence.approvedCaseDigest())) {
          return false;
@@ -152,10 +176,6 @@ public final class RobotEvidenceMapper {
       }
       if (!RunEvidence.STATUS_PASSED.equals(evidence.terminalStatus())
          && !RunEvidence.STATUS_FAILED.equals(evidence.terminalStatus())) {
-         return false;
-      }
-      if (criteria.isEmpty() || (criteria.size() != 1
-         && criteria.size() != approved.size())) {
          return false;
       }
       if (evidence.selectedUnits().isEmpty() || evidence.executedUnits().isEmpty()) {

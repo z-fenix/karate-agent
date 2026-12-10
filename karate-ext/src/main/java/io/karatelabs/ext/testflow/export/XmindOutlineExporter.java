@@ -147,7 +147,7 @@ public final class XmindOutlineExporter {
       }
       if (products.size() > 1) {
          throw new IllegalArgumentException(
-            "heterogeneous explicit product prefixes are not exportable: " + products);
+            "heterogeneous explicit product prefixes are not exportable");
       }
       String product = products.isEmpty() ? DEFAULT_PRODUCT : products.iterator().next();
       Map<String, Map<String, List<CaseNode>>> modules = new LinkedHashMap<>();

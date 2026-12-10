@@ -1292,7 +1292,7 @@ public final class WebBrowserChannel implements AutomationChannel {
             throw new WebBlocked("web.assertionPlan.unparseable: approved Web assertion value is "
                + "not an explicit literal: " + line);
          }
-         assertions.add(new Assertion(assertionId, expected, locator));
+         assertions.add(new Assertion(assertionId, expected, locator, raw));
          found = true;
       }
       if (!found) {
@@ -1649,7 +1649,7 @@ public final class WebBrowserChannel implements AutomationChannel {
 
    // ---- small value types ----
 
-   record Assertion(String assertionId, String expected, String locator) {
+   record Assertion(String assertionId, String expected, String locator, String planEntry) {
       Assertion {
          if (!STABLE_ID.matcher(assertionId).matches()) {
             throw new IllegalArgumentException("assertion id is not stable: " + assertionId);

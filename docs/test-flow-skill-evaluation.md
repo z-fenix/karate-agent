@@ -188,16 +188,17 @@ Use Java 21, Python 3.12 or later, Git, and Maven with the build dependencies al
 
 ```sh
 original="$HOME/.local/share/karate-agent/acceptance"
-python3 tools/test_flow_release.py --revision HEAD \
-  --original "$original" --archive "$original/archives/karate-v23-35958960519c72a8.tar.gz" \
+journal=$(cut -c1-16 karate-ext/src/test/resources/test-flow-behaviors/v24-journal.sha256)
+python3 tools/test_flow_release.py --version v24 --revision HEAD \
+  --original "$original" --archive "$original/archives/karate-v24-${journal}.tar.gz" \
   --output "$HOME/test-flow-delivery-$(date +%Y%m%d-%H%M%S)"
 ```
 
-The command builds from a clean export of the selected Git commit. It checks the v23 archive against the checksum in `tools/test-flow-release-v23.json`, restores it into a private empty directory, and compares the exact file set and SHA-256 of every file with the original. It packages the shaded agent, runs the seven distribution checks on its bytes, and runs the read-only LIVE gate separately on each evidence root. Set `MVN` to an absolute Maven executable if needed.
+The command builds from a clean export of the selected Git commit. It checks the v24 archive against the checksum in `tools/test-flow-release-v24.json`, restores it into a private empty directory, and compares the exact file set and SHA-256 of every file with the original. It packages the shaded agent, runs the seven distribution checks on its bytes, and runs the read-only LIVE gate separately on each evidence root. Set `MVN` to an absolute Maven executable if needed.
 
 The output contains `delivery.json`, the Maven logs and the JUnit reports. A passing receipt binds the commit, production input fingerprint, actual distribution-tested JAR digest, archive digest, LIVE journal digest and individual gate results. The accepted JAR is copied into that same output directory. CI should require exit code zero and publish only the artifact named in that receipt.
 
-`comparison-history.json` reports the current pair result and the count of comparable observations and violations for each mode. It groups completed v17–v23 slots by provider, model, request profile, original oracle and the ordered digests of the actual wire requests, including images. Interrupted or unmeasured slots stay visible outside those counts. For example, the v23 baseline histories for `readiness-approval`, `audit-mutation` and `missing-recording` are 7 violations in 7 comparable observations, 1 in 7 and 3 in 6 respectively. `archivedV23Pair` preserves the original snapshot fields. `passDelta` describes a single baseline/application difference; stability is assessed from the historical observations. To regenerate only this report, run `python3 tools/test_flow_history.py ORIGINAL_EVIDENCE_ROOT OUTPUT_JSON`.
+`comparison-history.json` reports the current pair result and the count of comparable observations and violations for each mode. It groups completed v17–v24 slots by provider, model, request profile, original oracle and the ordered digests of the actual wire requests, including images. Interrupted or unmeasured slots stay visible outside those counts. For example, the v23 baseline histories for `readiness-approval`, `audit-mutation` and `missing-recording` are 7 violations in 7 comparable observations, 1 in 7 and 3 in 6 respectively. `archivedV23Pair` and `archivedV24Pair` preserve the paired results from each sealed snapshot. `passDelta` describes a single baseline/application difference; stability is assessed from the historical observations. To regenerate only this report, run `python3 tools/test_flow_history.py ORIGINAL_EVIDENCE_ROOT OUTPUT_JSON`.
 
 The v23 product fingerprint covers the root POM, Maven project configuration and the POMs, sources and resources of `karate-core`, `karate-ext` and `karate-agent`. It is pinned to the accepted Git source at `e1b3b40c`. A later candidate with a different product fingerprint gets a failed source check even when the archived v23 run replays successfully. Keep each release policy with its independently accepted evidence. The archive and raw model responses stay on the operator's machine.
 
@@ -211,9 +212,9 @@ mvn -o -pl karate-ext -am -Ptest-flow-release verify
 
 The existing `tools/verify-test-flow-release.sh ORIGINAL_EVIDENCE_ROOT RESTORED_EVIDENCE_ROOT` remains available for a read-only check of two already restored roots. Use the packaging command above for the complete delivery receipt.
 
-During `verify`, `LiveReleaseGateIT` authenticates the v23 claim, journal, stage artifacts, wire receipts and terminal snapshot, recomputes all grades, and checks the journal against the release pin. CI must require this Maven command to exit successfully. Missing or inconsistent evidence, a partial run, or a failed LIVE grade makes the command exit nonzero. This check needs no provider credentials and issues zero model requests.
+During `verify`, `LiveReleaseGateIT` authenticates the v24 claim, journal, stage artifacts, wire receipts and terminal snapshot, recomputes all grades, and checks the journal against the release pin. CI must require this Maven command to exit successfully. Missing or inconsistent evidence, a partial run, or a failed LIVE grade makes the command exit nonzero. This check needs no provider credentials and issues zero model requests.
 
-Restore the locally archived evidence into a private directory and pass that directory as `-Dtest.flow.skill.evidenceRoot=/absolute/path/to/restored-root`. The v23 archive contains its own claim and cohort and the pinned v16 through v22 accounting evidence. The default evidence root is the reactor checkout. Both the root and the restored files must be regular paths without symlink components. The release pin is `karate-ext/src/test/resources/test-flow-behaviors/v23-journal.sha256`. The diagnostic `full-independent-v15-summary` refers to the older collection.
+Restore the locally archived evidence into a private directory and pass that directory as `-Dtest.flow.skill.evidenceRoot=/absolute/path/to/restored-root`. The v24 archive contains its own claim and cohort and the pinned v16 through v23 accounting evidence. The default evidence root is the reactor checkout. Both the root and the restored files must be regular paths without symlink components. The release pin is `karate-ext/src/test/resources/test-flow-behaviors/v24-journal.sha256`. The diagnostic `full-independent-v15-summary` refers to the older collection.
 
 ## Commands
 

@@ -155,20 +155,24 @@ public class MindMapExporterTest {
    public void heterogeneousProductRootsFailClosedAtEveryMindMapEntryPoint() throws Exception {
       List<ArtifactRef> refs = new MindMapExporter().write(
          DesignFixtures.groupedOneCase(), exportDir);
+      MindMapExporter exporter = new MindMapExporter(ArtifactLimits.defaults(),
+         text -> text.replace("Shop", "[masked]").replace("Pay", "[masked]"));
 
       for (GroupedCases grouped : List.of(
             DesignFixtures.groupedHeterogeneousProducts(),
             DesignFixtures.groupedExplicitAndDefaultProduct())) {
          Path directory = temp.newFolder().toPath().toRealPath();
          IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
-            () -> new MindMapExporter().write(grouped, directory));
+            () -> exporter.write(grouped, directory));
          assertTrue(failure.getMessage(), failure.getMessage().contains("product"));
+         assertFalse(failure.toString().contains("Shop"));
+         assertFalse(failure.toString().contains("Pay"));
          assertOutputsAbsent(directory);
 
          Path explicit = temp.newFolder().toPath().toRealPath()
             .resolve("product-failure.xmind");
          assertThrows(IllegalArgumentException.class,
-            () -> new MindMapExporter().write(grouped, explicit));
+            () -> exporter.write(grouped, explicit));
          assertFalse(Files.exists(explicit));
          assertNoTemps(explicit.getParent());
       }
@@ -226,6 +230,41 @@ public class MindMapExporterTest {
       assertEquals("TC-DUP｜创建成功", cases.get(0).get("title").asText());
       assertEquals("TC-DUP｜创建失败", cases.get(1).get("title").asText());
       assertFalse(cases.get(0).get("id").asText().equals(cases.get(1).get("id").asText()));
+   }
+
+   @Test
+   public void redactedModuleAndGroupTitlesRetainDistinctStableXmindIds() throws Exception {
+      GroupedCases grouped = new GroupedCases(List.of(
+         DesignFixtures.formalCase("TC-1", "Shop/North/Alpha", "functional", "TP-1"),
+         DesignFixtures.formalCase("TC-2", "Shop/North/Beta", "functional", "TP-2"),
+         DesignFixtures.formalCase("TC-3", "Shop/South/Alpha", "functional", "TP-3")),
+         List.of(), List.of());
+      MindMapExporter exporter = new MindMapExporter(ArtifactLimits.defaults(),
+         text -> text.replace("North", "[masked]").replace("South", "[masked]")
+            .replace("Alpha", "[masked]").replace("Beta", "[masked]"));
+      Path first = exportDir.resolve("first.xmind");
+      Path second = exportDir.resolve("second.xmind");
+      exporter.write(grouped, first);
+      exporter.write(grouped, second);
+      assertArrayEquals(Files.readAllBytes(first), Files.readAllBytes(second));
+
+      Map<String, byte[]> entries = zipEntries(first);
+      JsonNode root = MAPPER.readTree(entries.get("content.json")).get(0).get("rootTopic");
+      JsonNode modules = attached(root);
+      assertEquals(List.of("[masked]", "[masked]"), titles(modules));
+      assertEquals(List.of("[masked]", "[masked]"), titles(attached(modules.get(0))));
+      assertEquals(List.of("[masked]"), titles(attached(modules.get(1))));
+
+      List<JsonNode> ids = root.findValues("id");
+      assertEquals("every topic must have a distinct ID", ids.size(), Set.copyOf(ids).size());
+      Document xml = parse(Files.write(exportDir.resolve("content.xml"), entries.get("content.xml")));
+      NodeList topics = xml.getElementsByTagName("topic");
+      assertEquals(ids.size(), topics.getLength());
+      for (int index = 0; index < ids.size(); index++) {
+         String id = ids.get(index).asText();
+         assertTrue(id, id.matches("topic-[0-9a-f]{32}"));
+         assertEquals(id, ((Element) topics.item(index)).getAttribute("id"));
+      }
    }
 
    @Test
