@@ -1,0 +1,213 @@
+import io
+import json
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import test_flow_release as release
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.original = self.root / "original"
+        directory = self.original / "release-evidence"
+        directory.mkdir(parents=True)
+        (directory / "journal").write_bytes(b"sealed")
+        self.archive = self.root / "evidence.tgz"
+        with tarfile.open(self.archive, "w:gz") as tar:
+            tar.add(directory, arcname="release-evidence")
+
+    def test_restore_requires_pinned_archive_and_exact_original(self):
+        expected = release.sha(self.archive)
+        with self.assertRaisesRegex(release.VerificationError, "SHA-256"):
+            release.restore(self.original, self.archive, "0" * 64, self.root / "bad")
+        restored = self.root / "restored"
+        self.assertEqual(1, release.restore(self.original, self.archive, expected, restored))
+        self.assertFalse((restored / "release-evidence/journal").samefile(self.original / "release-evidence/journal"))
+        with self.assertRaises(FileExistsError):
+            release.restore(self.original, self.archive, expected, restored)
+        (self.original / "release-evidence/extra").write_bytes(b"extra")
+        with self.assertRaisesRegex(release.VerificationError, "contents differ"):
+            release.restore(self.original, self.archive, expected, self.root / "different")
+        (self.original / "release-evidence/journal").unlink()
+        with self.assertRaises(release.VerificationError):
+            release.restore(self.original, self.archive, expected, self.root / "missing")
+
+    def test_extraction_rejects_links_and_duplicate_names(self):
+        for duplicate in (True, False):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tar:
+                info = tarfile.TarInfo("release-evidence/file")
+                tar.addfile(info, io.BytesIO())
+                if not duplicate:
+                    info.name = "release-evidence/link"
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = "file"
+                tar.addfile(info)
+            buf.seek(0)
+            with self.assertRaises(release.VerificationError):
+                release.extract(buf, self.root / str(duplicate), evidence=True)
+
+    def test_source_digest_changes_for_product_and_pom_drift(self):
+        for mod in ("karate-core", "karate-ext", "karate-agent"):
+            (self.root / mod).mkdir()
+            (self.root / mod / "pom.xml").write_text("<project/>")
+        (self.root / "pom.xml").write_text("<project/>")
+        original = release.product_digest(self.root)
+        (self.root / "README.md").write_text("documentation")
+        self.assertEqual(original, release.product_digest(self.root))
+        main = self.root / "karate-ext/src/main/resources"
+        main.mkdir(parents=True)
+        (main / "example").write_text("published content")
+        self.assertNotEqual(original, release.product_digest(self.root))
+        (main / "example").unlink()
+        (self.root / "karate-core/pom.xml").write_text("<project>changed</project>")
+        self.assertNotEqual(original, release.product_digest(self.root))
+
+    def test_false_green_or_stale_junit_is_rejected(self):
+        out = self.root / "out"
+        out.mkdir()
+        xml = self.root / "karate-ext/target/surefire-reports" / ("TEST-" + release.LIVE + ".xml")
+        xml.parent.mkdir(parents=True)
+        xml.write_text("<old/>")
+        with patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual("FAIL", release.maven(self.root, out, "missing", [], release.LIVE)["status"])
+            self.assertFalse(xml.exists())
+            def skip(*args, **kwargs):
+                xml.write_text(f'<testsuite name="{release.LIVE}" tests="1" failures="0" errors="0" skipped="1">'
+                               f'<testcase classname="{release.LIVE}" name="sealedV24EvidencePassesRelease"><skipped/></testcase></testsuite>')
+                return run.return_value
+            run.side_effect = skip
+            self.assertEqual("FAIL", release.maven(self.root, out, "skipped", [], release.LIVE)["status"])
+
+    def test_live_gate_requires_the_cases_for_the_selected_release(self):
+        xml = self.root / "karate-ext/target/surefire-reports" / ("TEST-" + release.LIVE + ".xml")
+        xml.parent.mkdir(parents=True)
+        for selected in ("v23", "v24"):
+            for reported in ("v23", "v24"):
+                with self.subTest(selected=selected, reported=reported), patch("subprocess.run") as run:
+                    def junit(cmd, **kwargs):
+                        self.assertIn("-o", cmd)
+                        xml.write_text(f'<testsuite name="{release.LIVE}" tests="1" failures="0" errors="0" skipped="0">'
+                                       f'<testcase classname="{release.LIVE}" name="sealed{reported.upper()}EvidencePassesRelease"/>'
+                                       '</testsuite>')
+                        return run.return_value
+                    run.return_value.returncode = 0
+                    run.side_effect = junit
+                    result = release.maven(self.root, self.root, selected + reported, [], release.LIVE, version=selected)
+                    self.assertEqual("PASS" if selected == reported else "FAIL", result["status"])
+
+    def test_default_policy_never_falls_back_to_a_sealed_v23(self):
+        legacy = release.load_policy("v23")
+        tools_dir = self.root / "tools"
+        tools_dir.mkdir()
+        (tools_dir / "test-flow-release-v23.json").write_text(json.dumps(legacy))
+        with patch.object(release, "ROOT", self.root):
+            self.assertEqual(legacy, release.load_policy("v23"))
+            with self.assertRaisesRegex(FileNotFoundError, "test-flow-release-v24.json"):
+                release.load_policy()
+            policy = tools_dir / "test-flow-release-v24.json"
+            policy.write_text(json.dumps(legacy))
+            with self.assertRaisesRegex(release.VerificationError, "full-independent-v24"):
+                release.load_policy()
+            candidate = dict(operation="full-independent-v24", referenceCommit="1" * 40,
+                             archiveSha256="2" * 64, productInputsSha256="3" * 64)
+            policy.write_text(json.dumps(candidate))
+            self.assertEqual(candidate, release.load_policy())
+            for field in ("archiveSha256", "productInputsSha256", "referenceCommit"):
+                with self.subTest(field=field), self.assertRaisesRegex(release.VerificationError, field):
+                    release.validate_policy({**candidate, field: "pending"}, "v24")
+
+    def test_distribution_requires_the_tested_jar_digest(self):
+        out = self.root / "out"
+        out.mkdir()
+        xml = self.root / "karate-ext/target/surefire-reports" / ("TEST-" + release.DISTRIBUTION + ".xml")
+        xml.parent.mkdir(parents=True)
+        cases = release.REQUIRED_CASES[release.DISTRIBUTION]
+        with patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            def junit(*args, **kwargs):
+                tests = "".join(f'<testcase name="{n}" classname="{release.DISTRIBUTION}"/>' for n in cases)
+                xml.write_text(f'<testsuite name="{release.DISTRIBUTION}" tests="{len(cases)}" failures="0" errors="0" skipped="0">'
+                               + tests + '<system-out>Actual shaded agent: /agent.jar; bytes=123; sha256='
+                               + 'a' * 64 + '</system-out></testsuite>')
+                return run.return_value
+            run.side_effect = junit
+            self.assertEqual("PASS", release.maven(self.root, out, "match", [], release.DISTRIBUTION, "a"*64)["status"])
+            self.assertEqual("FAIL", release.maven(self.root, out, "drift", [], release.DISTRIBUTION, "b"*64)["status"])
+
+    def release_fixture(self, version):
+        journal = self.original / f"release-evidence/full-independent-{version}/journal.jsonl"
+        journal.parent.mkdir()
+        journal.write_text(f"fixture journal for {version}")
+        with tarfile.open(self.archive, "w:gz") as tar:
+            tar.add(journal.parent.parent, arcname="release-evidence")
+        policy = {"operation": journal.parent.name, "referenceCommit": "1" * 40,
+                  "archiveSha256": release.sha(self.archive), "productInputsSha256": "2" * 64}
+        def checkout(repo, revision, dest, temp):
+            pin = dest / "karate-ext/src/test/resources/test-flow-behaviors" / f"{version}-journal.sha256"
+            pin.parent.mkdir(parents=True)
+            pin.write_text(release.sha(journal) + "\n")
+            (dest / "pom.xml").write_text("<project><version>1</version></project>")
+            package = dest / "karate-agent/target/karate-agent-1.jar"
+            package.parent.mkdir(parents=True)
+            package.write_text("artifact")
+            return policy["referenceCommit"]
+        return journal, policy, checkout
+
+    def test_both_live_gates_execute_and_failure_leaves_no_delivery_jar(self):
+        out = self.root / "delivery"
+        _, policy, checkout = self.release_fixture("v24")
+        def maven(repo, output, name, args, *extras, **kwargs):
+            return {"status": "FAIL" if name == "original" else "PASS"}
+        with patch.object(release, "checkout_revision", side_effect=checkout), \
+             patch.object(release, "product_digest", return_value=policy["productInputsSha256"]), \
+             patch.object(release, "maven", side_effect=maven):
+            receipt = release.run(self.root, "HEAD", self.original, self.archive, out, policy)
+        self.assertEqual("FAIL", receipt["status"])
+        self.assertEqual("PASS", receipt["checks"]["restored"]["status"])
+        self.assertEqual("NOT_RUN", receipt["checks"]["history"]["status"])
+        self.assertFalse((out / receipt["artifact"]["name"]).exists())
+        self.assertEqual(receipt, json.loads((out / "delivery.json").read_text()))
+
+    def test_v24_release_stops_before_maven_with_only_the_v23_pin_and_archive(self):
+        _, legacy, checkout = self.release_fixture("v23")
+        policy = {**legacy, "operation": "full-independent-v24"}
+        with patch.object(release, "checkout_revision", side_effect=checkout), \
+             patch.object(release, "product_digest", return_value=policy["productInputsSha256"]), \
+             patch.object(release, "maven") as maven:
+            receipt = release.run(self.root, "HEAD", self.original, self.archive, self.root / "delivery", policy)
+        self.assertEqual("FAIL", receipt["status"])
+        self.assertEqual("FAIL", receipt["checks"]["restore"]["status"])
+        self.assertIn("v24-journal.sha256", receipt["error"])
+        maven.assert_not_called()
+
+    def test_each_release_uses_its_checkout_pin_and_original_for_history(self):
+        for version in ("v23", "v24"):
+            out = self.root / version
+            journal, policy, checkout = self.release_fixture(version)
+            def write_history(original, destination, **selection):
+                self.assertEqual(self.original, original)
+                self.assertEqual({"version": version, "journal_sha256": release.sha(journal)}, selection)
+                destination.write_text("{}")
+            with self.subTest(version=version), patch.object(release, "checkout_revision", side_effect=checkout), \
+                 patch.object(release, "product_digest", return_value=policy["productInputsSha256"]), \
+                 patch.object(release, "maven", return_value={"status": "PASS"}) as maven, \
+                 patch.object(release.history, "write_history", side_effect=write_history) as history:
+                selection = {"version": "v23"} if version == "v23" else {}
+                receipt = release.run(self.root, "HEAD", self.original, self.archive, out, policy, **selection)
+            self.assertEqual("PASS", receipt["status"], receipt.get("error"))
+            self.assertEqual(["original", "restored"], [c.args[2] for c in maven.call_args_list[-2:]])
+            self.assertEqual([version, version], [c.kwargs["version"] for c in maven.call_args_list[-2:]])
+            history.assert_called_once()
+            self.assertEqual(receipt["artifact"]["sha256"], release.sha(out / receipt["artifact"]["name"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

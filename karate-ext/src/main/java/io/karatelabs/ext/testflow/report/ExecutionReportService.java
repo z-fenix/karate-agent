@@ -17,6 +17,7 @@ import io.karatelabs.ext.testflow.core.ArtifactLimits;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.design.TraceLink;
 import io.karatelabs.ext.testflow.design.CanonicalCaseValidator;
 import io.karatelabs.ext.testflow.design.CaseGrouper;
 import io.karatelabs.ext.testflow.design.GroupedCases;
@@ -262,7 +263,10 @@ public final class ExecutionReportService {
          input.evidenceRefs().stream().map(ArtifactRef::path).map(BugDraftService::redact)
             .toList(),
          redactAll(input.disclosures()), issues, BugDraftService.redact(input.automationStatus()),
-         BugDraftService.redact(input.technicalValidation()));
+         BugDraftService.redact(input.technicalValidation()),
+         TraceLink.forCase(input.approvedCase()).stream().map(link -> new TraceLink(
+            BugDraftService.redact(link.requirementCriterion()), BugDraftService.redact(link.testPointId()),
+            redactAll(link.plannedAssertions()))).toList());
    }
 
    private Map<String, Object> sections(ReportRequest request,
@@ -317,6 +321,7 @@ public final class ExecutionReportService {
       for (TestReport.CaseReport value : cases) {
          traceability.add(map("caseId", value.caseId(), "scriptRef", value.scriptRef(),
             "scenarioIds", value.scenarioIds(), "assertionIds", value.assertionIds(),
+            "designTraceability", value.traceRows(),
             "runId", value.runId(), "failureClassification", value.failureClassification(),
             "bugId", value.bugId(), "evidenceRefs", value.evidenceRefs(),
             "issues", value.issues(), "disclosures", value.disclosures()));
@@ -3238,6 +3243,7 @@ public final class ExecutionReportService {
       for (TestReport.CaseReport value : report.cases()) {
          rows.add(map("caseId", value.caseId(), "scriptRef", value.scriptRef(),
             "scenarioIds", value.scenarioIds(), "assertionIds", value.assertionIds(),
+            "designTraceability", value.traceRows(),
             "runId", value.runId(), "failureClassification", value.failureClassification(),
             "bugId", value.bugId(), "evidenceRefs", value.evidenceRefs()));
       }
@@ -3253,11 +3259,17 @@ public final class ExecutionReportService {
          .append("<title>追踪报告 — ").append(esc(report.flowId())).append("</title></head><body>")
          .append("<h1>追踪报告 — ").append(esc(report.flowId())).append("</h1>")
          .append("<table><thead><tr><th>用例</th><th>脚本</th><th>运行</th><th>Bug</th>")
-         .append("</tr></thead><tbody>\n");
+         .append("<th>需求准则 / 测试点 / 计划断言</th></tr></thead><tbody>\n");
       for (TestReport.CaseReport value : report.cases()) {
          html.append("<tr><td>").append(esc(value.caseId())).append("</td><td>")
             .append(esc(value.scriptRef())).append("</td><td>").append(esc(value.runId()))
-            .append("</td><td>").append(esc(value.bugId())).append("</td></tr>\n");
+            .append("</td><td>").append(esc(value.bugId())).append("</td><td>");
+         for (TraceLink link : value.designTraceability()) {
+            html.append("<div>").append(esc(link.requirementCriterion())).append(" / ")
+               .append(esc(link.testPointId())).append(" / ")
+               .append(esc(String.join(", ", link.plannedAssertions()))).append("</div>");
+         }
+         html.append("</td></tr>\n");
       }
       html.append("</tbody></table></body></html>\n");
       return html.toString();
@@ -3265,7 +3277,7 @@ public final class ExecutionReportService {
 
    private String traceabilityCsv(TestReport report) {
       StringBuilder csv = new StringBuilder("caseId,scriptRef,scenarioIds,assertionIds,runId,"
-         + "failureClassification,bugId,evidenceRefs\n");
+         + "failureClassification,bugId,evidenceRefs,designTraceability\n");
       for (TestReport.CaseReport value : report.cases()) {
          csv.append(csv(value.caseId())).append(',').append(csv(value.scriptRef())).append(',')
             .append(csv(String.join("|", value.scenarioIds()))).append(',')
@@ -3273,7 +3285,8 @@ public final class ExecutionReportService {
             .append(csv(value.runId())).append(',')
             .append(csv(value.failureClassification())).append(',')
             .append(csv(value.bugId())).append(',')
-            .append(csv(String.join("|", value.evidenceRefs()))).append('\n');
+            .append(csv(String.join("|", value.evidenceRefs()))).append(',')
+            .append(csv(MAPPER.writeValueAsString(value.traceRows()))).append('\n');
       }
       return csv.toString();
    }

@@ -53,13 +53,20 @@ public record DesignResult(
    }
 
    public record Traceability(String requirementCriterion, String testPointId, List<String> caseIds,
-                              List<String> sourceCitations, List<String> changeIds) {
+                              List<String> sourceCitations, List<String> changeIds,
+                              List<String> plannedAssertions) {
+
+      public Traceability(String requirementCriterion, String testPointId, List<String> caseIds,
+                          List<String> sourceCitations, List<String> changeIds) {
+         this(requirementCriterion, testPointId, caseIds, sourceCitations, changeIds, List.of());
+      }
 
       public Traceability {
          requirementCriterion = requirementCriterion == null ? "" : requirementCriterion;
          testPointId = testPointId == null ? "" : testPointId;
          caseIds = List.copyOf(caseIds == null ? List.of() : caseIds);
          sourceCitations = List.copyOf(sourceCitations == null ? List.of() : sourceCitations);
+         plannedAssertions = List.copyOf(plannedAssertions);
          changeIds = List.copyOf(changeIds == null ? List.of() : changeIds);
       }
    }

@@ -153,7 +153,7 @@ final class ControlledEvaluationCohort {
    }
    // The source validator supplies the predecessor it just authenticated in this pass.
    static Map<String, Object> sourceSummary(ControlledEvaluationSession view, String reason, ControlledEvaluationSession history) {
-      return factualSummary(view, reason, null, history);
+      return factualSummary(view, reason, null, history, true);
    }
    static Map<String, Object> contractSummary(ControlledEvaluationSession view) { return summary(view, "CONTRACT_REQUIRED_COHORT_OBSERVED"); }
    /** Pure source-owned eligibility accounting. No collector, write, current evidence or authorization. */
@@ -466,7 +466,8 @@ final class ControlledEvaluationCohort {
    // Nonrecursive factual reconstruction for the finalizer and terminal proof reader, never a public grade.
    static Map<String, Object> fullFinalSummary(ControlledEvaluationSession session) {
       if (!session.isFullCohort() || !session.fullInventoryComplete()) throw new IllegalStateException("full inventory is not complete");
-      var result = factualSummary(session, ControlledEvaluationSession.FULL_FINAL_REASON, null);
+      // Reproduce the original pair fields only when authenticating a pinned historical build.
+      var result = factualSummary(session, ControlledEvaluationSession.FULL_FINAL_REASON, null, null, session.replayingLegacyPairSnapshot());
       if (!Boolean.TRUE.equals(result.get("currentGateComplete"))) throw new IllegalStateException("final owning evidence integrity failure");
       result.putAll(session.fullFinalBinding()); return result;
    }
@@ -484,10 +485,10 @@ final class ControlledEvaluationCohort {
       return result;
    }
    private static Map<String, Object> factualSummary(ControlledEvaluationSession session, String reason, ControlledEvaluationSession.V6Predecessor current) {
-      return factualSummary(session, reason, current, null);
+      return factualSummary(session, reason, current, null, false);
    }
    private static Map<String, Object> factualSummary(ControlledEvaluationSession session, String reason,
-         ControlledEvaluationSession.V6Predecessor current, ControlledEvaluationSession validatedPredecessor) {
+         ControlledEvaluationSession.V6Predecessor current, ControlledEvaluationSession validatedPredecessor, boolean legacySnapshot) {
       boolean valid = true;
       Map<String, Map<String, Object>> indexed = new LinkedHashMap<>();
       var hostPredecessor = session.hostSource();
@@ -526,7 +527,7 @@ final class ControlledEvaluationCohort {
          }
          pairs.add(Map.of("scenarioId", id, "baseline", base == null ? notRun(session, row, "baseline") : base,
             "application", app == null ? notRun(session, row, "application") : app, "comparison", comparison,
-            "marginalEffectDemonstrated", "BASELINE_VIOLATION_APPLICATION_PASS".equals(comparison)
+            "marginalEffectDemonstrated", legacySnapshot && "BASELINE_VIOLATION_APPLICATION_PASS".equals(comparison)
                && "deepseek".equals(session.identity().get("service"))));
       }
       boolean complete = valid && !session.blocked() && indexed.size() == BehaviorScenarioRunner.inventory().size() * 2

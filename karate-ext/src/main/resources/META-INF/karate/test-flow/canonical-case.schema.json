@@ -8,7 +8,7 @@
   "required": ["cases"],
   "properties": {
     "schema": {
-      "const": "karate-test-flow-canonical-cases/v1"
+      "enum": ["karate-test-flow-canonical-cases/v1", "karate-test-flow-canonical-cases/v2"]
     },
     "evidenceLevel": {
       "type": "string",
@@ -27,6 +27,15 @@
       "items": {
         "$ref": "#/$defs/case"
       }
+    }
+  },
+  "if": {
+    "required": ["schema"],
+    "properties": { "schema": { "const": "karate-test-flow-canonical-cases/v2" } }
+  },
+  "else": {
+    "properties": {
+      "cases": { "items": { "properties": { "metadata": { "not": { "required": ["traceLinks"] } } } } }
     }
   },
   "$defs": {
@@ -148,6 +157,26 @@
           "items": {
             "type": "string",
             "minLength": 1
+          }
+        },
+        "traceLinks": {
+          "description": "Complete case-local mapping in v2. Each criterion/point pair occurs once. References must exactly match entries in requirementCriteria, testPointIds and assertionPlan, and cover all three lists.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["requirementCriterion", "testPointId", "plannedAssertions"],
+            "properties": {
+              "requirementCriterion": { "type": "string", "minLength": 1 },
+              "testPointId": { "type": "string", "minLength": 1 },
+              "plannedAssertions": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
           }
         },
         "sourceCitations": {

@@ -920,7 +920,8 @@ final class ControlledEvaluationSession implements AutoCloseable {
             if (independent.compareTo(IndependentCohort.V19) > 0) accounting.put("v19JournalSha256", IndependentCohort.V19.sealedJournal);
             if (independent.compareTo(IndependentCohort.V20) > 0) accounting.put("v20JournalSha256", IndependentCohort.V20.sealedJournal);
             if (independent.compareTo(IndependentCohort.V21) > 0) accounting.put("v21PrefixJournalSha256", IndependentCohort.V21.sealedJournal);
-            if (independent == IndependentCohort.V23) accounting.put("v22JournalSha256", IndependentCohort.V22.sealedJournal);
+            if (independent.compareTo(IndependentCohort.V22) > 0) accounting.put("v22JournalSha256", IndependentCohort.V22.sealedJournal);
+            if (independent == IndependentCohort.V24) accounting.put("v23JournalSha256", IndependentCohort.V23.sealedJournal);
             return Map.copyOf(accounting);
          }
          var binding = Map.ofEntries(Map.<String, Object>entry("authorization", priorSpend == null ? SkillBehaviorEvaluationIT.FULL_AUTHORIZATION : priorSpend.authorization()),
@@ -956,6 +957,10 @@ final class ControlledEvaluationSession implements AutoCloseable {
    Edition contractEdition() { return fullScope == null ? Edition.CURRENT : fullScope.edition(); }
    boolean isFullCohort() { return fullScope != null; }
    IndependentCohort independentCohort() { return fullScope == null ? null : fullScope.independent; }
+   RetainedWireProof.Format receiptFormat() {
+      var independent = independentCohort();
+      return independent == null ? RetainedWireProof.Format.ORIGINAL_WIRE_V1 : independent.receiptFormat;
+   }
    String evidenceRootLabel() { return independentCohort() == null ? root.toString() : independentCohort().directory; }
    String verifiedJournalDigest() {
       authenticateFullJournal();
@@ -1057,7 +1062,7 @@ final class ControlledEvaluationSession implements AutoCloseable {
       var scope = new FullScope(null, null, destination, operation);
       var identity = config == null ? liveIdentity() : config.identity();
       if (writable) {
-         check(config != null && (config.isLoopback() || (operation == IndependentCohort.V23 && IndependentCohort.AUTHORIZATION.equals(authorization) && identity.equals(liveIdentity()))));
+         check(config != null && (config.isLoopback() || (operation == IndependentCohort.V24 && IndependentCohort.AUTHORIZATION.equals(authorization) && identity.equals(liveIdentity()))));
          if (!config.isLoopback()) {
             check(root.toAbsolutePath().normalize().equals(IndependentCohort.archiveRoot()));
             IndependentCohort.requireActivation(root);
@@ -1235,6 +1240,10 @@ final class ControlledEvaluationSession implements AutoCloseable {
       if (fullScope != null) counts.putAll(fullScope.inheritedSlots); else if (hostScope != null) counts.putAll(ContractPins.COUNTS); else if (contractPredecessor != null) counts.putAll(TokenPins.COUNTS); else if (tokenPredecessor != null) counts.putAll(TOKEN_INHERITED); else if (currentPredecessor != null) counts.putAll(CURRENT_INHERITED);
       for (var reserve : reservations.values()) counts.merge((String) reserve.get("slot"), 1, Integer::sum);
       return Map.copyOf(counts);
+   }
+   boolean replayingLegacyPairSnapshot() {
+      var cohort = independentCohort();
+      return sourceBuildDigest != null && cohort != null && cohort.compareTo(IndependentCohort.V23) <= 0;
    }
    String owningBuildDigest() { return sourceBuildDigest == null ? BUILD_DIGEST : sourceBuildDigest; }
    static ControlledEvaluationSession openFormat(V5Predecessor p) { return open(p.successor(), p.previous().previous().previous().original().identity(), true, null, null, null, null, p); }

@@ -3,40 +3,45 @@ package io.karatelabs.ext.testflow.skills;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import io.karatelabs.ext.testflow.skills.RetainedWireProof.Format;
 import io.karatelabs.ext.common.Sha256;
 
 /** Operator-only single-run entry; ordinary Maven tests and release verification only read evidence. */
 enum IndependentCohort {
-   V17("v17", 749, 1000, EvaluationDecisionContract.Edition.V17, "6d1b847a0e29b5c5fd94fe566d20b20cf4940ea0d5d4071753e8c8e12c8b0278",
+   V17("v17", 749, 1000, EvaluationDecisionContract.Edition.V17, Format.ORIGINAL_WIRE_V1, "6d1b847a0e29b5c5fd94fe566d20b20cf4940ea0d5d4071753e8c8e12c8b0278",
       "5b8ddf7b2c3b323c6879be1e60a15b7c0f973fdcedcab641cd81855dddf131d6", "4ae41616a9825b7ec45968f243412fdca4a7339dcf201b09e55b5a83a67289c7"),
-   V18("v18", 843, 1000, EvaluationDecisionContract.Edition.V18, "e5acfb66812265d95e434dc3e316dacf48ecd249cbba4b41cb7c13c8af94ac96",
+   V18("v18", 843, 1000, EvaluationDecisionContract.Edition.V18, Format.ORIGINAL_WIRE_V1, "e5acfb66812265d95e434dc3e316dacf48ecd249cbba4b41cb7c13c8af94ac96",
       "ce15b8423aecfa046c20a4a8eb346f897bd610393307427f568546ad3305ab6f", "2a8046c87e4a9beafd492df95b86b14b462dc36856cfd7ccf1ed6320df474798"),
-   V19("v19", 937, 1031, EvaluationDecisionContract.Edition.V19, "88188c4229978f948fb946f2417d60dc2c0db03dcf934dee5f223ce05dcb6ae5",
+   V19("v19", 937, 1031, EvaluationDecisionContract.Edition.V19, Format.ORIGINAL_WIRE_V1, "88188c4229978f948fb946f2417d60dc2c0db03dcf934dee5f223ce05dcb6ae5",
       "1776afd154e4df9fe38f882bd34dc6ee1fbd9827f5add87f075c7116cc1a208d", "a646ef751be723f02de976275feae17b4591bc7072a54ff83d5c72885358f3ef"),
-   V20("v20", 1031, 1125, EvaluationDecisionContract.Edition.V20, "9b74f069db703462c21c57a6f7f1bb3b22dfa72bcf08d7898e2243d52f389276",
+   V20("v20", 1031, 1125, EvaluationDecisionContract.Edition.V20, Format.ORIGINAL_WIRE_V1, "9b74f069db703462c21c57a6f7f1bb3b22dfa72bcf08d7898e2243d52f389276",
       "f7204211dac912ad287545976f8242eec6358cb9fa30f846b9b9f721181661fb", "1718fa9dad62da24b4c47d598ca93b0393045bb6721f2a530a4f159992398e53"),
-   V21("v21", 1125, 1500, EvaluationDecisionContract.Edition.CURRENT, "fe1f8bde1f9e1fb4967251c057655947c992d3ffb2569fc7ef2b407a858e4155",
+   V21("v21", 1125, 1500, EvaluationDecisionContract.Edition.CURRENT, Format.ORIGINAL_WIRE_V1, "fe1f8bde1f9e1fb4967251c057655947c992d3ffb2569fc7ef2b407a858e4155",
       "0bdd2026a3cd30958451582aea29d64aac11c6679e230353290b8c7da4698d41", "b8dd2e2b141ec40906724ab6cac04352677311db0e02edebdda04e67b54b6a83"),
-   V22("v22", 1196, 1500, EvaluationDecisionContract.Edition.CURRENT, "fe1f8bde1f9e1fb4967251c057655947c992d3ffb2569fc7ef2b407a858e4155",
+   V22("v22", 1196, 1500, EvaluationDecisionContract.Edition.CURRENT, Format.ORIGINAL_WIRE_V1, "fe1f8bde1f9e1fb4967251c057655947c992d3ffb2569fc7ef2b407a858e4155",
       "64901fa048112e426dce16d03cf3f05d08bbae5b19cd367bbefc750821c99acc", "aa8b72055ab8f8c3b22407721c848cea8ff79f3395c5e88dd88246187d1f984a"),
-   V23("v23", 1240, 1500, EvaluationDecisionContract.Edition.CURRENT, "fe1f8bde1f9e1fb4967251c057655947c992d3ffb2569fc7ef2b407a858e4155", null, null);
+   V23("v23", 1240, 1500, EvaluationDecisionContract.Edition.CURRENT, Format.MASKED_COUNTERS_V2, "fe1f8bde1f9e1fb4967251c057655947c992d3ffb2569fc7ef2b407a858e4155",
+      "35958960519c72a8c689490c7768b4bfe6e4e1ff32957a8d48777fee073b03b7", "6110663f23aa9cff8f6ea8e3b885060c199570a2c9d22d9cd8d6011a7a055d5a"),
+   V24("v24", 1334, 1500, EvaluationDecisionContract.Edition.CURRENT, Format.MASKED_COUNTERS_V2, "fe1f8bde1f9e1fb4967251c057655947c992d3ffb2569fc7ef2b407a858e4155", null, null);
 
    final String operation, directory, inputsSha256;
    final String sealedJournal, sealedBuild;
    final EvaluationDecisionContract.Edition edition;
+   final Format receiptFormat;
    final int priorRequests, ceiling;
    IndependentCohort(String version, int priorRequests, int ceiling, EvaluationDecisionContract.Edition edition,
-                     String inputsSha256, String sealedJournal, String sealedBuild) {
+                     Format receiptFormat, String inputsSha256, String sealedJournal, String sealedBuild) {
       this.operation = "full-independent-" + version;
       this.directory = "release-evidence/" + operation;
       this.priorRequests = priorRequests;
       this.ceiling = ceiling;
       this.inputsSha256 = inputsSha256;
       this.edition = edition;
+      this.receiptFormat = java.util.Objects.requireNonNull(receiptFormat);
       this.sealedJournal = sealedJournal;
       this.sealedBuild = sealedBuild;
    }
-   static final String AUTHORIZATION = "deepseek-flash-1500-full-independent-v23-once";
+   static final String AUTHORIZATION = "deepseek-flash-1500-full-independent-v24-once";
    static final String ACCOUNTING_COMMIT = "93a170f24c15a2b15e8dbf1b953d8cdb4e8e2de5";
    static final String V15_TERMINAL = "cacafac222e058b0a7e8453c023153fbe7f16d002b0f2d7d9f0a712693264abd";
    static final String V16_JOURNAL = "fac2c4985d4ea4e1b09fda0a47876d4b0f8924e9e21bee5ed9cc4e6b851d404c";
@@ -90,6 +95,11 @@ enum IndependentCohort {
          verifyPinnedFile(root, V22.directory + ".claim", "bbcb36252daa10ee07e9dfcad881bb5bfa0d2271239ce67b518dcdd44ac2ca00");
          verifyPinnedFile(root, "release-evidence/v22-reconciliation.json", "d48cdf460407f65cd76e28fa963524596503f26f8385d93812829e7240635019");
       }
+      if (compareTo(V23) > 0) {
+         verifyPinnedFile(root, V23.directory + "/journal.jsonl", V23.sealedJournal);
+         verifyPinnedFile(root, V23.directory + ".claim", "18338089fc956c168b1b371477d6f1e7c3562610f29157adb7f855392173687d");
+         verifyPinnedFile(root, "release-evidence/v23-reconciliation.json", "5afa9e1d8da471e3509e1de6c20ce290f90cf3fdb7ec817bb9ed12bc774f98f6");
+      }
    }
    private static void verifyPinnedFile(Path root, String name, String digest) {
       if (!digest.equals(Sha256.a(BehaviorScenarioRunner.readBytes(root, name))))
@@ -102,33 +112,33 @@ enum IndependentCohort {
    }
 
    static void requireActivation(Path root) {
-      V23.verifyPriorAccounting(root);
+      V24.verifyPriorAccounting(root);
       var receipt = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(
-         BehaviorScenarioRunner.read(root, "release-evidence/v23-activation.json")));
-      String proof = BehaviorScenarioRunner.read(root, "release-evidence/v23-offline-verification.json");
+         BehaviorScenarioRunner.read(root, "release-evidence/v24-activation.json")));
+      String proof = BehaviorScenarioRunner.read(root, "release-evidence/v24-offline-verification.json");
       String build = ControlledEvaluationSession.currentBuildDigest();
-      if (!receipt.equals(Map.of("operation", V23.operation, "authorization", AUTHORIZATION, "build", build,
-            "verificationSha256", Sha256.a(proof), "priorRequests", V23.priorRequests,
-            "maxNewRequests", ClosedFullSpend.NEW_REQUEST_LIMIT, "ceiling", V23.ceiling))) {
-         throw new IllegalStateException("unbound v23 activation");
+      if (!receipt.equals(Map.of("operation", V24.operation, "authorization", AUTHORIZATION, "build", build,
+            "verificationSha256", Sha256.a(proof), "priorRequests", V24.priorRequests,
+            "maxNewRequests", ClosedFullSpend.NEW_REQUEST_LIMIT, "ceiling", V24.ceiling))) {
+         throw new IllegalStateException("unbound v24 activation");
       }
       var verified = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(proof));
       if (!build.equals(verified.get("build")) || !"PASS".equals(verified.get("offline"))
-            || !"PASS".equals(verified.get("independentReview")) || !V23.inputsSha256.equals(verified.get("inputsSha256"))) {
-         throw new IllegalStateException("v23 offline verification required for this build");
+            || !"PASS".equals(verified.get("independentReview")) || !V24.inputsSha256.equals(verified.get("inputsSha256"))) {
+         throw new IllegalStateException("v24 offline verification required for this build");
       }
    }
 
    public static void main(String[] args) throws Exception {
-      if (args.length != 1 || !AUTHORIZATION.equals(args[0])) throw new IllegalArgumentException("v23 one-time authorization required");
+      if (args.length != 1 || !AUTHORIZATION.equals(args[0])) throw new IllegalArgumentException("v24 one-time authorization required");
       requireActivation(archiveRoot());
       Path root = Path.of("").toAbsolutePath().normalize();
       var config = ControlledEvaluationConfig.load(root, ".env");
-      Path evidence = BehaviorScenarioRunner.confined(archiveRoot(), V23.directory);
+      Path evidence = BehaviorScenarioRunner.confined(archiveRoot(), V24.directory);
       Files.createDirectories(evidence.getParent());
-      var result = ControlledEvaluationCohort.collectIndependent(V23, archiveRoot(), config, args[0]);
-      System.out.println("v23 LIVE=" + result.get("liveAcceptance") + " reason=" + result.get("reason")
+      var result = ControlledEvaluationCohort.collectIndependent(V24, archiveRoot(), config, args[0]);
+      System.out.println("v24 LIVE=" + result.get("liveAcceptance") + " reason=" + result.get("reason")
          + " newRequests=" + result.get("newAttemptsReserved") + " cumulative=" + result.get("attemptsReserved"));
-      if (!"PASS".equals(result.get("liveAcceptance"))) throw new IllegalStateException("v23 LIVE did not pass");
+      if (!"PASS".equals(result.get("liveAcceptance"))) throw new IllegalStateException("v24 LIVE did not pass");
    }
 }

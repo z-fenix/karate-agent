@@ -138,6 +138,18 @@ public final class StaticHtmlWriter {
             detail(out, "缺口", text(value.get("gap")));
          }
          out.append("</dl>\n");
+         List<?> links = list(value.get("traceability"));
+         if (!links.isEmpty()) {
+            out.append("<table><thead><tr><th>需求准则</th><th>测试点</th><th>计划断言</th></tr></thead><tbody>\n");
+            for (Object item : links) {
+               Map<String, Object> link = map(item);
+               out.append("<tr><td>").append(html(text(link.get("requirementCriterion"))))
+                  .append("</td><td>").append(html(text(link.get("testPointId"))))
+                  .append("</td><td>").append(html(join(link.get("plannedAssertions"))))
+                  .append("</td></tr>\n");
+            }
+            out.append("</tbody></table>\n");
+         }
          automation(out, map(map(value.get("metadata")).get("automation")));
          out.append("</article>\n");
       }

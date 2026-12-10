@@ -4,6 +4,7 @@ import io.karatelabs.ext.common.Sha256;
 import io.karatelabs.ext.testflow.core.ArtifactLimits;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.design.TraceLink;
 import io.karatelabs.ext.testflow.design.GroupedCases;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -58,7 +59,10 @@ public final class XmindOutlineExporter {
 
    /** Render the canonical cases as the UTF-8 Markdown outline XMind imports. */
    public String render(GroupedCases groupedCases) {
-      Outline outline = outlineOf(groupedCases);
+      return render(outlineOf(groupedCases));
+   }
+
+   private String render(Outline outline) {
       StringBuilder markdown = new StringBuilder();
       markdown.append("# ").append(outline.rootTitle()).append('\n');
       for (ModuleNode module : outline.modules()) {
@@ -82,11 +86,14 @@ public final class XmindOutlineExporter {
     * written atomically and its OPML sibling is deduplicated instead of overwritten.
     */
    public List<ArtifactRef> write(GroupedCases groupedCases, Path target, boolean opmlRequested) {
-      Objects.requireNonNull(groupedCases, "groupedCases");
+      return write(outlineOf(groupedCases), target, opmlRequested);
+   }
+
+   List<ArtifactRef> write(Outline outline, Path target, boolean opmlRequested) {
       Objects.requireNonNull(target, "target");
-      byte[] markdown = render(groupedCases).getBytes(StandardCharsets.UTF_8);
+      byte[] markdown = render(outline).getBytes(StandardCharsets.UTF_8);
       byte[] opml = opmlRequested
-         ? renderOpml(groupedCases).getBytes(StandardCharsets.UTF_8) : null;
+         ? renderOpml(outline).getBytes(StandardCharsets.UTF_8) : null;
 
       if (isDirectoryTarget(target)) {
          List<PlannedArtifact> artifacts = new ArrayList<>();
@@ -112,7 +119,10 @@ public final class XmindOutlineExporter {
 
    /** OPML mirror of the same hierarchy; only used when the caller explicitly requests OPML. */
    String renderOpml(GroupedCases groupedCases) {
-      Outline outline = outlineOf(groupedCases);
+      return renderOpml(outlineOf(groupedCases));
+   }
+
+   private String renderOpml(Outline outline) {
       StringBuilder xml = new StringBuilder();
       xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
       xml.append("<opml version=\"2.0\">\n");
@@ -216,6 +226,10 @@ public final class XmindOutlineExporter {
       }
       addList(details, "需求", value.metadataStrings("requirementCriteria"));
       addList(details, "测试点", value.metadataStrings("testPointIds"));
+      for (TraceLink link : TraceLink.forCase(value)) {
+         details.add(new Detail("需求准则 / 测试点 / 计划断言", oneLine(link.requirementCriterion()
+            + " / " + link.testPointId() + " / " + String.join(", ", link.plannedAssertions()))));
+      }
       for (Map<String, Object> citation : citations(value)) {
          details.add(new Detail("来源", citationText(citation)));
       }

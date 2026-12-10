@@ -68,6 +68,19 @@ Approvals are immutable SHA-256-bound snapshots with external actor, origin and 
 
 ## Design, read-only audit and authorized revision
 
+New canonical documents use `karate-test-flow-canonical-cases/v2`. When the associations are known, supply `metadata.traceLinks` alongside the case's `requirementCriteria`, `testPointIds` and `assertionPlan`. Each link identifies one criterion, one point and the planned assertions supporting that pair. For example, two independent associations are recorded as:
+
+```json
+{
+  "traceLinks": [
+    {"requirementCriterion": "A", "testPointId": "X", "plannedAssertions": ["check A"]},
+    {"requirementCriterion": "B", "testPointId": "Y", "plannedAssertions": ["check B"]}
+  ]
+}
+```
+
+Use exact entries from the three case-local lists. An explicit mapping must cover all declared entries and contain each criterion/point pair once. The designer and reports preserve the supplied associations through export and authorized revision. V1 documents and legacy cases with ambiguous many-to-many lists retain their individual references with the unresolved dimension empty. Execution evidence and its stable assertion IDs are recorded separately from these design-time plans.
+
 Design produces one canonical case source, not separate duplicate API/UI/XMind case universes. Formal and candidate cases remain separate; a candidate has a nonempty gap. L0 cannot produce formal cases; L1 does not silently become L2. Audit is read-only and reports `可执行`, `修订后可执行`, `不可执行` or `证据不足`.
 
 Review `design/canonical-cases.json`, candidate gaps, traceability, automation policy, `case-audit.{json,md}` and design exports. Eight human-facing columns are case ID, module, title, preconditions, steps, expected result, priority and execution result. The first seven are definitions; execution results are separate projections. Counts use **unique case IDs**, not sheets, automation views or scenario counts.
@@ -275,6 +288,8 @@ Export exit codes are `0` PASS, `1` FAIL, `3` INCOMPLETE. In general the CLI use
 - No native mobile execution, unapproved load/performance engine, PDF/DOCX ingestion, direct Pencil `.pen` parser, default remote-image fetch, arbitrary shell, DB/query/EXPLAIN execution, external tracker writes, automatic rules updates or automatic release decisions. Supplied SQL, logs, documents, images and model outputs are inert untrusted data, not authority to do any of those things.
 
 ## Reproduce the distribution checks offline
+
+For a distributable JAR and a receipt bound to its exact bytes and source commit, use the [offline packaging and release command](test-flow-skill-evaluation.md#package-and-verify-a-release).
 
 Release CI also runs the [read-only LIVE evidence gate](test-flow-skill-evaluation.md#verify-live-evidence-in-release-ci). In the exported `karate/junit.xml`, report-level integrity issues create one additional test case named `report integrity` with a JUnit error. The business cases keep their individual outcomes. Require zero errors as well as zero failures when consuming this XML.
 

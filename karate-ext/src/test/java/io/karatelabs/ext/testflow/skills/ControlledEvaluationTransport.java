@@ -123,10 +123,8 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          if (!wire.sse) throw new IllegalStateException();
          String raw = wire.validText();
          response = decode(raw, session.disabledThinking());
-         if (session.independentCohort() == IndependentCohort.V23) {
-            retainedWire = config.redactor().apply(raw);
-            receipt.put("maskedUsageCounters", RetainedWireProof.capture(raw, retainedWire));
-         }
+         retainedWire = config.redactor().apply(raw);
+         receipt.putAll(session.receiptFormat().observedFields(raw, retainedWire));
          receipt.put("responseDigest", Sha256.a(response.text()));
          receipt.put("inputTokens", response.inputTokens()); receipt.put("outputTokens", response.outputTokens());
          receipt.put("cacheReadTokens", response.cacheReadTokens()); receipt.put("cacheCreationTokens", response.cacheCreationTokens());
@@ -167,9 +165,7 @@ final class ControlledEvaluationTransport extends AnthropicLlmClient {
          if (session.disabledThinking()) receipt.put("responseMetadata", responseMetadata(raw));
          receipt.put("wireResponseDigest", Sha256.a(raw));
          if (retainedWire == null) retainedWire = config.redactor().apply(raw);
-         receipt.put("wireResponse", retainedWire);
-         if (session.independentCohort() == IndependentCohort.V23)
-            receipt.put("retainedWireResponseDigest", Sha256.a(retainedWire));
+         receipt.putAll(session.receiptFormat().retainedFields(retainedWire));
          session.settle(slot, ordinal, receipt);
       }
       if (!"OBSERVED".equals(status)) throw new IllegalStateException("controlled transport failed: " + status

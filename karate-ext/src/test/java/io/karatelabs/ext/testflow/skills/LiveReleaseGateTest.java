@@ -17,15 +17,15 @@ public class LiveReleaseGateTest {
    @Test public void missingEvidenceAndStandalonePassSummaryBothBlockRelease() throws Exception {
       Path root = temp.getRoot().toPath();
       assertThrows(AssertionError.class, () -> LiveReleaseGateIT.verify(root));
-      Path cohort = root.resolve(IndependentCohort.V23.directory);
+      Path cohort = root.resolve(IndependentCohort.V24.directory);
       Files.createDirectories(cohort);
       Files.writeString(cohort.resolve("summary.json"),
-         "{\"operationVersion\":\"full-independent-v23\",\"status\":\"PASS\",\"liveAcceptance\":\"PASS\",\"currentGateComplete\":true}");
+         "{\"operationVersion\":\"full-independent-v24\",\"status\":\"PASS\",\"liveAcceptance\":\"PASS\",\"currentGateComplete\":true}");
       assertThrows(AssertionError.class, () -> LiveReleaseGateIT.verify(root));
    }
 
    @Test public void requiresACompletePassingLiveGradeForTheReleaseOperation() {
-      Map<String, Object> passing = Map.of("operationVersion", IndependentCohort.V23.operation,
+      Map<String, Object> passing = Map.of("operationVersion", IndependentCohort.V24.operation,
          "currentGateComplete", true, "status", "PASS", "liveAcceptance", "PASS");
       LiveReleaseGateIT.requireLivePass(passing);
       for (var changed : Map.<String, Object>of("operationVersion", IndependentCohort.V17.operation,

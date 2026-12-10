@@ -12,6 +12,7 @@ import io.karatelabs.ext.testflow.core.ValidationIssue;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.AuditRequest;
 import io.karatelabs.ext.testflow.design.CanonicalCase;
+import io.karatelabs.ext.testflow.design.TraceLink;
 import io.karatelabs.ext.testflow.design.CanonicalCaseValidator;
 import io.karatelabs.ext.testflow.design.CaseAudit;
 import io.karatelabs.ext.testflow.design.CaseAuditService;
@@ -116,8 +117,7 @@ public final class DesignExportService {
       }
       List<CanonicalCase> cases = new CanonicalCaseValidator().read(canonical);
       CaseAudit audit = verifyAudit(workspace);
-      GroupedCases grouped = new CaseGrouper().group(MAPPER.readTree(Json.of(redactValue(
-         Json.parseStrict(new String(canonicalBytes, StandardCharsets.UTF_8)))).toString()));
+      GroupedCases grouped = new CaseGrouper().group(canonical);
 
       @SuppressWarnings("unchecked")
       Map<String, Object> payload = (Map<String, Object>) redactValue(payload(request, binding, canonical, cases, grouped, audit));
@@ -515,6 +515,7 @@ public final class DesignExportService {
             row.put("gap", value.gap());
          }
          row.put("metadata", value.metadata());
+         row.put("traceability", TraceLink.forCase(value).stream().map(TraceLink::toMap).toList());
          rows.add(row);
       }
       return List.copyOf(rows);
@@ -603,12 +604,14 @@ public final class DesignExportService {
             planned.put(HTML_FILE, StaticHtmlWriter.render(payload));
          }
          if (request.includes(DesignExportRequest.Format.XLSX)) {
-            new TestCaseXlsxExporter(limits).write(grouped, staging);
+            new TestCaseXlsxExporter(limits).write(redaction.presentation(grouped, GroupedCases.class), staging);
             planned.put(XLSX_FILE, read(staging.resolve(XLSX_FILE)));
          }
          if (request.includes(DesignExportRequest.Format.OUTLINE)
             || request.includes(DesignExportRequest.Format.OPML)) {
-            new XmindOutlineExporter(limits).write(grouped, staging,
+            var outline = XmindOutlineExporter.outlineOf(grouped);
+            new XmindOutlineExporter(limits).write(redaction.presentation(outline,
+               XmindOutlineExporter.Outline.class), staging,
                request.includes(DesignExportRequest.Format.OPML));
             planned.put(OUTLINE_FILE, read(staging.resolve(OUTLINE_FILE)));
             if (request.includes(DesignExportRequest.Format.OPML)) {
@@ -942,6 +945,13 @@ public final class DesignExportService {
             .append(md(text(value.get("executionResult")))).append('\n');
          if (candidate) {
             out.append("- 缺口: ").append(md(text(value.get("gap")))).append('\n');
+         }
+         for (Object item : list(value.get("traceability"))) {
+            Map<String, Object> link = map(item);
+            out.append("- 需求准则 / 测试点 / 计划断言: ")
+               .append(md(text(link.get("requirementCriterion")))).append(" / ")
+               .append(md(text(link.get("testPointId")))).append(" / ")
+               .append(md(join(link.get("plannedAssertions")))).append('\n');
          }
          Map<String, Object> automation = map(map(value.get("metadata")).get("automation"));
          for (String key : List.of("candidate", "layer", "status", "reason",

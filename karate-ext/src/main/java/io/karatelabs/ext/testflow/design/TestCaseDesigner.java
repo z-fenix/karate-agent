@@ -116,19 +116,11 @@ public final class TestCaseDesigner {
             "design.cases.required: approved evidence cannot be satisfied by zero cases");
       }
 
-      List<CanonicalCase> formalCases = cases.stream().filter(CanonicalCase::formal).toList();
-      List<CanonicalCase> candidateCases = cases.stream().filter(CanonicalCase::candidate).toList();
-      List<DesignResult.TestPoint> testPoints = testPoints(cases);
-      List<DesignResult.Traceability> traceability = traceability(cases);
-      List<DesignResult.PageMatrixEntry> pageMatrix = evidence.pageMatrix().stream()
-         .map(page -> new DesignResult.PageMatrixEntry(page.pageId(), page.module(),
-            page.testPointIds(), page.caseIds()))
-         .toList();
-
+      DesignResult design = designResult(cases, evidence);
       byte[] canonicalBytes = (MAPPER.writeValueAsString(canonical) + "\n")
          .getBytes(StandardCharsets.UTF_8);
       persistGuarded(workspace, approvals, approval, evidence, cases, canonicalBytes);
-      return new DesignResult(formalCases, candidateCases, testPoints, traceability, pageMatrix);
+      return design;
    }
 
    private void persistGuarded(Workspace workspace, ApprovalService approvals,
@@ -354,7 +346,11 @@ public final class TestCaseDesigner {
          .append(CANDIDATE_OUTPUT).append("', text). Its top-level fields are schema (")
          .append(CANDIDATE_SCHEMA).append("), evidenceLevel and cases. Java derives test ")
          .append("points, traceability and the page matrix and validates every evidence minimum ")
-         .append("before persisting design/").append(CANONICAL_PATH).append(".\n")
+         .append("before persisting ").append(CANONICAL_PATH).append(".\n")
+         .append("For known associations supply metadata.traceLinks, one object per pair with ")
+         .append("requirementCriterion, testPointId and a nonempty plannedAssertions array. ")
+         .append("Use exact values from requirementCriteria, testPointIds and assertionPlan, ")
+         .append("and account for every entry in those lists. Never guess an association.\n")
          .append("Approval digest: ").append(request.approval().digest()).append('\n')
          .append("Approved design evidence (JSON; derived design_evidence): ")
          .append(evidenceJson(evidence)).append('\n')
@@ -399,46 +395,35 @@ public final class TestCaseDesigner {
       return MAPPER.writeValueAsString(value);
    }
 
-   private List<DesignResult.TestPoint> testPoints(List<CanonicalCase> cases) {
+   private DesignResult designResult(List<CanonicalCase> cases, DesignEvidence evidence) {
+      List<DesignResult.Traceability> traceability = new ArrayList<>();
       Map<String, PointAccumulator> points = new LinkedHashMap<>();
       for (CanonicalCase value : cases) {
-         for (String pointId : value.metadataStrings("testPointIds")) {
-            PointAccumulator accumulator = points.computeIfAbsent(pointId,
-               id -> new PointAccumulator(value.module()));
-            accumulator.add(value);
-         }
-      }
-      List<DesignResult.TestPoint> result = new ArrayList<>();
-      points.forEach((pointId, accumulator) -> result.add(new DesignResult.TestPoint(pointId,
-         accumulator.module, accumulator.description(), accumulator.evidenceIds())));
-      return List.copyOf(result);
-   }
-
-   /**
-    * One traceability entry per case × requirement criterion × test point, so a case that maps
-    * several test points never loses the later mappings.
-    */
-   private List<DesignResult.Traceability> traceability(List<CanonicalCase> cases) {
-      List<DesignResult.Traceability> result = new ArrayList<>();
-      for (CanonicalCase value : cases) {
-         List<String> criteria = value.metadataStrings("requirementCriteria");
-         if (criteria.isEmpty()) {
-            criteria = List.of("");
-         }
-         List<String> points = value.metadataStrings("testPointIds");
-         if (points.isEmpty()) {
-            points = List.of("");
-         }
          List<String> sources = sourceIds(value);
          List<String> changes = value.metadataStrings("changeIds");
-         for (String criterion : criteria) {
-            for (String point : points) {
-               result.add(new DesignResult.Traceability(criterion, point,
-                  List.of(value.caseId()), sources, changes));
+         for (TraceLink link : TraceLink.forCase(value)) {
+            traceability.add(new DesignResult.Traceability(link.requirementCriterion(),
+               link.testPointId(), List.of(value.caseId()), sources, changes, link.plannedAssertions()));
+            if (!link.testPointId().isEmpty()) {
+               PointAccumulator point = points.computeIfAbsent(link.testPointId(),
+                  id -> new PointAccumulator(value.module()));
+               point.evidenceIds.addAll(sources);
+               if (!link.requirementCriterion().isEmpty()) {
+                  point.criteria.add(link.requirementCriterion());
+               }
             }
          }
       }
-      return List.copyOf(result);
+      List<DesignResult.TestPoint> testPoints = new ArrayList<>();
+      points.forEach((pointId, accumulator) -> testPoints.add(new DesignResult.TestPoint(pointId,
+         accumulator.module, accumulator.description(), accumulator.evidenceIds())));
+      List<CanonicalCase> formalCases = cases.stream().filter(CanonicalCase::formal).toList();
+      List<CanonicalCase> candidateCases = cases.stream().filter(CanonicalCase::candidate).toList();
+      List<DesignResult.PageMatrixEntry> pageMatrix = evidence.pageMatrix().stream()
+         .map(page -> new DesignResult.PageMatrixEntry(page.pageId(), page.module(),
+            page.testPointIds(), page.caseIds()))
+         .toList();
+      return new DesignResult(formalCases, candidateCases, testPoints, traceability, pageMatrix);
    }
 
    private static List<String> sourceIds(CanonicalCase value) {
@@ -507,11 +492,6 @@ public final class TestCaseDesigner {
 
       PointAccumulator(String module) {
          this.module = module;
-      }
-
-      void add(CanonicalCase value) {
-         evidenceIds.addAll(sourceIds(value));
-         criteria.addAll(value.metadataStrings("requirementCriteria"));
       }
 
       List<String> evidenceIds() {

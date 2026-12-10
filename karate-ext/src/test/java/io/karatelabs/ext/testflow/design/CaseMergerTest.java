@@ -209,6 +209,29 @@ public class CaseMergerTest {
    }
 
    @Test
+   public void mixedVersionMergePreservesValidatedLinksAndHonorsTheInputsDeclaredSchemas() {
+      ObjectNode base = CanonicalCaseFixtures.oneFormalCase();
+      ObjectNode supplement = CanonicalCaseFixtures.document(CanonicalCaseFixtures.candidateCase("SUP-001"));
+      ObjectNode metadata = CanonicalCaseFixtures.metadataAt(supplement, 0);
+      metadata.putArray("requirementCriteria").add("B");
+      metadata.putArray("testPointIds").add("Y");
+      metadata.putArray("assertionPlan").add("check B");
+      metadata.putArray("traceLinks").addObject().put("requirementCriterion", "B")
+         .put("testPointId", "Y").putArray("plannedAssertions").add("check B");
+      assertThrows(IllegalArgumentException.class,
+         () -> merger.merge(base, MergeSupplement.fromDocument(supplement)));
+      supplement.put("schema", CanonicalCaseValidator.SCHEMA);
+      MergeResult result = merger.merge(base, MergeSupplement.fromDocument(supplement));
+      assertEquals(List.of(new TraceLink("B", "Y", List.of("check B"))),
+         TraceLink.forCase(result.grouped().cases().get(1)));
+      assertEquals(result.cases().get(1), merger.merge(supplement,
+         MergeSupplement.fromDocument(base)).cases().getFirst());
+      metadata.putArray("testPointIds").add("Z");
+      assertThrows(IllegalArgumentException.class,
+         () -> merger.merge(base, MergeSupplement.fromDocument(supplement)));
+   }
+
+   @Test
    public void invalidSchemasFailClosed() {
       IllegalArgumentException supplement = assertThrows(IllegalArgumentException.class,
          () -> MergeSupplement.fromDocument(

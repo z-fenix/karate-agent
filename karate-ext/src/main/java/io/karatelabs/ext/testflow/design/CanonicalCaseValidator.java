@@ -27,7 +27,13 @@ import tools.jackson.databind.json.JsonMapper;
  */
 public final class CanonicalCaseValidator {
 
-   public static final String SCHEMA = "karate-test-flow-canonical-cases/v1";
+   public static final String SCHEMA = "karate-test-flow-canonical-cases/v2";
+   static final String LEGACY_SCHEMA = "karate-test-flow-canonical-cases/v1";
+
+   static boolean supportedSchema(JsonNode schema) {
+      return schema != null && schema.isTextual()
+         && (SCHEMA.equals(schema.asText()) || LEGACY_SCHEMA.equals(schema.asText()));
+   }
 
    public static final List<String> TOP_LEVEL_KEYS = List.of(
       "schema", "evidenceLevel", "analysis", "cases");
@@ -95,7 +101,7 @@ public final class CanonicalCaseValidator {
       }
       if (isLegacy(input)) {
          LegacyDocument legacy = normalizeLegacyInternal(input, issues);
-         validateCases(legacy.cases(), legacy.evidenceLevel(), true, issues);
+         validateCases(legacy.cases(), legacy.evidenceLevel(), false, issues);
          validateAnalysis(legacy.analysis(), issues);
          return List.copyOf(issues);
       }
@@ -134,9 +140,9 @@ public final class CanonicalCaseValidator {
          }
       }
       JsonNode schema = input.get("schema");
-      if (schema != null && (!schema.isTextual() || !SCHEMA.equals(schema.asText()))) {
+      if (schema != null && !supportedSchema(schema)) {
          issues.add(ValidationIssue.at("schema.value", "$.schema",
-            "schema must be " + SCHEMA));
+            "schema must be " + SCHEMA + " or " + LEGACY_SCHEMA));
       }
       String evidenceLevel = null;
       JsonNode evidence = input.get("evidenceLevel");
@@ -158,7 +164,7 @@ public final class CanonicalCaseValidator {
          issues.add(ValidationIssue.at("cases.type", "$.cases", "cases must be an array"));
          return;
       }
-      validateCases(cases, evidenceLevel, true, issues);
+      validateCases(cases, evidenceLevel, SCHEMA.equals(text(input, "schema")), issues);
       validateAnalysis(input.get("analysis"), issues);
    }
 
@@ -207,7 +213,7 @@ public final class CanonicalCaseValidator {
       }
    }
 
-   private void validateCases(JsonNode cases, String evidenceLevel, boolean requireMetadata,
+   private void validateCases(JsonNode cases, String evidenceLevel, boolean allowTraceLinks,
                               List<ValidationIssue> issues) {
       List<IdRef> ids = new ArrayList<>();
       List<String> formalIds = new ArrayList<>();
@@ -215,7 +221,7 @@ public final class CanonicalCaseValidator {
       for (int index = 0; index < cases.size(); index++) {
          JsonNode value = cases.get(index);
          String path = "$.cases[" + index + "]";
-         boolean formal = validateCase(value, path, requireMetadata, issues);
+         boolean formal = validateCase(value, path, allowTraceLinks, issues);
          if (value != null && value.isObject()) {
             String id = text(value, "caseId");
             if (id != null && !id.isBlank()) {
@@ -235,7 +241,7 @@ public final class CanonicalCaseValidator {
       }
    }
 
-   private boolean validateCase(JsonNode value, String path, boolean requireMetadata,
+   private boolean validateCase(JsonNode value, String path, boolean allowTraceLinks,
                                 List<ValidationIssue> issues) {
       if (value == null || !value.isObject()) {
          issues.add(ValidationIssue.at("case.type", path, "case must be an object"));
@@ -288,13 +294,11 @@ public final class CanonicalCaseValidator {
             "candidate cases must carry a nonempty gap"));
       }
 
-      if (requireMetadata) {
-         validateMetadata(value.get("metadata"), path + ".metadata", formal, issues);
-      }
+      validateMetadata(value.get("metadata"), path + ".metadata", formal, allowTraceLinks, issues);
       return formal;
    }
 
-   private void validateMetadata(JsonNode metadata, String path, boolean formal,
+   private void validateMetadata(JsonNode metadata, String path, boolean formal, boolean allowTraceLinks,
                                  List<ValidationIssue> issues) {
       if (metadata == null) {
          issues.add(ValidationIssue.at("metadata.required", path, "metadata is required"));
@@ -311,7 +315,9 @@ public final class CanonicalCaseValidator {
          }
       }
       for (String key : metadata.propertyNames()) {
-         if (!METADATA_KEYS.contains(key)) {
+         if (allowTraceLinks && "traceLinks".equals(key)) {
+            validateTraceLinks(metadata, path, issues);
+         } else if (!METADATA_KEYS.contains(key)) {
             issues.add(ValidationIssue.at("metadata.unknown-field", path + "." + key,
                "unknown metadata field: " + key));
          }
@@ -362,6 +368,96 @@ public final class CanonicalCaseValidator {
 
       validateSourceCitations(metadata, path, formal, issues);
       validateAutomation(metadata.get("automation"), path + ".automation", issues);
+   }
+
+   static List<TraceLink> readTraceLinks(CanonicalCase value) {
+      List<ValidationIssue> issues = new ArrayList<>();
+      List<TraceLink> links = validateTraceLinks(MAPPER.valueToTree(value.metadata()),
+         value.caseId() + ".metadata", issues);
+      if (!issues.isEmpty()) {
+         throw new IllegalArgumentException(summarize(issues));
+      }
+      return links;
+   }
+
+   private static List<TraceLink> validateTraceLinks(JsonNode metadata, String path,
+                                                      List<ValidationIssue> issues) {
+      JsonNode links = metadata.get("traceLinks");
+      String linksPath = path + ".traceLinks";
+      if (!links.isArray() || links.isEmpty()) {
+         issues.add(ValidationIssue.at("traceLinks.type", linksPath, "expected a nonempty array"));
+         return List.of();
+      }
+      Set<String> criteria = strings(metadata.get("requirementCriteria"));
+      Set<String> points = strings(metadata.get("testPointIds"));
+      Set<String> assertions = strings(metadata.get("assertionPlan"));
+      Set<String> usedCriteria = new LinkedHashSet<>();
+      Set<String> usedPoints = new LinkedHashSet<>();
+      Set<String> usedAssertions = new LinkedHashSet<>();
+      Set<List<String>> pairs = new LinkedHashSet<>();
+      List<TraceLink> rows = new ArrayList<>();
+      for (int i = 0; i < links.size(); i++) {
+         JsonNode link = links.get(i);
+         String row = linksPath + "[" + i + "]";
+         int before = issues.size();
+         if (!link.isObject()) {
+            issues.add(ValidationIssue.at("traceLinks.row.type", row, "expected an object"));
+            continue;
+         }
+         for (String key : link.propertyNames()) {
+            if (!Set.of("requirementCriterion", "testPointId", "plannedAssertions").contains(key)) {
+               issues.add(ValidationIssue.at("traceLinks.unknown-field", row + "." + key, "unknown field"));
+            }
+         }
+         String criterion = text(link, "requirementCriterion");
+         String point = text(link, "testPointId");
+         checkReference(criterion, row + ".requirementCriterion", criteria, usedCriteria, issues);
+         checkReference(point, row + ".testPointId", points, usedPoints, issues);
+         if (criterion != null && point != null && !pairs.add(List.of(criterion, point))) {
+            issues.add(ValidationIssue.at("traceLinks.duplicate", row, "duplicate criterion and point"));
+         }
+         JsonNode planned = link.get("plannedAssertions");
+         if (planned == null || !planned.isArray() || planned.isEmpty()) {
+            issues.add(ValidationIssue.at("traceLinks.assertions.required", row + ".plannedAssertions",
+               "expected at least one assertionPlan reference"));
+            continue;
+         }
+         Set<String> seen = new LinkedHashSet<>();
+         for (int j = 0; j < planned.size(); j++) {
+            String assertion = planned.get(j).isTextual() ? planned.get(j).asText() : null;
+            String refPath = row + ".plannedAssertions[" + j + "]";
+            checkReference(assertion, refPath, assertions, usedAssertions, issues);
+            if (!seen.add(assertion)) {
+               issues.add(ValidationIssue.at("traceLinks.duplicate", refPath, "duplicate assertion reference"));
+            }
+         }
+         if (issues.size() == before) {
+            rows.add(new TraceLink(criterion, point, List.copyOf(seen)));
+         }
+      }
+      checkUnmapped(criteria, usedCriteria, path + ".requirementCriteria", issues);
+      checkUnmapped(points, usedPoints, path + ".testPointIds", issues);
+      checkUnmapped(assertions, usedAssertions, path + ".assertionPlan", issues);
+      return List.copyOf(rows);
+   }
+
+   private static void checkReference(String ref, String path, Set<String> allowed,
+                                      Set<String> used, List<ValidationIssue> issues) {
+      if (ref == null || !allowed.contains(ref)) {
+         issues.add(ValidationIssue.at("traceLinks.reference", path,
+            "expected an exact reference to a declared case metadata entry"));
+      } else {
+         used.add(ref);
+      }
+   }
+
+   private static void checkUnmapped(Set<String> declared, Set<String> used, String path,
+                                     List<ValidationIssue> issues) {
+      for (String ref : declared) {
+         if (!used.contains(ref)) {
+            issues.add(ValidationIssue.at("traceLinks.unmapped", path, "missing mapping for " + ref));
+         }
+      }
    }
 
    private void validateStringArray(JsonNode node, String path, String key, boolean formal,

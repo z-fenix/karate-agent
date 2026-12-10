@@ -95,6 +95,7 @@ public final class CaseMerger {
       // Validate the prepared supplement on its own before any analysis dedup/combine.
       ObjectNode supplementDocument = buildDocument(supplementLevel, supplementCases,
          supplement.analysisDocument());
+      supplementDocument.put("schema", supplement.schema());
       List<ValidationIssue> supplementIssues = VALIDATOR.validate(supplementDocument);
       if (!supplementIssues.isEmpty()) {
          throw new IllegalArgumentException("merge supplement violates the contract: "
@@ -147,8 +148,7 @@ public final class CaseMerger {
 
    private static void requireSchema(JsonNode document, String role) {
       JsonNode schema = document.get("schema");
-      if (schema == null || !schema.isTextual()
-            || !CanonicalCaseValidator.SCHEMA.equals(schema.asText())) {
+      if (!CanonicalCaseValidator.supportedSchema(schema)) {
          throw new IllegalArgumentException(role + " schema must be "
             + CanonicalCaseValidator.SCHEMA);
       }

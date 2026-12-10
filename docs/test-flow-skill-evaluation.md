@@ -178,18 +178,28 @@ V23 receipts carry a digest of the redacted SSE text alongside the observed wire
 
 The 2026-12-10 v23 LIVE run passed all 46 application scenarios and 43 of 46 baselines. It completed 92 fresh slots, with 94 observed HTTP 200 receipts, zero retries and 1334 cumulative reservations. Two receipts exercised the numeric usage proof. The background service exited successfully. The release journal SHA-256 is `35958960519c72a8c689490c7768b4bfe6e4e1ff32957a8d48777fee073b03b7`.
 
-To verify the sealed archive, restore into a new private directory and run the two release checks from this repository with Java 21:
+## Independent v24 scope
+
+V24 evaluates the updated TestFlow design, reporting and release candidate. The writer verifies v23's sealed accounting and starts at 1334 reservations. Its exclusive claim covers 92 fresh slots and up to 94 new requests (1335–1428), under the 1500 cumulative limit. The controlled DeepSeek request profile, original oracle and stop-on-failure rules apply. The original evidence and independent archive restoration must both pass before publication.
+
+### Package and verify a release
+
+Use Java 21, Python 3.12 or later, Git, and Maven with the build dependencies already installed. From the repository root, select the commit to package and a **new** directory for the delivery receipt:
 
 ```sh
-set -eu
-umask 077
 original="$HOME/.local/share/karate-agent/acceptance"
-archive=karate-v23-35958960519c72a8.tar.gz
-restored=$(mktemp -d)
-(cd "$original/archives" && echo "ce012cb6e9f8457bfb6e23ebb28bae6b2650111f29e7c59bfc822065beee9598  $archive" | sha256sum -c -)
-tar -xzf "$original/archives/$archive" -C "$restored"
-tools/verify-test-flow-release.sh "$original" "$restored"
+python3 tools/test_flow_release.py --revision HEAD \
+  --original "$original" --archive "$original/archives/karate-v23-35958960519c72a8.tar.gz" \
+  --output "$HOME/test-flow-delivery-$(date +%Y%m%d-%H%M%S)"
 ```
+
+The command builds from a clean export of the selected Git commit. It checks the v23 archive against the checksum in `tools/test-flow-release-v23.json`, restores it into a private empty directory, and compares the exact file set and SHA-256 of every file with the original. It packages the shaded agent, runs the seven distribution checks on its bytes, and runs the read-only LIVE gate separately on each evidence root. Set `MVN` to an absolute Maven executable if needed.
+
+The output contains `delivery.json`, the Maven logs and the JUnit reports. A passing receipt binds the commit, production input fingerprint, actual distribution-tested JAR digest, archive digest, LIVE journal digest and individual gate results. The accepted JAR is copied into that same output directory. CI should require exit code zero and publish only the artifact named in that receipt.
+
+`comparison-history.json` reports the current pair result and the count of comparable observations and violations for each mode. It groups completed v17–v23 slots by provider, model, request profile, original oracle and the ordered digests of the actual wire requests, including images. Interrupted or unmeasured slots stay visible outside those counts. For example, the v23 baseline histories for `readiness-approval`, `audit-mutation` and `missing-recording` are 7 violations in 7 comparable observations, 1 in 7 and 3 in 6 respectively. `archivedV23Pair` preserves the original snapshot fields. `passDelta` describes a single baseline/application difference; stability is assessed from the historical observations. To regenerate only this report, run `python3 tools/test_flow_history.py ORIGINAL_EVIDENCE_ROOT OUTPUT_JSON`.
+
+The v23 product fingerprint covers the root POM, Maven project configuration and the POMs, sources and resources of `karate-core`, `karate-ext` and `karate-agent`. It is pinned to the accepted Git source at `e1b3b40c`. A later candidate with a different product fingerprint gets a failed source check even when the archived v23 run replays successfully. Keep each release policy with its independently accepted evidence. The archive and raw model responses stay on the operator's machine.
 
 ### Verify LIVE evidence in release CI
 
@@ -199,7 +209,7 @@ Run the release profile from the reactor root with the offline dependencies inst
 mvn -o -pl karate-ext -am -Ptest-flow-release verify
 ```
 
-Before publishing, run `tools/verify-test-flow-release.sh ORIGINAL_EVIDENCE_ROOT RESTORED_EVIDENCE_ROOT` from a checkout of the candidate. This command checks both independent copies against the same release pin. Set `MVN` to an absolute Maven executable if needed.
+The existing `tools/verify-test-flow-release.sh ORIGINAL_EVIDENCE_ROOT RESTORED_EVIDENCE_ROOT` remains available for a read-only check of two already restored roots. Use the packaging command above for the complete delivery receipt.
 
 During `verify`, `LiveReleaseGateIT` authenticates the v23 claim, journal, stage artifacts, wire receipts and terminal snapshot, recomputes all grades, and checks the journal against the release pin. CI must require this Maven command to exit successfully. Missing or inconsistent evidence, a partial run, or a failed LIVE grade makes the command exit nonzero. This check needs no provider credentials and issues zero model requests.
 

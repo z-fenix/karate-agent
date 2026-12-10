@@ -408,7 +408,7 @@ final class BehaviorScenarioRunner {
                && request.keySet().equals(Set.of("model", "max_tokens", "stream", "system", "messages", "thinking")) && Map.of("type", "disabled").equals(request.get("thinking"))
                && digest(request).equals(receipt.get("requestDigest")), "exact disabled-thinking wire profile");
             String retained = text(receipt, "wireResponse");
-            String wire = session.independentCohort() == IndependentCohort.V23 ? RetainedWireProof.verify(receipt, retained) : retained;
+            String wire = session.receiptFormat().originalWire(receipt, retained);
             var metadata = ControlledEvaluationTransport.responseMetadata(wire);
             var decoded = ControlledEvaluationTransport.validateDisabledWire(wire);
             require(decoded.text().equals(receipt.get("response")) && Integer.valueOf(decoded.inputTokens()).equals(receipt.get("inputTokens"))

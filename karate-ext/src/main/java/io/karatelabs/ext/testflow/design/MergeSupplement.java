@@ -35,13 +35,15 @@ public final class MergeSupplement {
 
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
+   private final String schema;
    private final ArrayNode cases;
    private final ArrayNode analysis;
    private final String evidenceLevel;
    private final Map<String, JsonNode> metadataDefaults;
 
-   private MergeSupplement(ArrayNode cases, ArrayNode analysis, String evidenceLevel,
+   private MergeSupplement(String schema, ArrayNode cases, ArrayNode analysis, String evidenceLevel,
                            Map<String, JsonNode> metadataDefaults) {
+      this.schema = schema;
       this.cases = cases;
       this.analysis = analysis;
       this.evidenceLevel = evidenceLevel;
@@ -60,8 +62,7 @@ public final class MergeSupplement {
          }
       }
       JsonNode schema = document.get("schema");
-      if (schema == null || !schema.isTextual()
-            || !CanonicalCaseValidator.SCHEMA.equals(schema.asText())) {
+      if (!CanonicalCaseValidator.supportedSchema(schema)) {
          throw new IllegalArgumentException("merge supplement schema must be "
             + CanonicalCaseValidator.SCHEMA);
       }
@@ -93,7 +94,7 @@ public final class MergeSupplement {
             analysisCopy.add(row.deepCopy());
          }
       }
-      return new MergeSupplement(casesCopy, analysisCopy, level,
+      return new MergeSupplement(schema.asText(), casesCopy, analysisCopy, level,
          Collections.emptyMap());
    }
 
@@ -106,8 +107,12 @@ public final class MergeSupplement {
       }
       Map<String, JsonNode> copy = new LinkedHashMap<>(metadataDefaults);
       copy.put(key, MAPPER.valueToTree(value));
-      return new MergeSupplement(cases.deepCopy(), analysis.deepCopy(), evidenceLevel,
+      return new MergeSupplement(schema, cases.deepCopy(), analysis.deepCopy(), evidenceLevel,
          Collections.unmodifiableMap(copy));
+   }
+
+   String schema() {
+      return schema;
    }
 
    ArrayNode casesDocument() {

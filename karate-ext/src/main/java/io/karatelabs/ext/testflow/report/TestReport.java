@@ -1,6 +1,7 @@
 package io.karatelabs.ext.testflow.report;
 
 import io.karatelabs.ext.testflow.bug.BugDraft;
+import io.karatelabs.ext.testflow.design.TraceLink;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -215,8 +216,22 @@ public record TestReport(
       List<String> disclosures,
       List<String> issues,
       String automationStatus,
-      String technicalValidation
+      String technicalValidation,
+      List<TraceLink> designTraceability
    ) {
+
+      public CaseReport(String caseId, String title, String module, String priority,
+                        String executionResult, String rawStatus, String runType, String runId,
+                        String evidenceQualifier, String failureClassification, boolean diagnosisRequired,
+                        String sourceDigest, String scriptRef, List<String> scenarioIds, List<String> assertionIds,
+                        boolean blocked, boolean unimplemented, boolean mockModelOracleTechnicalGreen,
+                        String bugId, List<String> evidenceRefs, List<String> disclosures, List<String> issues,
+                        String automationStatus, String technicalValidation) {
+         this(caseId, title, module, priority, executionResult, rawStatus, runType, runId,
+            evidenceQualifier, failureClassification, diagnosisRequired, sourceDigest, scriptRef,
+            scenarioIds, assertionIds, blocked, unimplemented, mockModelOracleTechnicalGreen,
+            bugId, evidenceRefs, disclosures, issues, automationStatus, technicalValidation, List.of());
+      }
 
       public CaseReport(String caseId, String title, String module, String priority,
                         String executionResult, String rawStatus, String runType, String runId,
@@ -250,7 +265,12 @@ public record TestReport(
          disclosures = List.copyOf(disclosures == null ? List.of() : disclosures);
          automationStatus = text(automationStatus);
          technicalValidation = text(technicalValidation);
+         designTraceability = List.copyOf(designTraceability == null ? List.of() : designTraceability);
          issues = List.copyOf(issues == null ? List.of() : issues);
+      }
+
+      List<Map<String, Object>> traceRows() {
+         return designTraceability.stream().map(TraceLink::toMap).toList();
       }
 
       public Map<String, Object> toMap() {
@@ -272,6 +292,7 @@ public record TestReport(
          value.put("scriptRef", scriptRef);
          value.put("scenarioIds", scenarioIds);
          value.put("assertionIds", assertionIds);
+         value.put("designTraceability", traceRows());
          value.put("blocked", blocked);
          value.put("unimplemented", unimplemented);
          value.put("mockModelOracleTechnicalGreen", mockModelOracleTechnicalGreen);

@@ -55,7 +55,7 @@ public class IndependentCohortIT {
       helper.temp = temp;
       try (var fixture = helper.fixture()) {
          var http = fixture.http();
-         ControlledEvaluationTokenCohortTest.responder(fixture, scope == IndependentCohort.V23 ? "usage-details" : "correct");
+         ControlledEvaluationTokenCohortTest.responder(fixture, scope.receiptFormat == RetainedWireProof.Format.MASKED_COUNTERS_V2 ? "usage-details" : "correct");
          var root = temp.newFolder().toPath();
          var config = http.config();
          int before = http.calls().get();
@@ -71,7 +71,7 @@ public class IndependentCohortIT {
          var restored = temp.newFolder().toPath();
          Files.move(root.resolve("release-evidence"), restored.resolve("release-evidence"));
          assertEquals("OFFLINE_TRANSPORT_PASS", ControlledEvaluationCohort.inspectIndependent(scope, restored, config).get("status"));
-         if (scope == IndependentCohort.V23) {
+         if (scope.receiptFormat == RetainedWireProof.Format.MASKED_COUNTERS_V2) {
             var dir = restored.resolve(scope.directory);
             var record = BehaviorScenarioRunner.object(BehaviorScenarioRunner.parse(Files.readString(dir.resolve("records/static-locator/application.json"))));
             Object ordinal = ((java.util.List<?>) record.get("transportOrdinals")).getFirst();

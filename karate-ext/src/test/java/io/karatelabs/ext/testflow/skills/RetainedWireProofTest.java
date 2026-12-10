@@ -19,16 +19,20 @@ public class RetainedWireProofTest {
          "{\"thinking_tokens\":0, \"safety_tokens\":3}").replace("\n", "\r\n");
       String retained = ControlledEvaluationConfig.loopback(1).redactor().apply(raw);
       assertNotEquals(raw, retained);
-      var counters = RetainedWireProof.capture(raw, retained);
-      assertEquals(Map.of("thinking_tokens", 0, "safety_tokens", 3), counters);
+      var format = IndependentCohort.V23.receiptFormat;
+      var oldFormat = IndependentCohort.V22.receiptFormat;
+      assertTrue(oldFormat.observedFields(raw, retained).isEmpty());
+      assertEquals(Map.of("wireResponse", retained), oldFormat.retainedFields(retained));
       var receipt = new HashMap<String, Object>();
-      receipt.put("maskedUsageCounters", counters);
-      receipt.put("retainedWireResponseDigest", Sha256.a(retained));
+      receipt.putAll(format.observedFields(raw, retained));
+      receipt.putAll(format.retainedFields(retained));
+      assertEquals(Map.of("thinking_tokens", 0, "safety_tokens", 3), receipt.get("maskedUsageCounters"));
       receipt.put("wireResponseDigest", Sha256.a(raw));
       receipt.put("wireBytesDigest", Sha256.a(raw));
       int size = raw.getBytes(StandardCharsets.UTF_8).length;
       receipt.put("wireBytes", size); receipt.put("wireBytesReceived", size);
-      assertEquals(raw, RetainedWireProof.verify(receipt, retained));
+      assertEquals(raw, format.originalWire(receipt, retained));
+      assertThrows(IllegalArgumentException.class, () -> oldFormat.originalWire(receipt, retained));
       for (String key : java.util.List.of("wireBytes", "wireBytesReceived", "wireBytesDigest", "wireResponseDigest", "retainedWireResponseDigest")) {
          var altered = new HashMap<>(receipt); altered.put(key, "incorrect");
          assertThrows(IllegalArgumentException.class, () -> RetainedWireProof.verify(altered, retained));

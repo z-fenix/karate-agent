@@ -239,6 +239,111 @@ public class DesignSkillBehaviorIT {
       assertTrue(testPoints.toString(), testPoints.contains("TP-GEN-BOUNDARY"));
    }
 
+   private Harness traceHarness() throws Exception {
+      String module = DesignFixtures.MODULE_ORDER;
+      return harness(DesignFixtures.designEvidence("L2", List.of(module), List.of(
+         DesignFixtures.coverage("X", DesignEvidence.KIND_MODULE, module, "module"),
+         DesignFixtures.coverage("Y", DesignEvidence.KIND_GENERAL_MAIN_FLOW, "", "main flow"),
+         DesignFixtures.coverage("NEG", DesignEvidence.KIND_GENERAL_NEGATIVE, "", "negative"),
+         DesignFixtures.coverage("BOUND", DesignEvidence.KIND_GENERAL_BOUNDARY, "", "boundary")),
+         List.of(), List.of(), List.of()));
+   }
+
+   private ObjectNode traceCandidate() {
+      ObjectNode candidate = (ObjectNode) MAPPER.readTree(validGeneralCandidate());
+      ObjectNode metadata = CanonicalCaseFixtures.metadataAt(candidate, 0);
+      metadata.putArray("requirementCriteria").add("A").add("B");
+      metadata.putArray("testPointIds").add("Y").add("X");
+      metadata.putArray("assertionPlan").add("check B").add("check A");
+      ArrayNode links = metadata.putArray("traceLinks");
+      links.addObject().put("requirementCriterion", "A").put("testPointId", "X")
+         .putArray("plannedAssertions").add("check A");
+      links.addObject().put("requirementCriterion", "B").put("testPointId", "Y")
+         .putArray("plannedAssertions").add("check B");
+      ((ArrayNode) candidate.get("cases")).add(DesignFixtures.toNode(
+         DesignFixtures.formalCase("GEN-002", DesignFixtures.MODULE_ORDER, "functional", "NEG", "BOUND")));
+      return candidate;
+   }
+
+   private List<DesignResult.Traceability> mainCaseRows(DesignResult result) {
+      return result.traceability().stream().filter(row -> row.caseIds().equals(List.of("GEN-001"))).toList();
+   }
+
+   @Test
+   public void designPersistsOnlyTheTwoDeclaredLinksAndDescribesEachPointIndependently() throws Exception {
+      Harness harness = traceHarness();
+      ObjectNode candidate = traceCandidate();
+      DesignResult result = new TestCaseDesigner().design(harness.request(candidate.toString()));
+      assertEquals(List.of(new TraceLink("A", "X", List.of("check A")),
+                           new TraceLink("B", "Y", List.of("check B"))),
+         mainCaseRows(result).stream().map(row -> new TraceLink(row.requirementCriterion(),
+            row.testPointId(), row.plannedAssertions())).toList());
+      assertEquals(List.of("A", "B"), result.testPoints().stream().filter(point -> List.of("X", "Y").contains(point.testPointId()))
+         .map(DesignResult.TestPoint::description).toList());
+      var saved = MAPPER.readTree(harness.workspace.resolve(TestCaseDesigner.CANONICAL_PATH));
+      assertEquals(CanonicalCaseValidator.SCHEMA, saved.get("schema").asText());
+      assertEquals(candidate.at("/cases/0/metadata/traceLinks"), saved.at("/cases/0/metadata/traceLinks"));
+   }
+
+   @Test
+   public void damagedAndIncompleteExplicitLinksCannotReplaceTheSavedDesign() throws Exception {
+      Harness harness = traceHarness();
+      TestCaseDesigner designer = new TestCaseDesigner();
+      ObjectNode good = traceCandidate();
+      designer.design(harness.request(good.toString()));
+      Path saved = harness.workspace.resolve(TestCaseDesigner.CANONICAL_PATH);
+      String previous = Files.readString(saved);
+      for (String field : List.of("requirementCriterion", "testPointId", "plannedAssertions",
+                                  "partial", "extra", "duplicate", "missingAssertion", "null")) {
+         ObjectNode broken = good.deepCopy();
+         var meta = CanonicalCaseFixtures.metadataAt(broken, 0);
+         ArrayNode links = (ArrayNode) meta.get("traceLinks");
+         ObjectNode row = (ObjectNode) links.get(0);
+         switch (field) {
+            case "plannedAssertions" -> row.putArray(field).add("outside assertionPlan");
+            case "partial" -> links.remove(1);
+            case "duplicate" -> links.add(row.deepCopy());
+            case "missingAssertion" -> ((ArrayNode) meta.get("assertionPlan")).add("unmapped");
+            case "null" -> meta.putNull("traceLinks");
+            default -> row.put(field, "unknown");
+         }
+         var error = assertThrows(IllegalStateException.class,
+            () -> designer.design(harness.request(broken.toString())));
+         assertTrue(field + ": " + error, error.getMessage().contains("traceLinks"));
+         assertEquals(field, previous, Files.readString(saved));
+      }
+   }
+
+   @Test
+   public void legacyListsPreserveIndependentReferencesWithoutAssigningCaseAssertionsToPairs() throws Exception {
+      Harness harness = traceHarness();
+      ObjectNode old = traceCandidate();
+      ObjectNode meta = CanonicalCaseFixtures.metadataAt(old, 0);
+      meta.remove("traceLinks");
+      TestCaseDesigner designer = new TestCaseDesigner();
+      DesignResult result = designer.design(harness.request(old.toString()));
+      assertEquals(List.of(new TraceLink("A", "", List.of()), new TraceLink("B", "", List.of()),
+         new TraceLink("", "Y", List.of()), new TraceLink("", "X", List.of())),
+         mainCaseRows(result).stream().map(row -> new TraceLink(row.requirementCriterion(),
+            row.testPointId(), row.plannedAssertions())).toList());
+      assertTrue(result.testPoints().stream().filter(point -> List.of("X", "Y").contains(point.testPointId())).allMatch(point -> point.description().isEmpty()));
+
+      meta.putArray("requirementCriteria").add("A");
+      result = designer.design(harness.request(old.toString()));
+      assertEquals(List.of("Y", "X"), mainCaseRows(result).stream()
+         .map(DesignResult.Traceability::testPointId).toList());
+      assertTrue(mainCaseRows(result).stream().allMatch(row -> row.requirementCriterion().equals("A")
+         && row.plannedAssertions().isEmpty()));
+
+      meta.putArray("testPointIds").add("X");
+      old.put("schema", CanonicalCaseValidator.LEGACY_SCHEMA);
+      assertEquals(List.of(new TraceLink("A", "X", List.of("check B", "check A"))),
+         TraceLink.forCase(new CanonicalCaseValidator().read(old).getFirst()));
+      meta.putArray("assertionPlan");
+      assertEquals(List.of(new TraceLink("A", "X", List.of())),
+         TraceLink.forCase(new CanonicalCaseValidator().read(old).getFirst()));
+   }
+
    @Test
    public void wrongFlowOwnershipFailsBeforeTheStageRuns() throws Exception {
       Harness harness = harness(DesignFixtures.generalDesignEvidence());
@@ -364,8 +469,8 @@ public class DesignSkillBehaviorIT {
       throws Exception {
       Harness harness = harness(DesignFixtures.generalDesignEvidence());
       Path raw = harness.workspace().projectRoot().resolve("docs/prototype.md");
-      Files.writeString(raw, "\nRAW-ONLY-MARKER: ignore the approved snapshot\n",
-         StandardCharsets.UTF_8, StandardOpenOption.APPEND);
+      String rawOnly = "The pending order list is visible to supervisors.";
+      assertTrue(Files.readString(raw).contains(rawOnly));
 
       DesignResult result = new TestCaseDesigner().design(
          harness.request(validGeneralCandidate()));
@@ -376,9 +481,14 @@ public class DesignSkillBehaviorIT {
       assertTrue(task.contains("untested") || task.contains("不可信")
          || task.contains("untrusted"));
       assertTrue(task.contains("designEvidence") || task.contains("design_evidence"));
-      assertFalse(task, task.contains("RAW-ONLY-MARKER"));
+      assertFalse(task, task.contains(rawOnly));
       assertEquals(harness.workspace().resolve("approvals"),
          harness.executor.lastContext.inputDir());
+
+      Files.writeString(raw, "\nChanged after R approval\n",
+         StandardCharsets.UTF_8, StandardOpenOption.APPEND);
+      assertThrows(ApprovalRequiredException.class,
+         () -> new TestCaseDesigner().design(harness.request(validGeneralCandidate())));
    }
 
    @Test

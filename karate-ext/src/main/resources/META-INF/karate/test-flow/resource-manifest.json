@@ -901,11 +901,11 @@
     },
     {
       "source": "karate-built-in/META-INF/karate/test-flow/canonical-case.schema.json",
-      "sourceVersion": "test-flow-v1@c6592c16+plan05-task1",
-      "sourceSha256": "e05d0c166f53e3211adfab4d2fed4de7a0a03d5c8be9a7fc0c40932679219401",
+      "sourceVersion": "canonical-cases/v2",
+      "sourceSha256": "86f1d2167954fb3bd07a79d81db17f26b36acaeae8fa065b374df309eea4f625",
       "classification": "normative",
       "path": "META-INF/karate/test-flow/canonical-case.schema.json",
-      "sha256": "e05d0c166f53e3211adfab4d2fed4de7a0a03d5c8be9a7fc0c40932679219401",
+      "sha256": "86f1d2167954fb3bd07a79d81db17f26b36acaeae8fa065b374df309eea4f625",
       "references": []
     },
     {

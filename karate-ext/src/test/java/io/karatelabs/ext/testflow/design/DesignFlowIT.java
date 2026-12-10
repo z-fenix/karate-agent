@@ -16,6 +16,7 @@ import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.export.DesignExportRequest;
 import io.karatelabs.ext.testflow.export.DesignExportService;
+import io.karatelabs.ext.testflow.report.ExecutionReportService;
 import io.karatelabs.ext.testflow.stage.StageContext;
 import io.karatelabs.ext.testflow.stage.StageResult;
 import io.karatelabs.ext.testflow.stage.TestFlowStageExecutor;
@@ -303,6 +304,54 @@ public class DesignFlowIT {
             assertFalse(Files.exists(approved.workspace().resolve("runs/formal")));
          }
       }
+   }
+
+   @Test
+   public void revisedPlanSurvivesDesignExportAndApprovedExecutionReportReload() throws Exception {
+      Workspace workspace = startToAuditing();
+      Path canonical = workspace.resolve(TestCaseDesigner.CANONICAL_PATH);
+      String before = CaseRevisionService.definitionDigest(workspace);
+      var document = (tools.jackson.databind.node.ObjectNode) readNode(canonical);
+      var metadata = CanonicalCaseFixtures.metadataAt(document, 0);
+      metadata.putArray("requirementCriteria").add("A").add("B");
+      metadata.putArray("assertionPlan").add("check permission").add("check denial");
+      var links = metadata.putArray("traceLinks");
+      for (String point : List.of("TP-MODULE-订单管理", "TP-GEN-MAIN", "TP-GEN-NEG", "TP-GEN-BOUNDARY")) {
+         boolean negative = point.equals("TP-GEN-NEG");
+         links.addObject().put("requirementCriterion", negative ? "B" : "A").put("testPointId", point)
+            .putArray("plannedAssertions").add(negative ? "check denial" : "check permission");
+      }
+      CanonicalCase replacement = new CanonicalCaseValidator().read(document).getFirst();
+      var revision = new RevisionRequest.CaseRevision(replacement.caseId(), replacement.caseId(),
+         replacement, "record planned assertions per test point");
+      new CaseRevisionService().revise(new RevisionRequest(workspace, "tester", "cli", before,
+         List.of(revision), "reviewed plan", ""));
+      assertNotEquals(before, CaseRevisionService.definitionDigest(workspace));
+      assertEquals(links, readNode(canonical).at("/cases/0/metadata/traceLinks"));
+      assertEquals(TestFlowState.AWAITING_CASE_REVIEW, service.resume(FLOW_ID).state());
+      assertEquals(TestFlowState.AWAITING_CASE_APPROVAL, service.resume(FLOW_ID).state());
+      var design = readNode(workspace.resolve("reports/design/design-report.json"));
+      assertEquals(links, design.at("/cases/0/traceability"));
+      for (String file : List.of("design-report.md", "xmind-outline.md", "mindmap.html")) {
+         assertTrue(file, Files.readString(workspace.resolve("reports/design/" + file))
+            .contains("B / TP-GEN-NEG / check denial"));
+      }
+      String html = Files.readString(workspace.resolve("reports/design/test-cases.html"));
+      assertTrue(html, html.contains("<td>B</td><td>TP-GEN-NEG</td><td>check denial</td>"));
+
+      service.approvals().approveCases(FLOW_ID, tRequest(readAudit(workspace), workspace));
+      ExecutionReportService reports = new ExecutionReportService();
+      reports.export(reports.load(workspace, "reports"));
+      var trace = readNode(workspace.resolve("reports/traceability/traceability.json"));
+      assertEquals(1, trace.get("rows").size());
+      assertEquals(links, trace.at("/rows/0/designTraceability"));
+      assertTrue(trace.at("/rows/0/assertionIds").isEmpty());
+      var summary = readNode(workspace.resolve("reports/test-report.json"));
+      assertEquals(links, summary.at("/sections/6-traceability/links/0/designTraceability"));
+      assertTrue(Files.readString(workspace.resolve("reports/traceability/traceability.html"))
+         .contains("B / TP-GEN-NEG / check denial"));
+      assertTrue(Files.readString(workspace.resolve("reports/traceability/traceability.csv"))
+         .contains("\"\"plannedAssertions\"\":[\"\"check denial\"\""));
    }
 
    @Test

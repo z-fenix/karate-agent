@@ -17,6 +17,34 @@ final class RetainedWireProof {
    // Match String.lines() in the SSE decoder: only CR, LF and CRLF delimit events.
    private static final Pattern DATA = Pattern.compile("(?:\\A|(?<=[\\r\\n]))data:([^\\r\\n]*)");
 
+   enum Format {
+      ORIGINAL_WIRE_V1, MASKED_COUNTERS_V2;
+
+      Map<String, Object> observedFields(String raw, String retained) {
+         return switch (this) {
+            case ORIGINAL_WIRE_V1 -> Map.of();
+            case MASKED_COUNTERS_V2 -> Map.of("maskedUsageCounters", capture(raw, retained));
+         };
+      }
+
+      Map<String, Object> retainedFields(String retained) {
+         return switch (this) {
+            case ORIGINAL_WIRE_V1 -> Map.of("wireResponse", retained);
+            case MASKED_COUNTERS_V2 -> Map.of("wireResponse", retained, "retainedWireResponseDigest", Sha256.a(retained));
+         };
+      }
+
+      String originalWire(Map<String, Object> receipt, String retained) {
+         return switch (this) {
+            case ORIGINAL_WIRE_V1 -> {
+               require(!receipt.containsKey("maskedUsageCounters") && !receipt.containsKey("retainedWireResponseDigest"));
+               yield retained;
+            }
+            case MASKED_COUNTERS_V2 -> verify(receipt, retained);
+         };
+      }
+   }
+
    private RetainedWireProof() {}
 
    static Map<String, Object> capture(String raw, String retained) {
