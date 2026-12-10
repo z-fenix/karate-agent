@@ -31,10 +31,13 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_VERSION = "v24"
 DISTRIBUTION = "io.karatelabs.ext.testflow.release.DistributionContractTest"
 PACKAGED_EXPORT_CASE = "packagedExportPreservesCompletedFlowReport"
-SHADED_AGENT_MARKER = re.compile(r"Actual shaded agent: [^\r\n]+; bytes=\d+; sha256=([a-f0-9]{64})")
+SHADED_AGENT_PREFIX = "Actual shaded agent:"
+SHADED_AGENT_MARKER = re.compile(
+    SHADED_AGENT_PREFIX + r" (?P<path>[^\r\n]+); bytes=(?P<bytes>0|[1-9][0-9]*); sha256=(?P<sha256>[a-f0-9]{64})")
 LIVE = "io.karatelabs.ext.testflow.skills.LiveReleaseGateIT"
 LIVE_CASES = {"v23": "sealedV23EvidencePassesRelease", "v24": "sealedV24EvidencePassesRelease"}
 PRODUCT_MODULES = ("karate-core", "karate-ext", "karate-agent")
+PACKAGE_ARGS = ("-pl", "karate-agent", "-am", "-DskipTests", "clean", "package")
 REQUIRED_CASES = {
     DISTRIBUTION: {"packagedClasspathContainsAllQaResources", "packagedServiceLoaderInstantiatesTheTestFlowCommand",
                    "launchedJarOffersAllRequiredOperationsWithoutStartingAFlow", "missingViewerFixtureIsRejectedByTheSameResourceContract",
@@ -216,7 +219,51 @@ def application_failure_report(xml, version):
             and cases[0].find("skipped") is None)
 
 
-def maven(checkout, output, name, args, suite=None, jar_digest=None, *, version=DEFAULT_VERSION):
+def verify_rebuild(repo, commit, temp, output, relative_jar, artifact):
+    checkout = temp / "rebuild"
+    checkout_revision(repo, commit, checkout, temp)
+    result = dict(maven(checkout, output, "rebuild", PACKAGE_ARGS))
+    if result["status"] == "PASS":
+        jar = checkout / relative_jar
+        try:
+            result.update(bytes=jar.stat().st_size, sha256=sha(jar))
+        except OSError as error:
+            result.update(status="FAIL", error=str(error))
+        else:
+            if result["sha256"] != artifact["sha256"] or result["bytes"] != artifact["bytes"]:
+                result.update(status="FAIL", error="Independent clean build produced a different shaded JAR")
+    return result
+
+
+def distribution_attestations(tree, expected_jar):
+    def marker_lines(value):
+        return [line for line in value.splitlines()
+                if line.lstrip().startswith(SHADED_AGENT_PREFIX) or SHADED_AGENT_MARKER.search(line)]
+
+    required = REQUIRED_CASES[DISTRIBUTION]
+    attestations = {}
+    require(tree.tag == "testsuite", "Invalid distribution testsuite")
+    for case in tree.iter("testcase"):
+        name = case.get("name")
+        if name not in required:
+            continue
+        require(name not in attestations, f"{name}: duplicate distribution testcase")
+        lines = [line for node in case.findall("system-out") if len(node) == 0
+                 for line in marker_lines(node.text or "")]
+        require(len(lines) == 1, f"{name}: expected one shaded agent marker in testcase system-out")
+        match = SHADED_AGENT_MARKER.fullmatch(lines[0])
+        require(match and Path(match["path"]).is_absolute(), f"{name}: invalid shaded agent marker")
+        actual = {"path": match["path"], "bytes": int(match["bytes"]), "sha256": match["sha256"]}
+        require(actual == expected_jar, f"{name}: shaded agent differs from the packaged JAR")
+        attestations[name] = actual
+
+    # Every marker in the report must be one of the lines attributed above.
+    markers = sum(len(marker_lines(value)) for value in tree.itertext())
+    require(markers == len(attestations), "Unexpected shaded agent marker outside its testcase system-out")
+    return attestations
+
+
+def maven(checkout, output, name, args, suite=None, expected_jar=None, *, version=DEFAULT_VERSION):
     log = output / (name + ".log")
     if suite:
         xml = checkout / "karate-ext/target/surefire-reports" / ("TEST-" + suite + ".xml")
@@ -243,14 +290,7 @@ def maven(checkout, output, name, args, suite=None, jar_digest=None, *, version=
                     and all(c.get("classname") == suite and all(c.find(tag) is None for tag in ("failure","error","skipped")) for c in cases),
                     f"{suite}: missing, failed or skipped tests")
             if suite == DISTRIBUTION:
-                hashes = {digest for node in tree.iter("system-out")
-                          for digest in SHADED_AGENT_MARKER.findall(node.text or "")}
-                require(hashes == {jar_digest}, "Distribution contract did not identify the tested JAR")
-                for case in tree.findall(f"testcase[@name='{PACKAGED_EXPORT_CASE}']"):
-                    lines = (line for node in case.findall("system-out") for line in (node.text or "").splitlines())
-                    case_hashes = {match[1] for line in lines if (match := SHADED_AGENT_MARKER.fullmatch(line))}
-                    require(case_hashes == {jar_digest},
-                            f"{PACKAGED_EXPORT_CASE} did not identify the tested JAR in its system-out")
+                result["caseArtifacts"] = distribution_attestations(tree, expected_jar)
             result.update(tests=count, junitSha256=sha(xml))
             shutil.copyfile(xml, output / (name + ".xml"))
         except (OSError, ElementTree.ParseError, KeyError, ValueError, VerificationError) as err:
@@ -280,12 +320,13 @@ def run(repo, revision, original, archive, output, policy=None, *, version=DEFAU
         original = snapshot
     require((original / "release-evidence").is_dir(), "Missing release-evidence in original root")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    checks = {k: {"status": "NOT_RUN"} for k in ("source", "restore", "package", "distribution", "original", "restored", "history")}
+    checks = {k: {"status": "NOT_RUN"} for k in ("source", "restore", "package", "reproducibility", "distribution",
+                                                 "original", "restored", "history")}
     receipt = {"status": "FAIL", "checks": checks, "operation": policy["operation"],
                "verifierSha256": sha(Path(__file__)), "releasePolicy": policy, "originalRoot": str(original)}
     try:
         with tempfile.TemporaryDirectory(prefix="test-flow-release-") as tempdir:
-            temp = Path(tempdir)
+            temp = Path(tempdir).resolve(strict=True)
             checkout, restored = temp / "checkout", temp / "restored"
             receipt["commit"] = checkout_revision(repo, revision, checkout, temp)
             actual = product_digest(checkout)
@@ -314,7 +355,7 @@ def run(repo, revision, original, archive, output, policy=None, *, version=DEFAU
             checks["restore"] = {"status": "PASS", "verifiedFiles": count}
             if sealed:
                 checks["restore"]["originalCaptureSha256"] = capture_sha
-            checks["package"] = maven(checkout, output, "package", ["-pl", "karate-agent", "-am", "-DskipTests", "package"])
+            checks["package"] = maven(checkout, output, "package", PACKAGE_ARGS)
             options = ["-pl", "karate-ext", "-am", "-Dsurefire.failIfNoSpecifiedTests=false"]
             if checks["package"]["status"] == "PASS":
                 reactor_version = ElementTree.parse(checkout / "pom.xml").getroot().findtext("{*}version")
@@ -322,8 +363,11 @@ def run(repo, revision, original, archive, output, policy=None, *, version=DEFAU
                 jar = checkout / "karate-agent/target" / f"karate-agent-{reactor_version}.jar"
                 jar_hash = sha(jar)
                 receipt["artifact"] = {"name": jar.name, "bytes": jar.stat().st_size, "sha256": jar_hash}
+                checks["reproducibility"] = {"status": "FAIL"}
+                checks["reproducibility"] = verify_rebuild(repo, receipt["commit"], temp, output,
+                                                           jar.relative_to(checkout), receipt["artifact"])
                 checks["distribution"] = maven(checkout, output, "distribution", [*options, "-Dtest=DistributionContractTest", "test"],
-                    DISTRIBUTION, jar_hash)
+                    DISTRIBUTION, {"path": str(jar), "bytes": receipt["artifact"]["bytes"], "sha256": jar_hash})
             for name, evidence in (("original", gate_original), ("restored", restored)):
                 checks[name] = maven(checkout, output, name, [*options, "-Ptest-flow-release", "-Dtest=LiveReleaseGateTest",
                     "-Dtest.flow.skill.evidenceRoot=" + str(evidence.resolve()), "verify"],

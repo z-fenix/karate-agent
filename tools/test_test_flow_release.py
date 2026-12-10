@@ -1,3 +1,4 @@
+from copy import deepcopy
 import io
 import json
 import os
@@ -9,8 +10,149 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from xml.etree import ElementTree as ET
 
 import test_flow_release as release
+
+
+class DistributionAttestationTest(unittest.TestCase):
+    names = (
+        "packagedClasspathContainsAllQaResources",
+        "packagedServiceLoaderInstantiatesTheTestFlowCommand",
+        "launchedJarOffersAllRequiredOperationsWithoutStartingAFlow",
+        "missingViewerFixtureIsRejectedByTheSameResourceContract",
+        "missingServiceDescriptorFixtureIsRejected",
+        "descriptorWithMissingProviderClassCannotUseMavenClasspath",
+        "originalUnshadedJarIsNotAcceptedAsTheDistribution",
+        "packagedExportPreservesCompletedFlowReport",
+    )
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.checkout = Path(temp.name) / "build & test" / "actual shaded agent"
+        self.jar = self.checkout / "karate-agent/target/karate-agent-1.jar"
+        self.jar.parent.mkdir(parents=True)
+        self.jar.write_bytes(b"old build")
+        self.stale_digest = release.sha(self.jar)
+        self.jar.write_bytes(b"new build")
+        self.artifact = {"path": str(self.jar), "bytes": self.jar.stat().st_size, "sha256": release.sha(self.jar)}
+        self.marker = "Actual shaded agent: {path}; bytes={bytes}; sha256={sha256}".format(**self.artifact)
+        self.xml = self.checkout / "karate-ext/target/surefire-reports" / f"TEST-{release.DISTRIBUTION}.xml"
+        self.xml.parent.mkdir(parents=True)
+
+    def report(self):
+        suite = ET.Element("testsuite", name=release.DISTRIBUTION, failures="0", errors="0", skipped="0")
+        for name in self.names:
+            case = ET.SubElement(suite, "testcase", name=name, classname=release.DISTRIBUTION)
+            ET.SubElement(case, "system-out").text = f"checking distribution\n{self.marker}\ndone\n"
+        return suite
+
+    def verify(self, suite):
+        # Maven and the counters stay green even when the individual test evidence is bad.
+        suite.set("tests", str(len(suite.findall("testcase"))))
+
+        def junit(cmd, **kwargs):
+            ET.ElementTree(suite).write(self.xml, encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with tempfile.TemporaryDirectory(dir=self.checkout) as out, patch("subprocess.run", side_effect=junit):
+            return release.maven(self.checkout, Path(out), "distribution", [], release.DISTRIBUTION, self.artifact)
+
+    def test_each_required_case_attests_to_the_packaged_bytes(self):
+        suite = self.report()
+        properties = ET.SubElement(suite, "properties")
+        ET.SubElement(properties, "property", name="basedir", value=str(self.checkout))
+        ET.SubElement(properties, "property", name="log.label", value="Actual shaded agent:")
+        ET.SubElement(suite, "system-out").text = f"Working directory: {self.checkout}"
+        for case in suite.findall("testcase"):
+            case.find("system-out").text += "Finished inspecting the actual shaded agent.\n"
+            ET.SubElement(case, "system-err").text = "Verbose output uses the label 'Actual shaded agent:'."
+        result = self.verify(suite)
+        self.assertEqual("PASS", result["status"], result)
+        self.assertEqual(8, result["tests"])
+        self.assertEqual({name: self.artifact for name in self.names}, result["caseArtifacts"])
+
+    def test_each_required_case_must_be_present_once_and_successful(self):
+        for name in self.names:
+            for change in ("absent", "duplicate", "nested duplicate", "wrong-class", "failure", "error", "skipped"):
+                with self.subTest(name=name, change=change):
+                    suite = self.report()
+                    case = suite.find(f"testcase[@name='{name}']")
+                    if change == "absent":
+                        suite.remove(case)
+                    elif change == "duplicate":
+                        suite.append(deepcopy(case))
+                    elif change == "nested duplicate":
+                        ET.SubElement(case, "testcase", name=name, classname=release.DISTRIBUTION)
+                    elif change == "wrong-class":
+                        case.set("classname", "OtherTest")
+                    else:
+                        ET.SubElement(case, change)
+                    result = self.verify(suite)
+                    self.assertEqual("FAIL", result["status"], result)
+
+    def test_each_required_case_rejects_missing_duplicate_malformed_and_wrong_tuples(self):
+        other = self.checkout.parent / "older checkout" / self.jar.relative_to(self.checkout)
+        other.parent.mkdir(parents=True)
+        shutil.copyfile(self.jar, other)
+        original = self.jar.with_name("original-" + self.jar.name)
+        original.write_bytes(b"unshaded")
+        path, size, digest = str(self.jar), self.artifact["bytes"], self.artifact["sha256"]
+        malformed = self.marker.replace("; bytes=", "; size=")
+        variants = {
+            "absent": "other output",
+            "duplicate": self.marker + "\n" + self.marker,
+            "malformed plus valid": malformed + "\n" + self.marker,
+            "conflicting": self.marker + "\n" + self.marker.replace(digest, self.stale_digest),
+            "log-prefixed conflict": self.marker + "\n[INFO] " + self.marker.replace(digest, self.stale_digest),
+            "relative path": self.marker.replace(path, str(self.jar.relative_to(self.checkout))),
+            "same bytes from another checkout": self.marker.replace(path, str(other)),
+            "wrong artifact": f"Actual shaded agent: {original}; bytes={original.stat().st_size}; sha256={release.sha(original)}",
+            "wrong byte count": self.marker.replace(f"bytes={size}", f"bytes={size + 1}"),
+            "invalid byte count": self.marker.replace(f"bytes={size}", f"bytes=+{size}"),
+            "stale bytes at the right path and size": self.marker.replace(digest, self.stale_digest),
+            "short digest": self.marker[:-1],
+            "long digest": self.marker + "f",
+            "uppercase digest": self.marker.replace(digest, digest.upper()),
+            "trailing text": self.marker + " more",
+            "leading text": "log: " + self.marker,
+            "indented plus valid": " " + self.marker + "\n" + self.marker,
+        }
+        for name in self.names:
+            for label, text in variants.items():
+                with self.subTest(name=name, variant=label):
+                    suite = self.report()
+                    suite.find(f"testcase[@name='{name}']/system-out").text = text
+                    result = self.verify(suite)
+                    self.assertEqual("FAIL", result["status"], result)
+
+    def test_each_required_case_rejects_moved_or_copied_markers(self):
+        for name in self.names:
+            for location in ("suite", "sibling", "stderr", "log-prefixed stderr", "nested", "unrequired"):
+                for keep_original in (False, True):
+                    with self.subTest(name=name, location=location, keep_original=keep_original):
+                        suite = self.report()
+                        case = suite.find(f"testcase[@name='{name}']")
+                        stdout = case.find("system-out")
+                        if not keep_original:
+                            case.remove(stdout)
+                        if location == "suite":
+                            suite.append(deepcopy(stdout))
+                        elif location == "sibling":
+                            sibling = next(c for c in suite.findall("testcase") if c is not case)
+                            sibling.append(deepcopy(stdout))
+                        elif location == "stderr":
+                            ET.SubElement(case, "system-err").text = self.marker
+                        elif location == "log-prefixed stderr":
+                            ET.SubElement(case, "system-err").text = "[INFO] " + self.marker
+                        elif location == "nested":
+                            ET.SubElement(case, "wrapper").append(deepcopy(stdout))
+                        else:
+                            extra = ET.SubElement(suite, "testcase", name="other", classname=release.DISTRIBUTION)
+                            extra.append(deepcopy(stdout))
+                        result = self.verify(suite)
+                        self.assertEqual("FAIL", result["status"], result)
 
 
 class ReleaseTest(unittest.TestCase):
@@ -286,48 +428,6 @@ class ReleaseTest(unittest.TestCase):
                 with self.subTest(field=field), self.assertRaisesRegex(release.VerificationError, field):
                     release.validate_policy({**candidate, field: "pending"}, "v24")
 
-    def test_distribution_requires_successful_export_bound_to_the_tested_jar(self):
-        suite = release.DISTRIBUTION
-        export = "packagedExportPreservesCompletedFlowReport"
-        xml = self.root / "karate-ext/target/surefire-reports" / f"TEST-{suite}.xml"
-        xml.parent.mkdir(parents=True)
-        digest = "a" * 64
-        marker = f"Actual shaded agent: /agent.jar; bytes=123; sha256={digest}"
-        match = f"<system-out>{marker}\n</system-out>"
-        drift = match.replace(digest, "b" * 64)
-        others = release.REQUIRED_CASES[suite] - {export}
-
-        def testcase(name, body):
-            return f'<testcase name="{name}" classname="{suite}">{body}</testcase>'
-
-        for label, export_body, other_output, suite_output, expected in (
-                ("bound", match, "", "", "PASS"),
-                ("absent", None, match, "", "FAIL"),
-                ("skipped", "<skipped/>" + match, match, "", "FAIL"),
-                ("failed", "<failure/>" + match, match, "", "FAIL"),
-                ("error", "<error/>" + match, match, "", "FAIL"),
-                ("sibling-only", "", match, "", "FAIL"),
-                ("suite-only", "", "", match, "FAIL"),
-                ("stderr-only", f"<system-err>{marker}</system-err>", match, "", "FAIL"),
-                ("malformed-digest", match.replace(digest, digest + "f"), match, "", "FAIL"),
-                ("wrong-jar", drift, drift, "", "FAIL"),
-                ("conflicting-jar", match, drift, "", "FAIL")):
-            with self.subTest(label=label):
-                cases = [testcase(name, other_output) for name in sorted(others)]
-                if export_body is not None:
-                    cases.append(testcase(export, export_body))
-                # Keep Maven and the suite counters green even for a failed or skipped testcase.
-                report = (f'<testsuite name="{suite}" tests="{len(cases)}" failures="0" errors="0" skipped="0">'
-                          + "".join(cases) + suite_output + "</testsuite>")
-
-                def junit(cmd, **kwargs):
-                    xml.write_text(report)
-                    return subprocess.CompletedProcess(cmd, 0)
-
-                with patch("subprocess.run", side_effect=junit):
-                    result = release.maven(self.root, self.root, label, [], suite, digest)
-                self.assertEqual(expected, result["status"], result)
-
     def release_fixture(self, version):
         journal = self.original / f"release-evidence/full-independent-{version}/journal.jsonl"
         journal.parent.mkdir()
@@ -346,6 +446,44 @@ class ReleaseTest(unittest.TestCase):
             package.write_text("artifact")
             return policy["referenceCommit"]
         return journal, policy, checkout
+
+    def test_symlinked_tmpdir_accepts_only_the_physical_build_path(self):
+        real = self.root.resolve() / "physical tmp"
+        real.mkdir()
+        alias = self.root / "tmp alias"
+        alias.symlink_to(real, target_is_directory=True)
+        _, policy, checkout = self.release_fixture("v24")
+
+        for reported_root, expected in ((real, "PASS"), (alias, "FAIL")):
+            def maven_command(cmd, *, cwd, **kwargs):
+                if "-Dtest=DistributionContractTest" in cmd:
+                    jar = (cwd / "karate-agent/target/karate-agent-1.jar").resolve(strict=True)
+                    reported = reported_root / jar.relative_to(real)
+                    self.assertTrue(reported.samefile(jar))
+                    marker = f"Actual shaded agent: {reported}; bytes={jar.stat().st_size}; sha256={release.sha(jar)}"
+                    names = release.REQUIRED_CASES[release.DISTRIBUTION]
+                    suite = ET.Element("testsuite", name=release.DISTRIBUTION, tests=str(len(names)),
+                                       failures="0", errors="0", skipped="0")
+                    for name in names:
+                        case = ET.SubElement(suite, "testcase", name=name, classname=release.DISTRIBUTION)
+                        ET.SubElement(case, "system-out").text = marker
+                    xml = cwd / "karate-ext/target/surefire-reports" / f"TEST-{release.DISTRIBUTION}.xml"
+                    xml.parent.mkdir(parents=True)
+                    ET.ElementTree(suite).write(xml)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with self.subTest(reported=reported_root), patch.dict(os.environ, TMPDIR=str(alias)), \
+                 patch.object(tempfile, "tempdir", None), patch("subprocess.run", side_effect=maven_command), \
+                 patch.object(release, "checkout_revision", side_effect=checkout) as snapshots, \
+                 patch.object(release, "product_digest", return_value=policy["productInputsSha256"]):
+                self.assertEqual(str(alias), tempfile.gettempdir())
+                receipt = release.run(self.root, "HEAD", self.original, self.archive, self.root / expected, policy)
+                distribution = receipt["checks"]["distribution"]
+                self.assertEqual(expected, distribution["status"], distribution)
+                for call in snapshots.call_args_list:
+                    self.assertTrue(call.args[2].is_relative_to(real), call.args[2])
+                if reported_root == alias:
+                    self.assertIn("differs from the packaged JAR", distribution["error"])
 
     def test_both_live_gates_execute_and_failure_leaves_no_delivery_jar(self):
         out = self.root / "delivery"
@@ -418,6 +556,41 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual([version, version], [c.kwargs["version"] for c in maven.call_args_list[-2:]])
             history.assert_called_once()
             self.assertEqual(receipt["artifact"]["sha256"], release.sha(out / receipt["artifact"]["name"]))
+
+    def test_only_matching_clean_builds_of_the_resolved_commit_allow_delivery(self):
+        _, policy, checkout = self.release_fixture("v24")
+        for scenario in ("match", "same-size-different-bytes", "missing-jar", "failed-build"):
+            out = self.root / scenario
+            builds = {}
+            def maven(worktree, output, name, args, *extra, **kwargs):
+                if name in ("package", "rebuild"):
+                    builds[name] = (worktree, tuple(args))
+                if name == "rebuild":
+                    jar = worktree / "karate-agent/target/karate-agent-1.jar"
+                    if scenario == "same-size-different-bytes":
+                        jar.write_bytes(b"changed!")
+                    elif scenario == "missing-jar":
+                        jar.unlink()
+                    elif scenario == "failed-build":
+                        return {"status": "FAIL", "exit": 1}
+                return {"status": "PASS", "exit": 0}
+            with self.subTest(scenario=scenario), patch.object(release, "checkout_revision", side_effect=checkout) as snapshots, \
+                 patch.object(release, "product_digest", return_value=policy["productInputsSha256"]), \
+                 patch.object(release, "maven", side_effect=maven), \
+                 patch.object(release.history, "write_history", side_effect=lambda _, path, **kw: path.write_text("{}")):
+                receipt = release.run(self.root, "HEAD", self.original, self.archive, out, policy)
+                self.assertEqual(["HEAD", receipt["commit"]], [call.args[1] for call in snapshots.call_args_list])
+                self.assertNotEqual(builds["package"][0], builds["rebuild"][0])
+                self.assertEqual(builds["package"][1], builds["rebuild"][1])
+                self.assertEqual(("clean", "package"), builds["rebuild"][1][-2:])
+                rebuilt = receipt["checks"]["reproducibility"]
+                expected_status = "PASS" if scenario == "match" else "FAIL"
+                self.assertEqual(expected_status, rebuilt["status"])
+                self.assertEqual(expected_status, receipt["status"])
+                self.assertEqual(scenario == "match", (out / receipt["artifact"]["name"]).exists())
+                if scenario in ("match", "same-size-different-bytes"):
+                    self.assertEqual(receipt["artifact"]["bytes"], rebuilt["bytes"])
+                    self.assertEqual(scenario == "match", receipt["artifact"]["sha256"] == rebuilt["sha256"])
 
 
 if __name__ == "__main__":
