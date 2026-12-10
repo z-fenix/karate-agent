@@ -14,16 +14,23 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.junit.Assert.*;
 
 /** Read-only receipts plus controls over shipped JS/service APIs. No lifecycle replacement. */
-final class AcceptanceSupport {
+public final class AcceptanceSupport {
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
-   static FlowProbe approvedApi(String scenario, String caseId) throws Exception {
+   static FlowProbe approvedApi(String scenario, String... caseIds) throws Exception {
       FlowProbe flow = FlowProbe.open(scenario);
       try {
          flow.start(); flow.resolveAndConfirmP0(); flow.approveR();
          flow.designAndAudit(); flow.reviseAsReviewer(); flow.assertNoExecution();
-         flow.approveT(List.of(caseId));
+         flow.approveT(List.of(caseIds));
          return flow;
       } catch (Throwable failure) { flow.close(); throw failure; }
+   }
+   /** A completed, loopback-only flow with a real Runner report and one expected product failure. */
+   public static Workspace completedApiFlowForExport() throws Exception {
+      try (var flow = approvedApi("distribution-export", "API-BOUNDARY", "API-RED")) {
+         assertEquals(TestFlowState.COMPLETED, flow.resumeToCompletionWithoutFurtherHumanAction().state());
+         return flow.workspace();
+      }
    }
    static void advance(FlowProbe flow, TestFlowState target) throws Exception {
       for (int i = 0; i < 10 && flow.state() != target; i++) {

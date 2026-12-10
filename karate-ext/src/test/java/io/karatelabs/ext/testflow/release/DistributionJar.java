@@ -49,12 +49,7 @@ final class DistributionJar implements AutoCloseable {
       Path root = Path.of(DistributionJar.class.getProtectionDomain().getCodeSource()
          .getLocation().toURI()).getParent().getParent().getParent();
       assertTrue("cannot locate reactor root: " + root, Files.isRegularFile(root.resolve("pom.xml")));
-      DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-      factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-      factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
-      factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
-      var project = factory.newDocumentBuilder().parse(root.resolve("pom.xml").toFile());
-      String version = project.getDocumentElement().getElementsByTagName("version").item(0).getTextContent().trim();
+      String version = xmlRoot(root.resolve("pom.xml")).getElementsByTagName("version").item(0).getTextContent().trim();
       assertTrue("invalid reactor version", version.matches("[A-Za-z0-9_.-]+"));
       Path built = root.resolve("karate-agent/target/karate-agent-" + version + ".jar");
       assertTrue("actual shaded agent missing: " + built
@@ -78,6 +73,14 @@ final class DistributionJar implements AutoCloseable {
             + "; sha256=" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(built))));
          return result;
       } catch (Throwable failure) { result.close(); throw failure; }
+   }
+
+   static org.w3c.dom.Element xmlRoot(Path file) throws Exception {
+      DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+      factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+      factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+      factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+      return factory.newDocumentBuilder().parse(file.toFile()).getDocumentElement();
    }
 
    void verifyShadedIdentity() throws Exception {
@@ -183,13 +186,14 @@ final class DistributionJar implements AutoCloseable {
       }
    }
 
-   String help() throws Exception {
+   String runCli(int expectedExit, String... arguments) throws Exception {
       Path work = Files.createTempDirectory(path.getParent(), "distribution-contract-");
       Process process = null;
       try {
-         ProcessBuilder builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin/java").toString(),
-            "-jar", path.toString(), "test-flow", "--help").directory(work.toFile()).redirectErrorStream(true);
-         // Help must not depend on credentials, provider configuration or JVM option injection.
+         List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin/java").toString(),
+            "-Duser.home=" + work, "-jar", path.toString(), "test-flow"));
+         command.addAll(List.of(arguments));
+         ProcessBuilder builder = new ProcessBuilder(command).directory(work.toFile()).redirectErrorStream(true);
          builder.environment().clear();
          process = builder.start();
          Process child = process;
@@ -198,13 +202,14 @@ final class DistributionJar implements AutoCloseable {
             var output = reader.submit(() -> {
                try (var input = child.getInputStream()) { return input.readNBytes(65537); }
             });
-            assertTrue("CLI help timed out", process.waitFor(30, TimeUnit.SECONDS));
+            assertTrue("CLI " + arguments[0] + " timed out", process.waitFor(30, TimeUnit.SECONDS));
             byte[] captured = output.get(5, TimeUnit.SECONDS);
-            assertTrue("CLI help exceeds 64 KiB", captured.length <= 65536);
-            Files.write(path.getParent().resolve("distribution-contract-help.log"), captured);
+            assertTrue("CLI output exceeds 64 KiB", captured.length <= 65536);
+            String operation = "--help".equals(arguments[0]) ? "help" : arguments[0];
+            Files.write(path.getParent().resolve("distribution-contract-" + operation + ".log"), captured);
             String text = new String(captured, StandardCharsets.UTF_8);
-            assertEquals("CLI help failed:\n" + text, 0, process.exitValue());
-            assertFalse("inspect-only help created a flow", Files.exists(work.resolve("test-flows")));
+            assertEquals("CLI " + operation + ":\n" + text, expectedExit, process.exitValue());
+            assertFalse("unexpected flow in CLI working directory", Files.exists(work.resolve("test-flows")));
             return text;
          } finally { reader.shutdownNow(); }
       } finally {

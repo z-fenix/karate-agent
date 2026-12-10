@@ -7,13 +7,20 @@ import java.util.regex.Pattern;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Owning-host presentation policy. Never apply it to canonical/native evidence bytes. */
-public final class ExportRedactor {
+public final class ExportRedactor implements UnaryOperator<String> {
    private static final Pattern REFERENCES = Pattern.compile("secret://[A-Za-z0-9._~:/@+-]+");
    private static final JsonMapper MAPPER = JsonMapper.builder().build();
    private final UnaryOperator<String> configured;
 
    public ExportRedactor(UnaryOperator<String> configured) {
-      this.configured = Objects.requireNonNull(configured, "configured redactor");
+      // The bundled Prism check needs the original configured rule when the CLI forwards its policy.
+      this.configured = configured instanceof ExportRedactor policy
+         ? policy.configured : Objects.requireNonNull(configured, "configured redactor");
+   }
+
+   @Override
+   public String apply(String value) {
+      return text(value);
    }
 
    public String text(String value) {

@@ -14,9 +14,11 @@ import io.karatelabs.ext.testflow.core.ApprovalFixtures;
 import io.karatelabs.ext.testflow.core.ArtifactRef;
 import io.karatelabs.ext.testflow.core.CaseApprovalRequest;
 import io.karatelabs.ext.testflow.core.FlowStore;
+import io.karatelabs.ext.testflow.core.TestFlowState;
 import io.karatelabs.ext.testflow.core.TestFlowStateMachine;
 import io.karatelabs.ext.testflow.core.Workspace;
 import io.karatelabs.ext.testflow.design.DesignFixtures;
+import io.karatelabs.ext.testflow.e2e.AcceptanceSupport;
 import io.karatelabs.ext.testflow.stage.StageContext;
 import io.karatelabs.ext.testflow.stage.StageResult;
 import io.karatelabs.ext.testflow.stage.TestFlowStageExecutor;
@@ -262,6 +264,48 @@ public class TestFlowCommandTest {
       command.operation = "ordinary-" + generated;
       assertEquals(TestFlowCommand.EXIT_USAGE, command.run());
       assertFalse("configured value leaked in CLI error", err.toString(StandardCharsets.UTF_8).contains(generated));
+   }
+
+   @Test
+   public void configuredCliMaskStillAppliesToTheBundledNativeResource() throws Exception {
+      Workspace workspace = AcceptanceSupport.completedApiFlowForExport();
+      TestFlowCommand command = new TestFlowCommand(text -> text.replace("Prism", "‹masked›"));
+      command.operation = "export";
+      command.root = workspace.projectRoot().toString();
+      command.flowId = workspace.flowId();
+      command.outputDir = "restricted-export";
+      command.out = new PrintStream(out, true, StandardCharsets.UTF_8);
+      command.env = name -> null;
+      assertEquals(TestFlowCommand.EXIT_BLOCKED, command.run());
+      var response = json(out);
+      assertEquals("INCOMPLETE", response.get("testVerdict"));
+      assertTrue(((List<?>) response.get("integrityIssues")).stream()
+         .anyMatch(issue -> issue.toString().startsWith("native.karate.artifact.secret:")));
+      try (var files = Files.walk(workspace.resolve("restricted-export/karate/native"))) {
+         assertFalse(files.anyMatch(path -> path.endsWith("res/prism.min.js")));
+      }
+   }
+
+   @Test
+   public void cliStillMasksGenericSecretsInStoredBlockers() throws Exception {
+      ApprovalFixtures.install(root);
+      new FlowStore(ApprovalFixtures.workspace()).update(snapshot -> {
+         var data = new LinkedHashMap<>(snapshot.data());
+         data.put("blockers", List.of("request failed with api_key=EXAMPLEVALUE12345"));
+         return snapshot.withState(TestFlowState.BLOCKED).withData(data);
+      });
+      TestFlowCommand command = new TestFlowCommand();
+      command.operation = "status";
+      command.root = root.toString();
+      command.flowId = "flow-1";
+      command.out = new PrintStream(out, true, StandardCharsets.UTF_8);
+      command.env = name -> null;
+      assertEquals(TestFlowCommand.EXIT_OK, command.run());
+      var status = json(out);
+      assertEquals("BLOCKED", status.get("state"));
+      var blockers = (List<?>) status.get("blockers");
+      assertTrue(blockers.contains("request failed with api_key=‹masked›"));
+      assertFalse(blockers.stream().anyMatch(value -> value.toString().contains("EXAMPLEVALUE12345")));
    }
 
    @Test

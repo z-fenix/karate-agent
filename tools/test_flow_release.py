@@ -30,6 +30,8 @@ else:
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_VERSION = "v24"
 DISTRIBUTION = "io.karatelabs.ext.testflow.release.DistributionContractTest"
+PACKAGED_EXPORT_CASE = "packagedExportPreservesCompletedFlowReport"
+SHADED_AGENT_MARKER = re.compile(r"Actual shaded agent: [^\r\n]+; bytes=\d+; sha256=([a-f0-9]{64})")
 LIVE = "io.karatelabs.ext.testflow.skills.LiveReleaseGateIT"
 LIVE_CASES = {"v23": "sealedV23EvidencePassesRelease", "v24": "sealedV24EvidencePassesRelease"}
 PRODUCT_MODULES = ("karate-core", "karate-ext", "karate-agent")
@@ -37,7 +39,7 @@ REQUIRED_CASES = {
     DISTRIBUTION: {"packagedClasspathContainsAllQaResources", "packagedServiceLoaderInstantiatesTheTestFlowCommand",
                    "launchedJarOffersAllRequiredOperationsWithoutStartingAFlow", "missingViewerFixtureIsRejectedByTheSameResourceContract",
                    "missingServiceDescriptorFixtureIsRejected", "descriptorWithMissingProviderClassCannotUseMavenClasspath",
-                   "originalUnshadedJarIsNotAcceptedAsTheDistribution"},
+                   "originalUnshadedJarIsNotAcceptedAsTheDistribution", PACKAGED_EXPORT_CASE},
 }
 
 
@@ -240,10 +242,15 @@ def maven(checkout, output, name, args, suite=None, jar_digest=None, *, version=
                     and all(int(tree.attrib[k]) == 0 for k in ("failures", "errors", "skipped"))
                     and all(c.get("classname") == suite and all(c.find(tag) is None for tag in ("failure","error","skipped")) for c in cases),
                     f"{suite}: missing, failed or skipped tests")
-            if jar_digest:
-                hashes = re.findall(r"Actual shaded agent: [^\r\n]+; bytes=\d+; sha256=([a-f0-9]{64})",
-                                    "\n".join(node.text or "" for node in tree.iter("system-out")))
-                require(hashes and set(hashes) == {jar_digest}, "Distribution contract inspected a different JAR")
+            if suite == DISTRIBUTION:
+                hashes = {digest for node in tree.iter("system-out")
+                          for digest in SHADED_AGENT_MARKER.findall(node.text or "")}
+                require(hashes == {jar_digest}, "Distribution contract did not identify the tested JAR")
+                for case in tree.findall(f"testcase[@name='{PACKAGED_EXPORT_CASE}']"):
+                    lines = (line for node in case.findall("system-out") for line in (node.text or "").splitlines())
+                    case_hashes = {match[1] for line in lines if (match := SHADED_AGENT_MARKER.fullmatch(line))}
+                    require(case_hashes == {jar_digest},
+                            f"{PACKAGED_EXPORT_CASE} did not identify the tested JAR in its system-out")
             result.update(tests=count, junitSha256=sha(xml))
             shutil.copyfile(xml, output / (name + ".xml"))
         except (OSError, ElementTree.ParseError, KeyError, ValueError, VerificationError) as err:

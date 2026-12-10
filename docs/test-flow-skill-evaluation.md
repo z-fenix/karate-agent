@@ -211,7 +211,9 @@ python3 tools/test_flow_release.py --version v24 --revision HEAD \
   --output "$HOME/test-flow-v24-$(date +%Y%m%d-%H%M%S)"
 ```
 
-The command builds from a clean export of the selected Git commit. It checks the v24 archive against the checksum in `tools/test-flow-release-v24.json`, restores it into a private empty directory, and compares the exact file set and SHA-256 of every file with the original. It packages the shaded agent, runs the seven distribution checks on its bytes, and runs the read-only LIVE gate separately on each evidence root. Set `MVN` to an absolute Maven executable if needed.
+The command builds from a clean export of the selected Git commit. It checks the v24 archive against the checksum in `tools/test-flow-release-v24.json`, restores it into a private empty directory, and compares the exact file set and SHA-256 of every file with the original. It packages the shaded agent, runs the distribution checks on its bytes, and runs the read-only LIVE gate separately on each evidence root. Set `MVN` to an absolute Maven executable if needed.
+
+The current distribution gate also requires a successful `packagedExportPreservesCompletedFlowReport` result bound to the candidate JAR. It re-exports a completed local flow and compares its business verdict, JUnit counts and native report file digests with the first export. Historical v23 and v24 receipts describe the seven checks in effect when they were issued. To reproduce those historical receipts with the commands above, use the verifier at `4dadc778`. A historical checkout without the export regression cannot satisfy the current distribution gate.
 
 The output contains `delivery.json`, the Maven logs and the JUnit reports. A passing receipt binds the commit, production input fingerprint, actual distribution-tested JAR digest, archive digest, LIVE journal digest and individual gate results. The accepted JAR is copied into that same output directory. CI should require exit code zero and publish only the artifact named in that receipt.
 

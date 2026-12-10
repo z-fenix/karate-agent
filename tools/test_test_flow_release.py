@@ -286,23 +286,47 @@ class ReleaseTest(unittest.TestCase):
                 with self.subTest(field=field), self.assertRaisesRegex(release.VerificationError, field):
                     release.validate_policy({**candidate, field: "pending"}, "v24")
 
-    def test_distribution_requires_the_tested_jar_digest(self):
-        out = self.root / "out"
-        out.mkdir()
-        xml = self.root / "karate-ext/target/surefire-reports" / ("TEST-" + release.DISTRIBUTION + ".xml")
+    def test_distribution_requires_successful_export_bound_to_the_tested_jar(self):
+        suite = release.DISTRIBUTION
+        export = "packagedExportPreservesCompletedFlowReport"
+        xml = self.root / "karate-ext/target/surefire-reports" / f"TEST-{suite}.xml"
         xml.parent.mkdir(parents=True)
-        cases = release.REQUIRED_CASES[release.DISTRIBUTION]
-        with patch("subprocess.run") as run:
-            run.return_value.returncode = 0
-            def junit(*args, **kwargs):
-                tests = "".join(f'<testcase name="{n}" classname="{release.DISTRIBUTION}"/>' for n in cases)
-                xml.write_text(f'<testsuite name="{release.DISTRIBUTION}" tests="{len(cases)}" failures="0" errors="0" skipped="0">'
-                               + tests + '<system-out>Actual shaded agent: /agent.jar; bytes=123; sha256='
-                               + 'a' * 64 + '</system-out></testsuite>')
-                return run.return_value
-            run.side_effect = junit
-            self.assertEqual("PASS", release.maven(self.root, out, "match", [], release.DISTRIBUTION, "a"*64)["status"])
-            self.assertEqual("FAIL", release.maven(self.root, out, "drift", [], release.DISTRIBUTION, "b"*64)["status"])
+        digest = "a" * 64
+        marker = f"Actual shaded agent: /agent.jar; bytes=123; sha256={digest}"
+        match = f"<system-out>{marker}\n</system-out>"
+        drift = match.replace(digest, "b" * 64)
+        others = release.REQUIRED_CASES[suite] - {export}
+
+        def testcase(name, body):
+            return f'<testcase name="{name}" classname="{suite}">{body}</testcase>'
+
+        for label, export_body, other_output, suite_output, expected in (
+                ("bound", match, "", "", "PASS"),
+                ("absent", None, match, "", "FAIL"),
+                ("skipped", "<skipped/>" + match, match, "", "FAIL"),
+                ("failed", "<failure/>" + match, match, "", "FAIL"),
+                ("error", "<error/>" + match, match, "", "FAIL"),
+                ("sibling-only", "", match, "", "FAIL"),
+                ("suite-only", "", "", match, "FAIL"),
+                ("stderr-only", f"<system-err>{marker}</system-err>", match, "", "FAIL"),
+                ("malformed-digest", match.replace(digest, digest + "f"), match, "", "FAIL"),
+                ("wrong-jar", drift, drift, "", "FAIL"),
+                ("conflicting-jar", match, drift, "", "FAIL")):
+            with self.subTest(label=label):
+                cases = [testcase(name, other_output) for name in sorted(others)]
+                if export_body is not None:
+                    cases.append(testcase(export, export_body))
+                # Keep Maven and the suite counters green even for a failed or skipped testcase.
+                report = (f'<testsuite name="{suite}" tests="{len(cases)}" failures="0" errors="0" skipped="0">'
+                          + "".join(cases) + suite_output + "</testsuite>")
+
+                def junit(cmd, **kwargs):
+                    xml.write_text(report)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                with patch("subprocess.run", side_effect=junit):
+                    result = release.maven(self.root, self.root, label, [], suite, digest)
+                self.assertEqual(expected, result["status"], result)
 
     def release_fixture(self, version):
         journal = self.original / f"release-evidence/full-independent-{version}/journal.jsonl"

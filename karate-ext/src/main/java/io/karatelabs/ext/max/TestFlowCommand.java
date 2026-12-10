@@ -729,7 +729,7 @@ public class TestFlowCommand implements Callable<Integer> {
       if (serviceFactory != null) {
          return serviceFactory.apply(projectRoot);
       }
-      return TestFlow.service(projectRoot, model, provider(), env, redaction::text);
+      return TestFlow.service(projectRoot, model, provider(), env, redaction);
    }
 
    private LlmProvider provider() {
